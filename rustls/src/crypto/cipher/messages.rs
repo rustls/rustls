@@ -176,7 +176,7 @@ pub fn encode_record_header(
 
 /// A collection of borrowed plaintext slices.
 ///
-/// Warning: OutboundPlain does not guarantee that the simplest variant is used.
+/// Warning: [`OutboundPlain`] does not guarantee that the simplest variant is used.
 /// Multiple can hold non fragmented or empty payloads.
 #[non_exhaustive]
 #[derive(Debug, Clone)]
