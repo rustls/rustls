@@ -4,7 +4,7 @@ use std::{env, process};
 use base64::prelude::{BASE64_STANDARD, Engine};
 use rustls::crypto::kx::NamedGroup;
 use rustls::crypto::{CryptoProvider, SignatureScheme};
-use rustls::enums::ProtocolVersion;
+use rustls::enums::{CertificateType, ProtocolVersion};
 use rustls::pki_types::{EchConfigListBytes, ServerName};
 use rustls::{DistinguishedName, HandshakeKind};
 
@@ -16,6 +16,7 @@ use super::{
 
 #[derive(Debug)]
 pub(crate) struct Options {
+    pub(crate) available_client_cert_types: Vec<CertificateType>,
     pub(crate) check_close_notify: bool,
     pub(crate) credentials: CredentialSet,
     pub(crate) ech_config_list: Option<EchConfigListBytes<'static>>,
@@ -105,6 +106,7 @@ impl Options {
         };
 
         Self {
+            available_client_cert_types: vec![],
             check_close_notify: false,
             credentials: CredentialSet::default(),
             ech_config_list: None,
@@ -662,6 +664,10 @@ impl Options {
                 {
                     self.wait_for_debugger = true;
                 }
+            }
+            "-available-client-cert-types" => {
+                self.available_client_cert_types
+                    .push(CertificateType(args.remove(0).parse::<u8>().unwrap()));
             }
 
             // defaults:
