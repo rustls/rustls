@@ -320,6 +320,9 @@ impl ClientCert {
         let Identity::X509(id) = &*certkey.identity else {
             panic!("only X.509 client certs supported");
         };
+        let Credential::X509(meta) = meta else {
+            panic!("only X.509 client certs supported");
+        };
 
         let mut issuer_names = Vec::new();
         for cert in [&id.end_entity]
