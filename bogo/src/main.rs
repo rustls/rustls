@@ -599,17 +599,81 @@ impl CredentialSet {
                 .iter()
                 .any(|cred| cred.configured())
     }
+
+    fn last_key_file(&mut self, filename: String) {
+        match self.last_mut() {
+            Credential::X509(x) => x.key_file = filename,
+            Credential::Rpk(x) => x.key_file = filename,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Credential {
+    X509(X509Credential),
+    Rpk(RpkCredential),
+}
+
+impl Credential {
+    fn configured(&self) -> bool {
+        match self {
+            Self::X509(x) => x.configured(),
+            Self::Rpk(x) => x.configured(),
+        }
+    }
+
+    fn load_from_file(&self, provider: &CryptoProvider) -> Credentials {
+        match self {
+            Self::X509(x) => x.load_from_file(provider),
+            Self::Rpk(x) => x.load_from_file(provider),
+        }
+    }
+}
+
+impl Default for Credential {
+    fn default() -> Self {
+        Self::X509(X509Credential::default())
+    }
 }
 
 #[derive(Clone, Debug, Default)]
-struct Credential {
+struct RpkCredential {
+    key_file: String,
+}
+
+impl RpkCredential {
+    fn load_from_file(&self, provider: &CryptoProvider) -> Credentials {
+        let key_der = PrivateKeyDer::from_pem_file(&self.key_file).unwrap();
+        let signing_key = provider
+            .key_provider
+            .load_private_key(key_der)
+            .unwrap();
+        Credentials::new(
+            Arc::new(Identity::RawPublicKey(
+                signing_key
+                    .public_key()
+                    .unwrap()
+                    .into_owned(),
+            )),
+            signing_key,
+        )
+        .unwrap()
+    }
+
+    fn configured(&self) -> bool {
+        !self.key_file.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct X509Credential {
     key_file: String,
     cert_file: String,
     use_signing_scheme: Option<u16>,
     must_match_issuer: bool,
 }
 
-impl Credential {
+impl X509Credential {
     fn load_from_file(&self, provider: &CryptoProvider) -> Credentials {
         let certs = CertificateDer::pem_file_iter(&self.cert_file)
             .unwrap()
