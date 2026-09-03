@@ -10,8 +10,8 @@ use rustls::{DistinguishedName, HandshakeKind};
 
 use super::client::OcspValidation;
 use super::{
-    BOGO_NACK, CompressionAlgs, Credential, CredentialSet, SelectedProvider, Side, align_time,
-    lookup_scheme,
+    BOGO_NACK, CompressionAlgs, Credential, CredentialSet, RpkCredential, SelectedProvider, Side,
+    X509Credential, align_time, lookup_scheme,
 };
 
 #[derive(Debug)]
@@ -283,19 +283,26 @@ impl Options {
                 self.side = Side::Server;
             }
             "-key-file" => {
-                self.credentials.last_mut().key_file = args.remove(0);
+                self.credentials
+                    .last_key_file(args.remove(0));
             }
             "-new-x509-credential" => {
                 self.credentials
                     .additional
-                    .push(Credential::default());
+                    .push(Credential::X509(X509Credential::default()));
+            }
+            "-new-rpk-credential" => {
+                self.credentials
+                    .additional
+                    .push(Credential::Rpk(RpkCredential::default()));
             }
             "-expect-selected-credential" => {
                 self.credentials.expect_selected = args.remove(0).parse::<isize>().ok();
             }
-            "-cert-file" => {
-                self.credentials.last_mut().cert_file = args.remove(0);
-            }
+            "-cert-file" => match self.credentials.last_mut() {
+                Credential::X509(x) => x.cert_file = args.remove(0),
+                Credential::Rpk(_) => panic!("unexpected rpk here"),
+            },
             "-trust-cert" => {
                 self.trusted_cert_file = args.remove(0);
             }
@@ -340,15 +347,15 @@ impl Options {
             }
             "-signing-prefs" => {
                 let alg = args.remove(0).parse::<u16>().unwrap();
-                self.credentials
-                    .last_mut()
-                    .use_signing_scheme = Some(alg);
+                match self.credentials.last_mut() {
+                    Credential::X509(x) => x.use_signing_scheme = Some(alg),
+                    Credential::Rpk(_) => panic!("unexpected rpk here"),
+                }
             }
-            "-must-match-issuer" => {
-                self.credentials
-                    .last_mut()
-                    .must_match_issuer = true;
-            }
+            "-must-match-issuer" => match self.credentials.last_mut() {
+                Credential::X509(x) => x.must_match_issuer = true,
+                Credential::Rpk(_) => panic!("unexpected rpk here"),
+            },
             "-use-client-ca-list" => match args.remove(0).as_ref() {
                 "<EMPTY>" | "<NULL>" => {
                     self.root_hint_subjects = vec![];

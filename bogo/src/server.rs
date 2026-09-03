@@ -15,9 +15,8 @@ use rustls::server::{
 use rustls::{DistinguishedName, Error, ServerConfig};
 
 use super::opts::Options;
-use super::{KeyLogMemo, load_root_certs};
+use super::{Credential, KeyLogMemo, X509Credential, load_root_certs, lookup_scheme};
 use crate::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
-use crate::lookup_scheme;
 
 pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ServerConfig> {
     let provider = opts.provider();
@@ -41,12 +40,15 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ServerCon
     let mut credentials = cred.load_from_file(&provider);
     credentials.ocsp = Some(opts.server_ocsp_response.clone());
 
-    let cert_resolver = match cred.use_signing_scheme {
-        Some(scheme) => Arc::new(FixedSignatureSchemeServerCertResolver {
+    let cert_resolver = match cred {
+        Credential::X509(X509Credential {
+            use_signing_scheme: Some(scheme),
+            ..
+        }) => Arc::new(FixedSignatureSchemeServerCertResolver {
             credentials,
-            scheme: lookup_scheme(scheme),
+            scheme: lookup_scheme(*scheme),
         }) as Arc<dyn server::ServerCredentialResolver>,
-        None => Arc::new(SingleCredential::from(credentials)),
+        _ => Arc::new(SingleCredential::from(credentials)),
     };
 
     let mut cfg = ServerConfig::builder(Arc::new(provider))
