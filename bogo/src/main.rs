@@ -18,7 +18,8 @@ use nix::unistd::Pid;
 use rustls::client::{ClientConfig, EchStatus};
 use rustls::crypto::hpke::Hpke;
 use rustls::crypto::{
-    Credentials, CryptoProvider, Identity, SignatureScheme, WebPkiSupportedAlgorithms,
+    Credentials, CryptoProvider, Identity, SignatureScheme, Signer, SigningKey,
+    WebPkiSupportedAlgorithms,
 };
 use rustls::enums::ProtocolVersion;
 use rustls::error::{
@@ -26,7 +27,7 @@ use rustls::error::{
     PeerMisbehaved,
 };
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, SubjectPublicKeyInfoDer};
 use rustls::server::ServerConfig;
 use rustls::{
     ClientSide, Connection, HandshakeKind, IoState, RootCertStore, ServerSide, SideData, Tcp,
@@ -669,7 +670,7 @@ impl RpkCredential {
 struct X509Credential {
     key_file: String,
     cert_file: String,
-    use_signing_scheme: Option<u16>,
+    signing_prefs: Vec<u16>,
     must_match_issuer: bool,
 }
 
@@ -828,6 +829,41 @@ fn load_root_certs(filename: &str) -> Arc<RootCertStore> {
     Arc::new(roots)
 }
 
+fn restrict_signing_prefs(mut certkey: Credentials, prefs: &[u16]) -> Credentials {
+    if !prefs.is_empty() {
+        certkey.key = Box::new(FixedSignatureSchemesSigningKey {
+            key: certkey.key,
+            schemes: prefs
+                .iter()
+                .copied()
+                .map(lookup_scheme)
+                .collect(),
+        });
+    }
+    certkey
+}
+
+#[derive(Debug)]
+struct FixedSignatureSchemesSigningKey {
+    key: Box<dyn SigningKey>,
+    schemes: Vec<SignatureScheme>,
+}
+
+impl SigningKey for FixedSignatureSchemesSigningKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        let offered = offered
+            .iter()
+            .copied()
+            .filter(|scheme| self.schemes.contains(scheme))
+            .collect::<Vec<_>>();
+        self.key.choose_scheme(&offered)
+    }
+
+    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
+        self.key.public_key()
+    }
+}
+
 fn lookup_scheme(scheme: u16) -> SignatureScheme {
     match scheme {
         0x0401 => SignatureScheme::RSA_PKCS1_SHA256,
@@ -953,6 +989,7 @@ fn handle_err(opts: &Options, err: Error) -> ! {
         }
         Error::DecryptError => quit(":DECRYPTION_FAILED_OR_BAD_RECORD_MAC:"),
         Error::NoApplicationProtocol => quit(":NO_APPLICATION_PROTOCOL:"),
+        Error::NoSuitableCertificate => quit(":NO_MATCHING_ISSUER:"),
         Error::PeerIncompatible(
             PeerIncompatible::ServerSentHelloRetryRequestWithUnknownExtension,
         ) => quit(":UNEXPECTED_EXTENSION:"),
@@ -973,6 +1010,9 @@ fn handle_err(opts: &Options, err: Error) -> ! {
         }
         Error::PeerIncompatible(PeerIncompatible::KeyShareExtensionRequired) => {
             quit(":MISSING_KEY_SHARE:")
+        }
+        Error::PeerIncompatible(PeerIncompatible::NoSignatureSchemesInCommon) => {
+            quit(":NO_COMMON_SIGNATURE_ALGORITHMS:")
         }
         Error::PeerIncompatible(PeerIncompatible::ClientCertificateTypeExtensionRequired) => {
             quit(":UNKNOWN_CERTIFICATE_TYPE:")

@@ -11,12 +11,11 @@ use rustls::client::{
 use rustls::crypto::hpke::HpkePublicKey;
 use rustls::crypto::kx::NamedGroup;
 use rustls::crypto::{
-    Credentials, CryptoProvider, Identity, SelectedCredential, SignatureScheme, Signer, SigningKey,
-    VerifiedIdentity,
+    Credentials, CryptoProvider, Identity, SelectedCredential, SignatureScheme, VerifiedIdentity,
 };
 use rustls::enums::{ApplicationProtocol, CertificateType};
 use rustls::error::{ApiMisuse, CertificateError, EncryptedClientHelloError};
-use rustls::pki_types::{ServerName, SubjectPublicKeyInfoDer};
+use rustls::pki_types::ServerName;
 use rustls::server::danger::SignatureVerificationInput;
 use rustls::{ClientConfig, DistinguishedName, Error};
 
@@ -24,7 +23,7 @@ use super::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, Shri
 use super::opts::Options;
 use super::{
     ALL_HPKE_SUITES, Credential, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE, KeyLogMemo,
-    load_root_certs, lookup_scheme, quit,
+    load_root_certs, quit, restrict_signing_prefs,
 };
 
 pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientConfig> {
@@ -316,7 +315,7 @@ struct ClientCert {
 }
 
 impl ClientCert {
-    fn new(mut certkey: Credentials, meta: &Credential) -> Self {
+    fn new(certkey: Credentials, meta: &Credential) -> Self {
         let Identity::X509(id) = &*certkey.identity else {
             panic!("only X.509 client certs supported");
         };
@@ -333,12 +332,7 @@ impl ClientCert {
             issuer_names.push(DistinguishedName::in_sequence(parsed_cert.issuer()));
         }
 
-        if let Some(scheme) = meta.use_signing_scheme {
-            certkey.key = Box::new(FixedSignatureSchemeSigningKey {
-                key: certkey.key,
-                scheme: lookup_scheme(scheme),
-            });
-        }
+        let certkey = restrict_signing_prefs(certkey, &meta.signing_prefs);
 
         Self {
             certkey,
@@ -353,26 +347,6 @@ impl ClientCert {
                 .iter()
                 .any(|issuer| dn.as_ref() == issuer.as_ref())
         })
-    }
-}
-
-#[derive(Debug)]
-struct FixedSignatureSchemeSigningKey {
-    key: Box<dyn SigningKey>,
-    scheme: SignatureScheme,
-}
-
-impl SigningKey for FixedSignatureSchemeSigningKey {
-    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-        if offered.contains(&self.scheme) {
-            self.key.choose_scheme(&[self.scheme])
-        } else {
-            self.key.choose_scheme(&[])
-        }
-    }
-
-    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
-        self.key.public_key()
     }
 }
 

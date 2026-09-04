@@ -352,7 +352,7 @@ impl Options {
             "-signing-prefs" => {
                 let alg = args.remove(0).parse::<u16>().unwrap();
                 match self.credentials.last_mut() {
-                    Credential::X509(x) => x.use_signing_scheme = Some(alg),
+                    Credential::X509(x) => x.signing_prefs.push(alg),
                     Credential::Rpk(_) => panic!("unexpected rpk here"),
                 }
             }
