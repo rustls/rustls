@@ -1,12 +1,15 @@
 use std::sync::Arc;
 
 use rustls::client::danger::HandshakeSignatureValid;
-use rustls::crypto::{CryptoProvider, SignatureScheme, SingleCredential, VerifiedIdentity};
+use rustls::crypto::{
+    Credentials, CryptoProvider, Identity, SelectedCredential, SignatureScheme, VerifiedIdentity,
+};
 use rustls::enums::ApplicationProtocol;
+use rustls::error::PeerIncompatible;
 use rustls::server::danger::{ClientIdentity, ClientVerifier, SignatureVerificationInput};
 use rustls::server::{
-    self, PreferClientOrder, PreferServerOrder, ServerSessionKey, Tls13Tickets,
-    WebPkiClientVerifier,
+    self, ClientHello, PreferClientOrder, PreferServerOrder, ServerCredentialResolver,
+    ServerSessionKey, Tls13Tickets, WebPkiClientVerifier,
 };
 use rustls::{DistinguishedName, Error, ServerConfig};
 
@@ -28,22 +31,29 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ServerCon
             WebPkiClientVerifier::no_client_auth()
         };
 
-    assert!(
-        opts.credentials.additional.is_empty(),
-        "TODO: server certificate switching not implemented yet"
-    );
-    let cred = &opts.credentials.default;
-    let mut credentials = cred.load_from_file(&provider);
-    credentials.ocsp = Some(opts.server_ocsp_response.clone());
+    let mut cert_resolver = MultipleServerCredentialResolver {
+        expect_selected: opts.credentials.expect_selected,
+        ..Default::default()
+    };
 
-    if let Credential::X509(x) = cred {
-        credentials = FixedSignatureSchemesSigningKey::wrap(credentials, &x.signing_prefs);
+    if opts.credentials.default.configured() {
+        let cred = &opts.credentials.default;
+        cert_resolver.set_default(cred.load_from_file(&provider), cred);
+        cert_resolver
+            .default
+            .as_mut()
+            .unwrap()
+            .certkey
+            .ocsp = Some(opts.server_ocsp_response.clone());
     }
-    let cert_resolver = Arc::new(SingleCredential::from(credentials));
+
+    for cred in opts.credentials.additional.iter() {
+        cert_resolver.add(cred.load_from_file(&provider), cred);
+    }
 
     let mut cfg = ServerConfig::builder(Arc::new(provider))
         .with_client_cert_verifier(client_auth)
-        .with_server_credential_resolver(cert_resolver)
+        .with_server_credential_resolver(Arc::new(cert_resolver))
         .unwrap();
 
     cfg.session_storage = ServerCacheWithResumptionDelay::new(opts.resumption_delay);
@@ -169,6 +179,110 @@ impl ClientVerifier for DummyClientAuth {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.parent.supported_verify_schemes()
+    }
+}
+
+#[derive(Debug, Default)]
+struct MultipleServerCredentialResolver {
+    additional: Vec<ServerCert>,
+    default: Option<ServerCert>,
+    expect_selected: Option<isize>,
+}
+
+impl MultipleServerCredentialResolver {
+    fn add(&mut self, key: Credentials, meta: &Credential) {
+        self.additional
+            .push(ServerCert::new(key, meta));
+    }
+
+    fn set_default(&mut self, key: Credentials, meta: &Credential) {
+        self.default = Some(ServerCert::new(key, meta));
+    }
+}
+
+impl ServerCredentialResolver for MultipleServerCredentialResolver {
+    fn resolve(&self, client_hello: &ClientHello<'_>) -> Result<SelectedCredential, Error> {
+        let sig_schemes = client_hello.signature_schemes();
+        let hints = client_hello
+            .certificate_authorities()
+            .unwrap_or_default();
+
+        let candidates = self
+            .additional
+            .iter()
+            .enumerate()
+            .map(|(i, cert)| (i as isize, cert))
+            .chain(
+                self.default
+                    .iter()
+                    .map(|cert| (-1, cert)),
+            );
+
+        for (index, cert) in candidates {
+            // if the client sends any issuer hints, respect them
+            if cert.must_match_issuer && !cert.any_issuer_matches_hints(hints) {
+                continue;
+            }
+
+            if let Some(signer) = cert.certkey.signer(sig_schemes) {
+                assert!(Some(index) == self.expect_selected || self.expect_selected.is_none());
+                return Ok(signer);
+            }
+        }
+
+        assert_eq!(self.expect_selected, None);
+
+        let all_must_match_issuer = self
+            .additional
+            .iter()
+            .chain(self.default.iter())
+            .all(|item| item.must_match_issuer);
+
+        match all_must_match_issuer {
+            true => Err(Error::NoSuitableCertificate),
+            false => Err(PeerIncompatible::NoSignatureSchemesInCommon.into()),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ServerCert {
+    certkey: Credentials,
+    issuer_names: Vec<DistinguishedName>,
+    must_match_issuer: bool,
+}
+
+impl ServerCert {
+    fn new(certkey: Credentials, meta: &Credential) -> Self {
+        let Identity::X509(id) = &*certkey.identity else {
+            panic!("only X.509 server certs supported");
+        };
+        let Credential::X509(meta) = meta else {
+            panic!("only X.509 server certs supported");
+        };
+
+        let mut issuer_names = Vec::new();
+        for cert in [&id.end_entity]
+            .into_iter()
+            .chain(id.intermediates.iter())
+        {
+            let parsed_cert = webpki::EndEntityCert::try_from(cert).unwrap();
+            issuer_names.push(DistinguishedName::in_sequence(parsed_cert.issuer()));
+        }
+
+        Self {
+            certkey: FixedSignatureSchemesSigningKey::wrap(certkey, &meta.signing_prefs),
+            issuer_names,
+            must_match_issuer: meta.must_match_issuer,
+        }
+    }
+
+    fn any_issuer_matches_hints(&self, hints: &[DistinguishedName]) -> bool {
+        hints.iter().any(|dn| {
+            self.issuer_names
+                .iter()
+                .any(|issuer| dn.as_ref() == issuer.as_ref())
+        })
     }
 }
 

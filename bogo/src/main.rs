@@ -984,6 +984,7 @@ fn handle_err(opts: &Options, err: Error) -> ! {
         }
         Error::DecryptError => quit(":DECRYPTION_FAILED_OR_BAD_RECORD_MAC:"),
         Error::NoApplicationProtocol => quit(":NO_APPLICATION_PROTOCOL:"),
+        Error::NoSuitableCertificate => quit(":NO_MATCHING_ISSUER:"),
         Error::PeerIncompatible(
             PeerIncompatible::ServerSentHelloRetryRequestWithUnknownExtension,
         ) => quit(":UNEXPECTED_EXTENSION:"),
