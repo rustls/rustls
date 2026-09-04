@@ -173,6 +173,7 @@ impl TryFrom<&Error> for AlertDescription {
             Error::InvalidCertificate(e) => Self::from(e),
             Error::InvalidMessage(e) => Self::from(*e),
             Error::NoApplicationProtocol => Self::NoApplicationProtocol,
+            Error::NoSuitableCertificate => Self::HandshakeFailure,
             Error::PeerMisbehaved(e) => Self::from(*e),
             Error::PeerIncompatible(e) => Self::from(*e),
             Error::PeerSentOversizedRecord => Self::RecordOverflow,

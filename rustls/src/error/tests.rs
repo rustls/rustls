@@ -433,7 +433,10 @@ fn alert_mapping() {
         (Error::HandshakeNotComplete, Err(())),
         (Error::FailedToGetCurrentTime, Err(())),
         (Error::FailedToGetRandomBytes, Err(())),
-        (Error::NoSuitableCertificate, Err(())),
+        (
+            Error::NoSuitableCertificate,
+            Ok(AlertDescription::HandshakeFailure),
+        ),
         (Error::UnsupportedNameType, Err(())),
         (Error::BadMaxFragmentSize, Err(())),
         (
