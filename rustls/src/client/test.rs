@@ -16,7 +16,10 @@ use crate::client::{
     ClientSessionStore, CredentialRequest, KeyShareSelection, KeyShareSelector, Resumption,
     Tls12Resumption,
 };
-use crate::crypto::cipher::{EncodableVersion, Payload, Record, RecordEncrypter};
+use crate::crypto::cipher::{
+    EncodableVersion, EncryptInput, OutboundPlain, Payload, Record, RecordEncrypter,
+    encode_record_header,
+};
 use crate::crypto::kx::{self, NamedGroup, SharedSecret, StartedKeyExchange, SupportedKxGroup};
 use crate::crypto::test_provider::{FakeKeyExchangeGroup, KEY_EXCHANGE_GROUP, TLS_TEST_SUITE};
 use crate::crypto::tls13::OkmBlock;
@@ -1134,10 +1137,7 @@ fn client_requiring_rpk_receives_encrypted(
             payload: MessagePayload::handshake(HandshakeMessagePayload(payload)),
         };
         let msg = Record::<Payload<'_>>::from(msg);
-        let mut enc = Vec::new();
-        encrypter
-            .encrypt(msg.borrow_outbound(), seq as u64, &mut enc)
-            .unwrap();
+        let enc = encrypt_tls13(&mut *encrypter, msg.borrow_outbound(), seq as u64);
         input.read(&mut enc.as_slice()).unwrap();
 
         let result = process(&mut input, &mut conn);
@@ -1284,10 +1284,7 @@ fn test_client_rejects_protected_change_cipher_spec() {
     let mut encrypter = fake_server_crypto.server_handshake_encrypter();
     let ccs = Record::<Payload<'_>>::from(ccs);
     let ccs = ccs.borrow_outbound();
-    let mut enc_ccs = Vec::new();
-    encrypter
-        .encrypt(ccs, 0, &mut enc_ccs)
-        .unwrap();
+    let enc_ccs = encrypt_tls13(&mut *encrypter, ccs, 0);
 
     input
         .read(&mut enc_ccs.as_slice())
@@ -1419,10 +1416,7 @@ fn client_receives_ee_accepting_early_data(
     let mut encrypter = fake_server_crypto.server_handshake_encrypter();
     let ee = Record::<Payload<'_>>::from(ee);
     let ee = ee.borrow_outbound();
-    let mut enc_ee = Vec::new();
-    encrypter
-        .encrypt(ee, 0, &mut enc_ee)
-        .unwrap();
+    let enc_ee = encrypt_tls13(&mut *encrypter, ee, 0);
 
     input
         .read(&mut enc_ee.as_slice())
@@ -1564,6 +1558,24 @@ impl FakeServerCrypto {
         let iv = derive_traffic_iv(expander.as_ref(), cipher_suite.aead_alg.iv_len());
         cipher_suite.aead_alg.encrypter(key, iv)
     }
+}
+
+/// Encrypt `record` under TLS1.3 record protection into a complete TLS record.
+fn encrypt_tls13(
+    encrypter: &mut dyn RecordEncrypter,
+    record: Record<OutboundPlain<'_>>,
+    seq: u64,
+) -> Vec<u8> {
+    let (version, len) = (
+        record.version,
+        encrypter.encrypted_payload_len(record.payload.len()),
+    );
+    let input = EncryptInput::new(encrypter, ProtocolVersion::TLSv1_3, record, seq).unwrap();
+    let mut out = encode_record_header(input.record_type(), version, len as u16).to_vec();
+    encrypter
+        .encrypt(input, &mut out)
+        .unwrap();
+    out
 }
 
 impl KeyLog for FakeServerCrypto {

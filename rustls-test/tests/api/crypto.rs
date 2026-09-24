@@ -7,7 +7,9 @@ use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
 use rustls::client::Resumption;
-use rustls::crypto::cipher::{AeadKey, EncodableVersion, InboundOpaque, Iv, Payload, Record};
+use rustls::crypto::cipher::{
+    AeadKey, EncodableVersion, EncryptInput, InboundOpaque, Iv, Payload, Record,
+};
 use rustls::crypto::tls13::{HkdfExpander, OkmBlock, expand};
 use rustls::crypto::{Credentials, CryptoProvider};
 use rustls::enums::{ContentType, HandshakeType, ProtocolVersion};
@@ -1030,9 +1032,23 @@ fn move_encrypted_extensions_into_server_hello(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
         payload: Payload::Borrowed(remainder),
     };
+    let input = EncryptInput::new(
+        &*encrypter,
+        ProtocolVersion::TLSv1_3,
+        remainder.borrow_outbound(),
+        0,
+    )
+    .unwrap();
+    let typ = input.record_type();
+    let mut encrypted = Vec::new();
     encrypter
-        .encrypt(remainder.borrow_outbound(), 0, &mut output)
+        .encrypt(input, &mut encrypted)
         .unwrap();
+    output.extend(encoding::record_framing(
+        typ,
+        ProtocolVersion::TLSv1_2,
+        encrypted,
+    ));
     output
 }
 
@@ -1161,16 +1177,20 @@ fn server_rejects_finished_in_end_of_early_data_record() {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
         payload: Payload::Borrowed(&handshake),
     };
-    let mut flight = Vec::new();
-    suite
-        .aead_alg
-        .encrypter(key, iv)
-        .encrypt(
-            combined.borrow_outbound(),
-            early_records as u64,
-            &mut flight,
-        )
+    let mut encrypter = suite.aead_alg.encrypter(key, iv);
+    let input = EncryptInput::new(
+        &*encrypter,
+        ProtocolVersion::TLSv1_3,
+        combined.borrow_outbound(),
+        early_records as u64,
+    )
+    .unwrap();
+    let typ = input.record_type();
+    let mut encrypted = Vec::new();
+    encrypter
+        .encrypt(input, &mut encrypted)
         .unwrap();
+    let flight = encoding::record_framing(typ, ProtocolVersion::TLSv1_2, encrypted);
     buf.server_input
         .read(&mut Cursor::new(&flight))
         .unwrap();
