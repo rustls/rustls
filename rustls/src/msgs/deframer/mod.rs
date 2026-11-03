@@ -487,6 +487,40 @@ mod tests {
     }
 
     #[test]
+    fn input_quic_dissects_lazily() {
+        // many empty handshake messages in a single QUIC CRYPTO buffer
+        const COUNT: usize = 1000;
+        let mut input = [0x21, 0, 0, 0].repeat(COUNT);
+        input.extend([0x21, 0, 0, 1]);
+
+        let mut deframer = Deframer::default();
+        deframer.input_quic(&mut input).unwrap();
+        assert_eq!(
+            deframer.rest,
+            Some((4..input.len(), ProtocolVersion::TLSv1_3))
+        );
+
+        for _ in 0..COUNT {
+            let span = deframer
+                .complete_span(&input)
+                .unwrap()
+                .unwrap();
+            let record = deframer.record(span, &input);
+            assert_eq!(record.payload, &[0x21, 0, 0, 0]);
+        }
+
+        // trailing incomplete message
+        assert!(
+            deframer
+                .complete_span(&input)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(deframer.rest, None);
+        assert!(deframer.aligned().is_none());
+    }
+
+    #[test]
     fn complete_span_rejects_excess_size_message_following_complete_one() {
         let mut input = vec![0x21, 0x00, 0x00, 0x00, 0x21, 0x01, 0x00, 0x00];
         let mut deframer = Deframer::default();
