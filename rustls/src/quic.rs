@@ -140,6 +140,8 @@ impl FromConn<ServerSide> for ServerHandshake {
 
             ServerNext::ChooseConfig(accepted) => Self::Accepted(accepted),
 
+            ServerNext::SignHandshake(sign) => sign.with_config(output)?,
+
             ServerNext::VerifyClientIdentity(verify) => Self::VerifyClientIdentity(verify),
 
             ServerNext::Complete(conn) => Self::Complete(conn),

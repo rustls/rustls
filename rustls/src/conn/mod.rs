@@ -9,8 +9,8 @@ use crate::client::ClientSide;
 use crate::common_state::{
     CommonState, ConnectionOutput, ConnectionOutputs, Event, Output, OutputEvent, UnborrowedPayload,
 };
-use crate::crypto::VerifiedIdentity;
 use crate::crypto::cipher::{OutboundPlain, Payload};
+use crate::crypto::{Identity, SignatureScheme, VerifiedIdentity};
 use crate::error::{ApiMisuse, Error};
 use crate::kernel::KernelState;
 use crate::msgs::{Delocator, Message, Random, ServerExtensionsInput};
@@ -24,7 +24,7 @@ use crate::tls13::key_schedule::KeyScheduleTrafficSend;
 pub mod kernel;
 
 mod handshake;
-pub use handshake::{Accepted, Tcp, Transport, VerifyPeerIdentity};
+pub use handshake::{Accepted, SignHandshake, Tcp, Transport, VerifyPeerIdentity};
 pub(crate) use handshake::{ClientNext, Processed, ServerNext, sealed};
 
 mod receive;
@@ -572,6 +572,22 @@ pub(crate) trait VerifySidePeerIdentity<Side: SideData>: Send + Sync {
     fn continue_with(
         self: Box<Self>,
         verified: VerifiedIdentity<'static>,
+        output: &mut dyn Output<'_>,
+    ) -> Result<Side::State, Error>;
+}
+
+/// Trait to maintain static unreachability of per-protocol-version code.
+pub(crate) trait SignSideHandshake<Side: SideData>: Send + Sync {
+    fn identity(&self) -> &Identity<'static>;
+    fn message(&self) -> &[u8];
+    fn scheme(&self) -> SignatureScheme;
+
+    /// Sign `message()` using the configured signer, which is consumed.
+    fn sign_with_config(&mut self) -> Result<Vec<u8>, Error>;
+
+    fn continue_with(
+        self: Box<Self>,
+        signature: Vec<u8>,
         output: &mut dyn Output<'_>,
     ) -> Result<Side::State, Error>;
 }

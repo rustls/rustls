@@ -16,7 +16,9 @@ use crate::ConnectionTrafficSecrets;
 use crate::check::inappropriate_message;
 use crate::common_state::{Event, HandshakeFlightTls12, HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
-use crate::conn::{ConnectionRandoms, DataKind, Encrypter, Input, State, VerifySidePeerIdentity};
+use crate::conn::{
+    ConnectionRandoms, DataKind, Encrypter, Input, SignSideHandshake, State, VerifySidePeerIdentity,
+};
 use crate::crypto::cipher::{EncodableVersion, Payload, RecordDecrypter, RecordEncrypter};
 use crate::crypto::kx::{ActiveKeyExchange, SupportedKxGroup};
 use crate::crypto::{Identity, TicketProducer};
@@ -187,7 +189,7 @@ mod client_hello {
             message.extend(randoms.server);
             kx_params.encode(&mut message);
 
-            let mut await_signature = AwaitServerSignature {
+            Ok(Box::new(AwaitServerSignature {
                 hs: HandshakeState {
                     config: st.config,
                     transcript,
@@ -206,12 +208,12 @@ mod client_hello {
                     group: kx_group,
                 },
                 kx_params,
+                identity: credentials.identity,
                 message,
                 scheme: credentials.signer.scheme(),
                 signer: Some(credentials.signer),
-            };
-            let signature = await_signature.sign_with_config()?;
-            await_signature.continue_with(signature, output)
+            })
+            .into())
         }
     }
 
@@ -225,12 +227,25 @@ mod client_hello {
         suite: &'static Tls12CipherSuite,
         server_kx: GroupAndKeyExchange,
         kx_params: ServerKeyExchangeParams,
+        identity: Arc<Identity<'static>>,
         message: Vec<u8>,
         scheme: SignatureScheme,
         signer: Option<Box<dyn Signer>>,
     }
 
-    impl AwaitServerSignature {
+    impl SignSideHandshake<ServerSide> for AwaitServerSignature {
+        fn identity(&self) -> &Identity<'static> {
+            &self.identity
+        }
+
+        fn message(&self) -> &[u8] {
+            &self.message
+        }
+
+        fn scheme(&self) -> SignatureScheme {
+            self.scheme
+        }
+
         fn sign_with_config(&mut self) -> Result<Vec<u8>, Error> {
             self.signer
                 .take()
@@ -239,7 +254,7 @@ mod client_hello {
         }
 
         fn continue_with(
-            self,
+            self: Box<Self>,
             signature: Vec<u8>,
             output: &mut dyn Output<'_>,
         ) -> Result<ServerState, Error> {
@@ -252,7 +267,7 @@ mod client_hello {
                 kx_params,
                 scheme,
                 ..
-            } = self;
+            } = *self;
 
             let mut flight = HandshakeFlightTls12::resume(&mut hs.transcript, body);
             flight.add(HandshakeMessagePayload(
@@ -286,6 +301,12 @@ mod client_hello {
                 })
                 .into())
             }
+        }
+    }
+
+    impl From<Box<AwaitServerSignature>> for ServerState {
+        fn from(value: Box<AwaitServerSignature>) -> Self {
+            Self::SignHandshake(value as Box<dyn SignSideHandshake<ServerSide>>)
         }
     }
 

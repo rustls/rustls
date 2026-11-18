@@ -8,8 +8,8 @@ use super::config::ServerConfig;
 use crate::common_state::{CommonState, Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
-    Accepted, Connection, KeyingMaterialExporter, NeedsInput, Processed, ServerNext, SideData, Tcp,
-    Transport, VerifyPeerIdentity,
+    Accepted, Connection, KeyingMaterialExporter, NeedsInput, Processed, ServerNext, SideData,
+    SignHandshake, Tcp, Transport, VerifyPeerIdentity,
 };
 #[cfg(doc)]
 use crate::crypto;
@@ -77,6 +77,13 @@ pub enum ServerHandshake {
     /// [`Accepted::client_hello()`] and providing it to [`Accepted::choose_config()`].
     Accepted(Accepted<Tcp>),
 
+    /// The handshake signature must be produced.
+    ///
+    /// This happens in each full handshake, and never in a resumed one.
+    ///
+    /// See [`SignHandshake`] for how to proceed.
+    SignHandshake(SignHandshake<ServerSide, Tcp>),
+
     /// The client's presented identity must be verified.
     ///
     /// See [`VerifyPeerIdentity`] for how to proceed.
@@ -127,6 +134,8 @@ impl TryFrom<Connection<ServerSide, Tcp>> for ServerHandshake {
             ServerNext::NeedsInput(conn) => Self::NeedsInput(NeedsInput(conn)),
 
             ServerNext::ChooseConfig(accepted) => Self::Accepted(accepted),
+
+            ServerNext::SignHandshake(sign) => Self::SignHandshake(sign),
 
             ServerNext::VerifyClientIdentity(verify) => Self::VerifyClientIdentity(verify),
 

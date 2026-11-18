@@ -2191,8 +2191,14 @@ fn test_full_server_handshake() {
         else {
             panic!("unexpected state");
         };
-        let mut server = accepted
+        let ServerHandshake::SignHandshake(sign) = accepted
             .choose_config(server_config, &mut server_output)
+            .unwrap()
+        else {
+            panic!("unexpected state");
+        };
+        let mut server = sign
+            .with_config(&mut server_output)
             .unwrap();
         assert!(!server_output.is_empty());
 
@@ -2274,9 +2280,15 @@ fn test_server_handshake() {
         );
         assert!(!ch.named_groups().unwrap().is_empty());
 
-        let _server = accepted
+        let ServerHandshake::SignHandshake(sign) = accepted
             .choose_config(server_config, &mut output)
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("unexpected state");
+        };
+        let ServerHandshake::NeedsInput(_) = sign.with_config(&mut output).unwrap() else {
+            panic!("unexpected state");
+        };
         assert!(!output.is_empty());
 
         // (Reusing `accepted` is not possible)
@@ -2411,13 +2423,18 @@ fn test_acceptor_continues_tls13_hrr_with_compatibility_ccs() {
         .unwrap();
     output.clear();
 
-    let ServerHandshake::NeedsInput(receive) = receive
+    // the signature is needed only once the second `ClientHello` is processed
+    let ServerHandshake::SignHandshake(sign) = receive
         .process(&mut SliceInput::new(&mut client_output), &mut output)
         .unwrap()
     else {
         panic!("unexpected state");
     };
     client_output.clear();
+
+    let ServerHandshake::NeedsInput(receive) = sign.with_config(&mut output).unwrap() else {
+        panic!("unexpected state");
+    };
 
     client
         .read_tls(&mut SliceInput::new(&mut output), &mut client_output)
