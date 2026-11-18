@@ -451,11 +451,23 @@ impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
         }
     }
 
+    /// Continue a flight set aside by [`Self::suspend()`].
+    pub(crate) fn resume(transcript: &'a mut HandshakeHash, body: Vec<u8>) -> Self {
+        Self { transcript, body }
+    }
+
     pub(crate) fn add(&mut self, hs: HandshakeMessagePayload<'_>) {
         let start_len = self.body.len();
         hs.encode(&mut self.body);
         self.transcript
             .add(&self.body[start_len..]);
+    }
+
+    /// Set the messages added so far aside, to be sent once the flight is resumed.
+    ///
+    /// The transcript already covers these messages, so only the body is returned.
+    pub(crate) fn suspend(self) -> Vec<u8> {
+        self.body
     }
 
     pub(crate) fn finish(self, output: &mut dyn Output<'_>) -> Result<(), Error> {
