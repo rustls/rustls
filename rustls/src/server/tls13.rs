@@ -16,7 +16,8 @@ use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, DataKind, Input, State, TrafficTemperCounters, VerifySidePeerIdentity,
+    ConnectionRandoms, DataKind, Input, SignSideHandshake, State, TrafficTemperCounters,
+    VerifySidePeerIdentity,
 };
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::NamedGroup;
@@ -507,14 +508,65 @@ mod client_hello {
                 return flight.finish(None, output);
             };
 
-            let mut await_signature = AwaitServerSignature {
+            Ok(Box::new(AwaitServerSignature {
                 flight,
+                identity: credential.identity,
                 message,
                 scheme: credential.signer.scheme(),
                 signer: Some(credential.signer),
-            };
-            let signature = await_signature.sign_with_config()?;
-            await_signature.continue_with(signature, output)
+            })
+            .into())
+        }
+    }
+
+    /// The server's `CertificateVerify` signature is needed to finish the first flight.
+    struct AwaitServerSignature {
+        flight: ServerFlight,
+        identity: Arc<Identity<'static>>,
+        message: VerifyMessage,
+        scheme: SignatureScheme,
+        signer: Option<Box<dyn Signer>>,
+    }
+
+    impl SignSideHandshake<ServerSide> for AwaitServerSignature {
+        fn identity(&self) -> &Identity<'static> {
+            &self.identity
+        }
+
+        fn message(&self) -> &[u8] {
+            self.message.as_ref()
+        }
+
+        fn scheme(&self) -> SignatureScheme {
+            self.scheme
+        }
+
+        fn sign_with_config(&mut self) -> Result<Vec<u8>, Error> {
+            self.signer
+                .take()
+                .ok_or(Error::Unreachable("signer already used"))?
+                .sign(self.message.as_ref())
+        }
+
+        fn continue_with(
+            self: Box<Self>,
+            signature: Vec<u8>,
+            output: &mut dyn Output<'_>,
+        ) -> Result<ServerState, Error> {
+            self.flight.finish(
+                Some(ServerSignature {
+                    message: self.message,
+                    scheme: self.scheme,
+                    value: signature,
+                }),
+                output,
+            )
+        }
+    }
+
+    impl From<Box<AwaitServerSignature>> for ServerState {
+        fn from(value: Box<AwaitServerSignature>) -> Self {
+            Self::SignHandshake(value as Box<dyn SignSideHandshake<ServerSide>>)
         }
     }
 
@@ -728,38 +780,6 @@ mod client_hello {
                 }
                 None => HandshakePayload::CertificateTls13(self.payload()),
             })
-        }
-    }
-
-    /// The server's `CertificateVerify` signature is needed to finish the first flight.
-    struct AwaitServerSignature {
-        flight: ServerFlight,
-        message: VerifyMessage,
-        scheme: SignatureScheme,
-        signer: Option<Box<dyn Signer>>,
-    }
-
-    impl AwaitServerSignature {
-        fn sign_with_config(&mut self) -> Result<Vec<u8>, Error> {
-            self.signer
-                .take()
-                .ok_or(Error::Unreachable("signer already used"))?
-                .sign(self.message.as_ref())
-        }
-
-        fn continue_with(
-            self,
-            signature: Vec<u8>,
-            output: &mut dyn Output<'_>,
-        ) -> Result<ServerState, Error> {
-            self.flight.finish(
-                Some(ServerSignature {
-                    message: self.message,
-                    scheme: self.scheme,
-                    value: signature,
-                }),
-                output,
-            )
         }
     }
 
