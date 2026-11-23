@@ -120,9 +120,9 @@ dependencies = [
 
 [[package]]
 name = "rustls-webpki"
-version = "0.104.0-alpha.8"
+version = "0.104.0-alpha.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4f05eb03bb89c8b88908947d1add6fbe564e58db7b686dbda59691aaec0e450"
+checksum = "8180a98d9218fd7c5164f44184e58de0c77b1843e4393a6ffc537d1a08d49b7c"
 dependencies = [
  "rustls-pki-types",
  "untrusted",
