@@ -187,7 +187,7 @@ pub(crate) fn verify_identity_signed_by_trust_anchor_impl(
     supported_algs: &[&dyn SignatureVerificationAlgorithm],
 ) -> Result<(), Error> {
     let result = PathBuilder::new(
-        intermediates,
+        &[intermediates],
         revocation,
         &ExtendedKeyUsage::SERVER_AUTH,
         supported_algs,

@@ -351,7 +351,7 @@ impl ClientVerifier for WebPkiClientVerifier {
         };
 
         PathBuilder::new(
-            &certificates.intermediates,
+            &[&certificates.intermediates],
             revocation,
             &self.eku_validator,
             self.supported_algs.all,
