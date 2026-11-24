@@ -196,7 +196,7 @@ impl ServerVerifier for DummyServerAuth {
         if let OcspValidation::Reject = self.ocsp {
             return Err(CertificateError::InvalidOcspResponse.into());
         }
-        Ok(VerifiedIdentity::assertion(identity.identity.clone()))
+        Ok(VerifiedIdentity::assertion(identity.identity.clone(), None))
     }
 
     fn verify_tls12_signature(

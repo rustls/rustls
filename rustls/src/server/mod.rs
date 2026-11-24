@@ -171,7 +171,7 @@ impl Codec<'_> for CommonServerSessionValue<'_> {
         self.cipher_suite.encode(bytes);
         if let Some(identity) = &self.peer_identity {
             1u8.encode(bytes);
-            identity.encode(bytes);
+            identity.identity.encode(bytes);
         } else {
             0u8.encode(bytes);
         }
@@ -204,7 +204,10 @@ impl Codec<'_> for CommonServerSessionValue<'_> {
             sni,
             cipher_suite: CipherSuite::read(r)?,
             peer_identity: match u8::read(r)? {
-                1 => Some(VerifiedIdentity::assertion(Identity::read(r)?.into_owned())),
+                1 => Some(VerifiedIdentity::assertion(
+                    Identity::read(r)?.into_owned(),
+                    None,
+                )),
                 _ => None,
             },
             alpn: match u8::read(r)? {

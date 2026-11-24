@@ -1219,7 +1219,7 @@ impl ServerVerifier for MockServerVerifier {
         }
         match &self.cert_rejection_error {
             Some(error) => Err(error.clone()),
-            _ => Ok(VerifiedIdentity::assertion(identity.identity.clone())),
+            _ => Ok(VerifiedIdentity::assertion(identity.identity.clone(), None)),
         }
     }
 
@@ -1390,7 +1390,7 @@ impl ClientVerifier for MockClientVerifier {
         identity: &ClientIdentity<'a, '_>,
     ) -> Result<VerifiedIdentity<'a>, Error> {
         (self.verified)()?;
-        Ok(VerifiedIdentity::assertion(identity.identity.clone()))
+        Ok(VerifiedIdentity::assertion(identity.identity.clone(), None))
     }
 
     fn verify_tls12_signature(

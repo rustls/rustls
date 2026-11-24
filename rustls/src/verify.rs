@@ -3,6 +3,7 @@ use core::any::Any;
 use core::fmt::Debug;
 use core::hash::Hasher;
 use core::ops::Deref;
+use core::time::Duration;
 
 use pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
 
@@ -427,24 +428,36 @@ pub(crate) struct PeerVerified(());
 
 /// A peer's identity, which has been verified.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct VerifiedIdentity<'a>(Identity<'a>);
+#[non_exhaustive]
+pub struct VerifiedIdentity<'a> {
+    /// The identity.
+    pub identity: Identity<'a>,
+    /// The last moment at which the verification of this identity holds, if known.
+    ///
+    /// For example, this could be the earliest `notAfter` time of the certificates
+    /// used to verify the identity.  rustls uses this to limit the lifetime of
+    /// resumption sessions, so that they cannot outlive the verification of the
+    /// identity they were established with.
+    pub expiry: Option<UnixTime>,
+}
 
 impl<'a> VerifiedIdentity<'a> {
     /// Make a `VerifiedIdentity`, noting that `identity` has been verified somehow.
-    pub fn assertion(identity: Identity<'a>) -> Self {
-        VerifiedIdentity(identity)
-    }
-
-    /// Borrow the verified [`Identity`].
-    pub fn identity(&self) -> &Identity<'a> {
-        &self.0
+    ///
+    /// `expiry` is used to bound the assertion of the identity.  If `None`, it
+    /// lasts forever.
+    pub fn assertion(identity: Identity<'a>, expiry: Option<UnixTime>) -> Self {
+        Self { identity, expiry }
     }
 
     /// Convert the value into an owned one.
     ///
     /// This is a straight move if the value is already owned.
     pub fn into_owned(self) -> VerifiedIdentity<'static> {
-        VerifiedIdentity(self.0.into_owned())
+        VerifiedIdentity {
+            identity: self.identity.into_owned(),
+            expiry: self.expiry,
+        }
     }
 
     pub(crate) fn as_marker(&self) -> PeerVerified {
@@ -452,7 +465,31 @@ impl<'a> VerifiedIdentity<'a> {
     }
 
     pub(crate) fn into_inner(self) -> Identity<'a> {
-        self.0
+        self.identity
+    }
+}
+
+impl<'a> Codec<'a> for VerifiedIdentity<'a> {
+    fn encode(&self, bytes: &mut Vec<u8>) {
+        self.identity.encode(bytes);
+        match self.expiry {
+            Some(expiry) => {
+                1u8.encode(bytes);
+                expiry.as_secs().encode(bytes);
+            }
+            None => 0u8.encode(bytes),
+        }
+    }
+
+    fn read(r: &mut Reader<'a>) -> Result<Self, InvalidMessage> {
+        let identity = Identity::read(r)?;
+        let expiry = match u8::read(r)? {
+            1 => Some(UnixTime::since_unix_epoch(Duration::from_secs(u64::read(
+                r,
+            )?))),
+            _ => None,
+        };
+        Ok(Self { identity, expiry })
     }
 }
 
@@ -460,7 +497,7 @@ impl<'a> Deref for VerifiedIdentity<'a> {
     type Target = Identity<'a>;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.identity
     }
 }
 

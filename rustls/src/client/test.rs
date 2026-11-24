@@ -59,11 +59,13 @@ fn tls12_client_session_value_roundtrip() {
     ]))
     .unwrap();
 
-    let peer_identity =
-        VerifiedIdentity::assertion(Identity::X509(crate::crypto::CertificateIdentity {
+    let peer_identity = VerifiedIdentity::assertion(
+        Identity::X509(crate::crypto::CertificateIdentity {
             end_entity: CertificateDer::from(&b"test cert"[..]),
             intermediates: vec![],
-        }));
+        }),
+        Some(UnixTime::since_unix_epoch(Duration::from_secs(1234570000))),
+    );
 
     let session = Tls12Session::new(
         TEST_PROVIDER.tls12_cipher_suites[0],
@@ -86,15 +88,18 @@ fn tls12_client_session_value_roundtrip() {
     assert_eq!(decoded.extended_ms, session.extended_ms);
     assert_eq!(decoded.common.ticket(), session.common.ticket());
     assert_eq!(decoded.common.epoch, session.common.epoch);
-    assert_eq!(*decoded.common.peer_identity(), peer_identity.into());
+    assert_eq!(*decoded.common.peer_identity(), peer_identity);
 }
 
 #[test]
 fn tls13_client_session_value_roundtrip() {
     let age_add = 0x12345678_u32;
-    let peer_identity = VerifiedIdentity::assertion(Identity::RawPublicKey(
-        pki_types::SubjectPublicKeyInfoDer::from(&b"raw public key"[..]),
-    ));
+    let peer_identity = VerifiedIdentity::assertion(
+        Identity::RawPublicKey(pki_types::SubjectPublicKeyInfoDer::from(
+            &b"raw public key"[..],
+        )),
+        None,
+    );
 
     let session = Tls13Session::new(
         &NewSessionTicketPayloadTls13 {
@@ -133,7 +138,7 @@ fn tls13_client_session_value_roundtrip() {
     assert_eq!(decoded.alpn, session.alpn);
     assert_eq!(decoded.common.ticket(), session.common.ticket());
     assert_eq!(decoded.common.epoch, session.common.epoch);
-    assert_eq!(*decoded.common.peer_identity(), peer_identity.into());
+    assert_eq!(*decoded.common.peer_identity(), peer_identity);
 }
 
 /// Tests that session_ticket(35) extension
@@ -472,9 +477,10 @@ fn test_client_rejects_tls12_server_hello_echoing_compatibility_session_id() {
             ),
             Tls13ClientSessionInput {
                 suite: Tls13ProtocolSuite::Tcp(TEST_PROVIDER.tls13_cipher_suites[0]),
-                peer_identity: VerifiedIdentity::assertion(Identity::RawPublicKey(
-                    pki_types::SubjectPublicKeyInfoDer::from(&b"spki"[..]),
-                )),
+                peer_identity: VerifiedIdentity::assertion(
+                    Identity::RawPublicKey(pki_types::SubjectPublicKeyInfoDer::from(&b"spki"[..])),
+                    None,
+                ),
                 quic_params: None,
                 alpn: None,
             },
@@ -786,7 +792,7 @@ impl ServerVerifier for ExpectSha1EcdsaVerifier {
         &self,
         identity: &ServerIdentity<'a, '_>,
     ) -> Result<VerifiedIdentity<'a>, Error> {
-        Ok(VerifiedIdentity::assertion(identity.identity.clone()))
+        Ok(VerifiedIdentity::assertion(identity.identity.clone(), None))
     }
 
     fn verify_tls12_signature(
@@ -1231,9 +1237,10 @@ fn client_receives_ee_accepting_early_data(
             &ticket,
             Tls13ClientSessionInput {
                 suite: Tls13ProtocolSuite::Tcp(TLS13_TEST_SUITE),
-                peer_identity: VerifiedIdentity::assertion(Identity::RawPublicKey(
-                    pki_types::SubjectPublicKeyInfoDer::from(&b"spki"[..]),
-                )),
+                peer_identity: VerifiedIdentity::assertion(
+                    Identity::RawPublicKey(pki_types::SubjectPublicKeyInfoDer::from(&b"spki"[..])),
+                    None,
+                ),
                 quic_params: None,
                 alpn: Some(ApplicationProtocol::Http2),
             },

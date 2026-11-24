@@ -62,12 +62,13 @@ fn serversessionvalue_with_cert() {
             CommonServerSessionValue::new(
                 None,
                 CipherSuite::TLS13_AES_128_GCM_SHA256,
-                Some(VerifiedIdentity::assertion(Identity::X509(
-                    CertificateIdentity {
+                Some(VerifiedIdentity::assertion(
+                    Identity::X509(CertificateIdentity {
                         end_entity: CertificateDer::from(&[10, 11, 12][..]),
                         intermediates: alloc::vec![],
-                    }
-                ))),
+                    }),
+                    None
+                )),
                 None,
                 alloc::vec![4, 5, 6],
                 UnixTime::now(),

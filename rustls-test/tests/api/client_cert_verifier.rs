@@ -149,7 +149,7 @@ fn server_external_verifier_does_not_call_trait() {
                 .client_identity()
                 .as_ref()
         );
-        let verified = VerifiedIdentity::assertion(identity.identity.to_owned());
+        let verified = VerifiedIdentity::assertion(identity.identity.to_owned(), None);
         let ServerHandshake::NeedsInput(server) = verify
             .continue_with(Ok(verified), &mut server_output)
             .unwrap()
@@ -287,7 +287,7 @@ fn server_allow_any_anonymous_or_authenticated_client() {
         assert_eq!(
             server
                 .peer_identity()
-                .map(VerifiedIdentity::identity),
+                .map(|identity| &identity.identity),
             match expect.client_auth {
                 true => Some(expect.key_type.client_identity()),
                 false => None,
