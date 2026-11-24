@@ -20,13 +20,15 @@ use crate::verify::{HandshakeSignatureValid, SignatureVerificationInput, SignerP
 /// `intermediates` contains all certificates other than `cert` that
 /// were sent as part of the server's `Certificate` message. It is in the
 /// same order that the server sent them and may be empty.
+///
+/// This returns the combined expiry time of the identities involved.
 pub fn verify_identity_signed_by_trust_anchor(
     cert: &ParsedCertificate<'_>,
     roots: &RootCertStore,
     intermediates: &[CertificateDer<'_>],
     now: UnixTime,
     supported_algs: &[&dyn SignatureVerificationAlgorithm],
-) -> Result<(), Error> {
+) -> Result<UnixTime, Error> {
     verify_identity_signed_by_trust_anchor_impl(
         cert,
         roots,
@@ -178,6 +180,8 @@ pub fn verify_tls13_signature(
 /// and differs only in providing a `Option<webpki::RevocationOptions>` argument. We
 /// can't include this argument in `verify_identity_signed_by_trust_anchor()` because
 /// it will leak the webpki types into Rustls' public API.
+///
+/// This returns the combined expiry time of the identities involved.
 pub(crate) fn verify_identity_signed_by_trust_anchor_impl(
     cert: &ParsedCertificate<'_>,
     roots: &RootCertStore,
@@ -185,17 +189,17 @@ pub(crate) fn verify_identity_signed_by_trust_anchor_impl(
     revocation: Option<webpki::RevocationOptions<'_>>,
     now: UnixTime,
     supported_algs: &[&dyn SignatureVerificationAlgorithm],
-) -> Result<(), Error> {
-    let result = PathBuilder::new(
+) -> Result<UnixTime, Error> {
+    match PathBuilder::new(
         &[intermediates],
         revocation,
         &ExtendedKeyUsage::SERVER_AUTH,
         supported_algs,
         &roots.roots,
     )
-    .build(&cert.0, now);
-    match result {
-        Ok(_) => Ok(()),
+    .build(&cert.0, now)
+    {
+        Ok(path) => Ok(path.not_after()),
         Err(e) => Err(pki_error(e)),
     }
 }

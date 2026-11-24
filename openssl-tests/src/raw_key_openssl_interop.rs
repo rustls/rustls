@@ -118,7 +118,7 @@ mod client {
 
             match self.trusted_spki.contains(spki) {
                 false => Err(Error::InvalidCertificate(CertificateError::UnknownIssuer)),
-                true => Ok(VerifiedIdentity::assertion(identity.identity.clone())),
+                true => Ok(VerifiedIdentity::assertion(identity.identity.clone(), None)),
             }
         }
 
@@ -288,7 +288,7 @@ mod server {
 
             match self.trusted_spki.contains(spki) {
                 false => Err(Error::InvalidCertificate(CertificateError::UnknownIssuer)),
-                true => Ok(VerifiedIdentity::assertion(identity.identity.clone())),
+                true => Ok(VerifiedIdentity::assertion(identity.identity.clone(), None)),
             }
         }
 
