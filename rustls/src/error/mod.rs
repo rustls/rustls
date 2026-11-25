@@ -1791,6 +1791,13 @@ pub enum ApiMisuse {
     /// [`Connection::set_resumption_data()`]: crate::Connection::set_resumption_data()
     ResumptionDataTooLarge,
 
+    /// [`StoresServerSessions::lifetime()`] returned more than seven days.
+    ///
+    /// TLS 1.3 does not allow a ticket to live longer than that.
+    ///
+    /// [`StoresServerSessions::lifetime()`]: crate::server::StoresServerSessions::lifetime()
+    SessionLifetimeTooLong,
+
     /// [`KernelConnection::update_tx_secret()`] and associated are not available for TLS1.2 connections.
     ///
     /// [`KernelConnection::update_tx_secret()`]: crate::conn::kernel::KernelConnection::update_tx_secret()
