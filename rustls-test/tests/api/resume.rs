@@ -13,7 +13,9 @@ use rustls::client::{
 };
 use rustls::crypto::cipher::{EncodableVersion, Payload, Record};
 use rustls::crypto::kx::NamedGroup;
-use rustls::crypto::{CertificateIdentity, Identity, SelectedCredential, TicketProducer};
+use rustls::crypto::{
+    CertificateIdentity, CryptoProvider, Identity, SelectedCredential, TicketProducer,
+};
 use rustls::enums::{CertificateType, ContentType, HandshakeType, ProtocolVersion};
 use rustls::error::{ApiMisuse, CertificateError, Error, PeerMisbehaved};
 use rustls::pki_types::UnixTime;
@@ -1097,6 +1099,7 @@ struct ServerStorage {
     put_count: AtomicUsize,
     get_count: AtomicUsize,
     take_count: AtomicUsize,
+    lifetime: Option<Duration>,
 }
 
 impl ServerStorage {
@@ -1106,6 +1109,14 @@ impl ServerStorage {
             put_count: AtomicUsize::new(0),
             get_count: AtomicUsize::new(0),
             take_count: AtomicUsize::new(0),
+            lifetime: None,
+        }
+    }
+
+    fn with_lifetime(lifetime: Duration) -> Self {
+        Self {
+            lifetime: Some(lifetime),
+            ..Self::new()
         }
     }
 
@@ -1147,6 +1158,11 @@ impl rustls::server::StoresServerSessions for ServerStorage {
         self.take_count
             .fetch_add(1, Ordering::SeqCst);
         self.storage.take(key)
+    }
+
+    fn lifetime(&self) -> Duration {
+        self.lifetime
+            .unwrap_or_else(|| self.storage.lifetime())
     }
 
     fn can_cache(&self) -> bool {
@@ -1669,6 +1685,118 @@ fn server_sessions_do_not_outlive_client_certificate() {
         );
         assert_eq!(server.handshake_kind(), Some(HandshakeKind::Full));
     }
+}
+
+/// Client and server on one clock, the server storing sessions in `storage`.
+fn configs_sharing_a_clock(
+    provider: &CryptoProvider,
+    storage: &Arc<ServerStorage>,
+) -> (Arc<ClientConfig>, Arc<ServerConfig>, Arc<AdjustableClock>) {
+    let clock = Arc::new(AdjustableClock::new());
+    let client_config = Arc::new(
+        ClientConfig::builder_with_details(provider.clone().into(), clock.clone())
+            .finish(KeyType::default()),
+    );
+    let mut server_config = make_server_config(KeyType::default(), provider);
+    server_config.session_storage = storage.clone();
+    server_config.time_provider = clock.clone();
+    (client_config, Arc::new(server_config), clock)
+}
+
+fn handshake_kind_after(
+    client_config: &Arc<ClientConfig>,
+    server_config: &Arc<ServerConfig>,
+) -> Option<HandshakeKind> {
+    let (mut client, mut server, mut buf) = make_pair_for_arc_configs(client_config, server_config);
+    buf.handshake(&mut client, &mut server);
+    server.handshake_kind()
+}
+
+#[test]
+fn tls13_stateful_session_lives_as_long_as_its_store_says() {
+    let storage = Arc::new(ServerStorage::with_lifetime(Duration::from_secs(
+        3 * 24 * 60 * 60,
+    )));
+    let (client_config, server_config, clock) =
+        configs_sharing_a_clock(&provider::DEFAULT_TLS13_PROVIDER, &storage);
+    assert_eq!(
+        handshake_kind_after(&client_config, &server_config),
+        Some(HandshakeKind::Full)
+    );
+
+    // past the default 24 hours: the client still holds the ticket, since the
+    // server advertised three days, and the server resumes it
+    clock.advance(Duration::from_secs(25 * 60 * 60));
+    assert_eq!(
+        handshake_kind_after(&client_config, &server_config),
+        Some(HandshakeKind::Resumed)
+    );
+
+    // past three days, counted from the session the last handshake stored
+    clock.advance(Duration::from_secs(73 * 60 * 60));
+    assert_eq!(
+        handshake_kind_after(&client_config, &server_config),
+        Some(HandshakeKind::Full)
+    );
+}
+
+#[test]
+fn tls13_stateful_session_can_live_seven_days() {
+    let storage = Arc::new(ServerStorage::with_lifetime(SEVEN_DAYS));
+    let (client_config, server_config, clock) =
+        configs_sharing_a_clock(&provider::DEFAULT_TLS13_PROVIDER, &storage);
+    assert_eq!(
+        handshake_kind_after(&client_config, &server_config),
+        Some(HandshakeKind::Full)
+    );
+
+    clock.advance(SEVEN_DAYS - Duration::from_secs(60 * 60));
+    assert_eq!(
+        handshake_kind_after(&client_config, &server_config),
+        Some(HandshakeKind::Resumed)
+    );
+}
+
+#[test]
+fn tls13_stateful_session_cannot_live_more_than_seven_days() {
+    let storage = Arc::new(ServerStorage::with_lifetime(
+        SEVEN_DAYS + Duration::from_secs(1),
+    ));
+    let (client_config, server_config, _) =
+        configs_sharing_a_clock(&provider::DEFAULT_TLS13_PROVIDER, &storage);
+
+    let (mut client, mut server, mut buf) =
+        make_pair_for_arc_configs(&client_config, &server_config);
+    assert_eq!(
+        buf.handshake_until_error(&mut client, &mut server),
+        Err(ErrorFromPeer::Server(
+            ApiMisuse::SessionLifetimeTooLong.into()
+        ))
+    );
+    assert_eq!(storage.puts(), 0);
+}
+
+/// The longest a TLS 1.3 ticket may live.
+const SEVEN_DAYS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+#[test]
+fn tls12_stored_session_keeps_24_hours_whatever_the_store_says() {
+    let storage = Arc::new(ServerStorage::with_lifetime(Duration::from_secs(
+        3 * 24 * 60 * 60,
+    )));
+    let (client_config, server_config, clock) =
+        configs_sharing_a_clock(&provider::DEFAULT_TLS12_PROVIDER, &storage);
+    assert_eq!(
+        handshake_kind_after(&client_config, &server_config),
+        Some(HandshakeKind::Full)
+    );
+
+    clock.advance(Duration::from_secs(25 * 60 * 60));
+    assert_eq!(
+        handshake_kind_after(&client_config, &server_config),
+        Some(HandshakeKind::Full)
+    );
+    assert_eq!(storage.gets(), 1);
 }
 
 /// A `TimeProvider` that starts at the current time and only moves when told to.

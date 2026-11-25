@@ -9,9 +9,7 @@ use zeroize::Zeroizing;
 
 use super::config::ServerConfig;
 use super::hs::ServerState;
-use super::{
-    CommonServerSessionValue, STATEFUL_SESSION_LIFETIME, ServerSessionKey, ServerSessionValue,
-};
+use super::{CommonServerSessionValue, ServerSessionKey, ServerSessionValue};
 use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
@@ -1564,7 +1562,12 @@ impl ExpectFinished {
         let ticketer = config.ticketer.as_deref();
         let session_lifetime = match ticketer {
             Some(_) => MAX_TICKET_LIFETIME,
-            None => STATEFUL_SESSION_LIFETIME,
+            None => match config.session_storage.lifetime() {
+                lifetime if lifetime > MAX_TICKET_LIFETIME => {
+                    return Err(ApiMisuse::SessionLifetimeTooLong.into());
+                }
+                lifetime => lifetime,
+            },
         };
         let secret = resumption.derive_ticket_psk(&nonce);
         let plain = ServerSessionValue::from(Tls13ServerSessionValue::new(
@@ -1604,7 +1607,7 @@ impl ExpectFinished {
                 trace!("resumption not available; not issuing ticket");
                 return Ok(());
             }
-            (id.to_vec(), STATEFUL_SESSION_LIFETIME)
+            (id.to_vec(), session_lifetime)
         };
 
         let mut payload = NewSessionTicketPayloadTls13::new(lifetime, age_add, nonce, ticket);

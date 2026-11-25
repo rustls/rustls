@@ -2,12 +2,13 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt::Debug;
 use core::marker::PhantomData;
+use core::time::Duration;
 
 #[cfg(feature = "webpki")]
 use pki_types::PrivateKeyDer;
 use pki_types::{DnsName, FipsStatus, UnixTime};
 
-use super::{ServerSessionKey, handy};
+use super::{STATEFUL_SESSION_LIFETIME, ServerSessionKey, handy};
 use crate::builder::{ConfigBuilder, WantsVerifier};
 use crate::common_state::Protocol;
 #[cfg(doc)]
@@ -400,6 +401,30 @@ pub trait StoresServerSessions: Debug + Send + Sync {
     /// Find a value with the given `key`.  Return it and delete it;
     /// or None if it doesn't exist.
     fn take(&self, key: ServerSessionKey<'_>) -> Option<Vec<u8>>;
+
+    /// How long a TLS 1.3 session in this store stays resumable.
+    ///
+    /// This is read when a session is created: it is advertised as
+    /// `ticket_lifetime` on the stateful TLS 1.3 ticket, and the session is
+    /// not resumed once it is older than that.  It should match how long the
+    /// store actually keeps a session.
+    ///
+    /// It must not be more than seven days, the most [RFC 9846 section 4.7.1]
+    /// allows a ticket to live: otherwise handshakes that would issue such a
+    /// ticket fail with [`ApiMisuse::SessionLifetimeTooLong`].
+    ///
+    /// TLS 1.2 sessions are not affected: they stay resumable for 24
+    /// hours, the upper limit RFC 5246 appendix F.1.4 suggests for session
+    /// IDs.  Tickets from [`ServerConfig::ticketer`] are bounded by its key
+    /// rotation instead, and by the maximum ticket lifetime.
+    ///
+    /// The default is 24 hours.
+    ///
+    /// [`ApiMisuse::SessionLifetimeTooLong`]: crate::error::ApiMisuse::SessionLifetimeTooLong
+    /// [RFC 9846 section 4.7.1]: https://www.rfc-editor.org/info/rfc9846#section-4.7.1
+    fn lifetime(&self) -> Duration {
+        STATEFUL_SESSION_LIFETIME
+    }
 
     /// Whether the store can cache another session. This is used to indicate to clients
     /// whether their session can be resumed; the implementation is not required to remember
