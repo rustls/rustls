@@ -456,12 +456,6 @@ impl<'a> VerifiedIdentity<'a> {
     }
 }
 
-impl PartialEq<Identity<'_>> for VerifiedIdentity<'_> {
-    fn eq(&self, other: &Identity<'_>) -> bool {
-        self.0 == *other
-    }
-}
-
 impl<'a> Deref for VerifiedIdentity<'a> {
     type Target = Identity<'a>;
 

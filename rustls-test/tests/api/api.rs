@@ -3,6 +3,7 @@
 #![allow(clippy::disallowed_types, clippy::duplicate_mod)]
 
 use core::fmt::Debug;
+use core::ops::Deref;
 use std::borrow::Cow;
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -456,7 +457,10 @@ fn client_can_get_server_cert() {
             make_pair_for_arc_configs(&client_config, &server_config);
         buf.handshake(&mut client, &mut server);
         assert_eq!(
-            client.peer_identity().unwrap(),
+            client
+                .peer_identity()
+                .unwrap()
+                .identity(),
             &*expect.key_type.identity()
         );
     }
@@ -492,7 +496,7 @@ fn server_can_get_client_cert() {
             make_pair_for_arc_configs(&client_config, &server_config);
         buf.handshake(&mut client, &mut server);
         assert_eq!(
-            server.peer_identity().unwrap(),
+            server.peer_identity().unwrap().deref(),
             &*expect.key_type.client_identity()
         );
     }
