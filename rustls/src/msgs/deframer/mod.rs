@@ -1,4 +1,3 @@
-use alloc::collections::VecDeque;
 use core::mem;
 use core::ops::Range;
 
@@ -24,10 +23,15 @@ pub fn fuzz_deframer(data: &[u8]) {
     assert!(deframer.processed() <= buf.len());
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Deframer {
-    /// Spans covering individual handshake payloads, in order of receipt.
-    spans: VecDeque<FragmentSpan>,
+    /// The first pending handshake message, which may be incomplete.
+    head: Option<FragmentSpan>,
+
+    /// Handshake data following `head`, which has not been dissected yet.
+    ///
+    /// This is only present while `head` is complete.
+    rest: Option<(Range<usize>, ProtocolVersion)>,
 
     /// Whether any span declared a size exceeding `MAX_HANDSHAKE_SIZE`.
     too_large: bool,
@@ -108,136 +112,9 @@ impl Deframer {
     /// That is required because our processing of handshake messages requires
     /// them to be contiguous (and avoiding that would mean supporting gather-based
     /// parsing in a large number of places, including `core`, `webpki`, and the
-    /// `CryptoProvider` interface).  [`Self::coalesce()`] arranges for that to happen, but
-    /// to do so it needs to move the fragments together in the original buffer.
-    /// This would not be possible if the messages were borrowing from that buffer.
-    pub(crate) fn input_message(
-        &mut self,
-        version: ProtocolVersion,
-        bounds: Range<usize>,
-        containing_buffer: &mut [u8],
-    ) -> Result<(), InvalidMessage> {
-        let Some(payload) = containing_buffer.get(bounds.start..bounds.end) else {
-            return Ok(());
-        };
-
-        // if our last span is incomplete, we can blindly add this as a new span --
-        // `coalesce()` will move it to be contiguous with `_last_incomplete`, and
-        // reparse the result.
-        if let Some(_last_incomplete) = self
-            .spans
-            .back()
-            .filter(|span| !span.is_complete())
-        {
-            self.spans.push_back(FragmentSpan {
-                version,
-                size: None,
-                bounds,
-            });
-            return self.coalesce(containing_buffer);
-        }
-
-        // otherwise, we can expect `msg` to contain a handshake header introducing
-        // a new message (and perhaps several of them.)
-        self.dissect(payload, self.spans.len(), bounds, version);
-        self.coalesce(containing_buffer)
-    }
-
-    /// Yield the first complete [`FragmentSpan`] if any.
-    ///
-    /// If the first span has not been dissected yet, this dissects the next handshake
-    /// message from it, reading its header from `containing_buffer`.
-    pub(crate) fn complete_span(
-        &mut self,
-        containing_buffer: &[u8],
-    ) -> Result<Option<FragmentSpan>, InvalidMessage> {
-        match self.spans.front() {
-            Some(span) if span.is_complete() => return Ok(self.spans.pop_front()),
-            Some(span) if span.size.is_none() && span.bounds.len() >= HANDSHAKE_HEADER_LEN => {}
-            _ => return Ok(None),
-        }
-
-        let Some(undissected) = self.spans.pop_front() else {
-            return Ok(None);
-        };
-
-        let payload = Delocator::new(containing_buffer).slice_from_range(&undissected.bounds);
-        self.dissect(payload, 0, undissected.bounds, undissected.version);
-        if self.too_large {
-            return Err(InvalidMessage::HandshakePayloadTooLarge);
-        }
-
-        match self.spans.front() {
-            Some(span) if span.is_complete() => Ok(self.spans.pop_front()),
-            _ => Ok(None),
-        }
-    }
-
-    /// Insert spans covering `payload` into `spans` at `index`.
-    ///
-    /// `bounds` locates `payload` in the containing buffer.
-    ///
-    /// Only the first handshake message (or fragment of one) in `payload` is
-    /// dissected.  Any data following it is inserted as a single span of unknown
-    /// size, which is dissected further once it reaches the front of `spans`
-    /// (see [`Self::complete_span()`]).  This bounds the number of spans we track,
-    /// no matter how many handshake messages the peer packs together.
-    fn dissect(
-        &mut self,
-        payload: &[u8],
-        index: usize,
-        bounds: Range<usize>,
-        version: ProtocolVersion,
-    ) {
-        if payload.is_empty() {
-            return;
-        }
-
-        // If there is not enough data to have a header the length is unknown
-        let Some((header, rest)) = payload.split_at_checked(HANDSHAKE_HEADER_LEN) else {
-            self.spans.insert(
-                index,
-                FragmentSpan {
-                    version,
-                    size: None,
-                    bounds,
-                },
-            );
-            return;
-        };
-
-        // safety: header[1..] is exactly 3 bytes, so `u24::read_bytes` cannot fail
-        let size = U24::read_bytes(&header[1..])
-            .unwrap()
-            .into();
-        self.too_large |= size > MAX_HANDSHAKE_SIZE;
-
-        let end = bounds.start + header.len() + Ord::min(size, rest.len());
-        self.spans.insert(
-            index,
-            FragmentSpan {
-                version,
-                size: Some(size),
-                bounds: bounds.start..end,
-            },
-        );
-
-        if end < bounds.end {
-            self.spans.insert(
-                index + 1,
-                FragmentSpan {
-                    version,
-                    size: None,
-                    bounds: end..bounds.end,
-                },
-            );
-        }
-    }
-
-    /// Coalesce the handshake portions of the given buffer,
-    /// if needed.
-    ///
-    /// This does nothing if there is nothing to do.
+    /// `CryptoProvider` interface).  This arranges for that to happen by moving
+    /// the fragments together in `containing_buffer`, which would not be possible
+    /// if the messages were borrowing from that buffer.
     ///
     /// In a normal TLS stream, handshake messages need not be contiguous.
     /// For example, each handshake message could be delivered in its own
@@ -252,20 +129,20 @@ impl Deframer {
     /// - the letter `H` for handshake payload octets
     /// - the letter `x` for octets in the buffer ignored by this code,
     ///
-    /// the buffer and `spans` data structure could look like:
+    /// the buffer and `head` could look like this when the second
+    /// fragment is input:
     ///
     /// ```text
     /// 0 1 2 3 4 5 6 7 8 9 a b c d e f 0 1 2 3 4 5 6 7 8 9
     /// x x x x x h h h h H H H x x x x x H H H H H H x x x
     ///           '------------'          '----------'
-    ///            |                               |
-    /// spans = [ { bounds = (5, 12),              |
-    ///              size = Some(9), .. },         |
-    ///                                 { bounds = (17, 23), .. } ]
+    ///            |                       |
+    /// head = { bounds = (5, 12),         |
+    ///          size = Some(9), .. }      |
+    ///                                   bounds = (17, 23)
     /// ```
     ///
-    /// In this case, `requires_coalesce` returns `Some(0)`.  Then
-    /// `coalesce_one` moves the second range leftwards:
+    /// Since `head` is incomplete, the new fragment is moved leftwards:
     ///
     /// ```text
     /// 0 1 2 3 4 5 6 7 8 9 a b c d e f 0 1 2 3 4 5 6 7 8 9
@@ -278,62 +155,118 @@ impl Deframer {
     ///                             to = (12, 18))
     /// ```
     ///
-    /// Leaving the buffer and spans:
+    /// Leaving the buffer and `head`:
     ///
     /// ```text
     /// 0 1 2 3 4 5 6 7 8 9 a b c d e f 0 1 2 3 4 5 6 7 8 9
     /// x x x x x h h h h H H H H H H H H H x x x x x x x x
     ///           '------------------------'
     ///            |
-    /// spans = [ { bounds = (5, 18), size = Some(9), .. } ]
+    /// head = { bounds = (5, 18), size = Some(9), .. }
     /// ```
-    fn coalesce(&mut self, containing_buffer: &mut [u8]) -> Result<(), InvalidMessage> {
-        // Strategy: while there is work to do, scan `spans`
-        // for a pair where the first is not complete.  move
-        // the second down towards the first, then reparse the contents.
-        loop {
-            // this covers spans that never require coalescing, eg. a single
-            // complete QUIC handshake message with an excessive declared size
-            if self.too_large {
-                return Err(InvalidMessage::HandshakePayloadTooLarge);
+    pub(crate) fn input_message(
+        &mut self,
+        version: ProtocolVersion,
+        bounds: Range<usize>,
+        containing_buffer: &mut [u8],
+    ) -> Result<(), InvalidMessage> {
+        if bounds.is_empty() {
+            return Ok(());
+        }
+
+        let (version, bounds) = match (&mut self.head, &mut self.rest) {
+            // `bounds` introduces a new handshake message (and perhaps several of them)
+            (None, _) => (version, bounds),
+            // `bounds` continues `head`, so make them contiguous and reparse the result
+            (Some(head), _) if !head.is_complete() => {
+                let end = append(containing_buffer, head.bounds.end, bounds);
+                (head.version, head.bounds.start..end)
             }
-
-            let limit = self.spans.len().saturating_sub(1);
-            let iter = self.spans.iter();
-            let Some(index) = iter
-                .enumerate()
-                .take(limit)
-                .find_map(|(i, span)| (!span.is_complete()).then_some(i))
-            else {
+            // data following a complete `head` is dissected once `head` is yielded
+            (Some(_), Some((rest, _))) => {
+                rest.end = append(containing_buffer, rest.end, bounds);
                 return Ok(());
-            };
-
-            let Some(second) = self.spans.remove(index + 1) else {
+            }
+            (Some(_), None) => {
+                self.rest = Some((bounds, version));
                 return Ok(());
-            };
+            }
+        };
 
-            let Some(mut first) = self.spans.remove(index) else {
-                self.spans.insert(index + 1, second);
-                return Ok(());
-            };
+        self.dissect(version, bounds, containing_buffer);
+        match self.too_large {
+            true => Err(InvalidMessage::HandshakePayloadTooLarge),
+            false => Ok(()),
+        }
+    }
 
-            // move the entirety of `second` to be contiguous with `first`
-            let len = second.bounds.len();
-            let target = Range {
-                start: first.bounds.end,
-                end: first.bounds.end + len,
-            };
+    /// Yield the first complete [`FragmentSpan`] if any.
+    ///
+    /// Once it has been yielded, this dissects the next handshake message from `rest`,
+    /// reading its header from `containing_buffer`.
+    pub(crate) fn complete_span(
+        &mut self,
+        containing_buffer: &[u8],
+    ) -> Result<Option<FragmentSpan>, InvalidMessage> {
+        if self.too_large {
+            return Err(InvalidMessage::HandshakePayloadTooLarge);
+        }
 
-            let mut coalescer = Coalescer::new(containing_buffer);
-            coalescer.copy_within(second.bounds, target);
-            let delocator = coalescer.delocator();
+        let Some(head) = self
+            .head
+            .take_if(|head| head.is_complete())
+        else {
+            return Ok(None);
+        };
 
-            // now adjust `first` to cover both
-            first.bounds.end += len;
+        if let Some((bounds, version)) = self.rest.take() {
+            self.dissect(version, bounds, containing_buffer);
+        }
 
-            // finally, attempt to re-dissect `first`
-            let payload = delocator.slice_from_range(&first.bounds);
-            self.dissect(payload, index, first.bounds, first.version);
+        Ok(Some(head))
+    }
+
+    /// Dissect the first handshake message (or fragment of one) in `bounds` into `head`.
+    ///
+    /// `bounds` must be non-empty, and locates the data in `containing_buffer`.
+    ///
+    /// Only the first handshake message is dissected.  Any data following it is kept in
+    /// `rest`, which is dissected further once `head` has been yielded (see
+    /// [`Self::complete_span()`]).  This bounds the state we track, no matter how many
+    /// handshake messages the peer packs together.
+    fn dissect(
+        &mut self,
+        version: ProtocolVersion,
+        bounds: Range<usize>,
+        containing_buffer: &[u8],
+    ) {
+        let payload = Delocator::new(containing_buffer).slice_from_range(&bounds);
+
+        // If there is not enough data to have a header the length is unknown
+        let Some((header, body)) = payload.split_at_checked(HANDSHAKE_HEADER_LEN) else {
+            self.head = Some(FragmentSpan {
+                version,
+                size: None,
+                bounds,
+            });
+            return;
+        };
+
+        // safety: header[1..] is exactly 3 bytes, so `u24::read_bytes` cannot fail
+        let size = U24::read_bytes(&header[1..])
+            .unwrap()
+            .into();
+        self.too_large |= size > MAX_HANDSHAKE_SIZE;
+
+        let end = bounds.start + header.len() + Ord::min(size, body.len());
+        self.head = Some(FragmentSpan {
+            version,
+            size: Some(size),
+            bounds: bounds.start..end,
+        });
+
+        if end < bounds.end {
+            self.rest = Some((end..bounds.end, version));
         }
     }
 
@@ -346,7 +279,7 @@ impl Deframer {
         next_span: FragmentSpan,
         containing_buffer: &'b [u8],
     ) -> Record<&'b [u8]> {
-        if self.spans.is_empty() {
+        if !self.is_active() {
             self.discard = self.processed;
         }
 
@@ -361,13 +294,20 @@ impl Deframer {
     pub(crate) fn take_discard(&mut self) -> usize {
         let discard = mem::take(&mut self.discard);
         self.processed = self.processed.saturating_sub(discard);
-        for span in &mut self.spans {
-            span.bounds.start = span
-                .bounds
-                .start
-                .saturating_sub(discard);
-            span.bounds.end = span.bounds.end.saturating_sub(discard);
+
+        let head = self
+            .head
+            .as_mut()
+            .map(|span| &mut span.bounds);
+        let rest = self
+            .rest
+            .as_mut()
+            .map(|(bounds, _)| bounds);
+        for bounds in head.into_iter().chain(rest) {
+            bounds.start = bounds.start.saturating_sub(discard);
+            bounds.end = bounds.end.saturating_sub(discard);
         }
+
         discard
     }
 
@@ -383,7 +323,7 @@ impl Deframer {
 
     /// We are "aligned" if there are no pending handshake messages, complete or partial.
     pub(crate) fn aligned(&self) -> Option<HandshakeAlignedProof> {
-        // If we have any handshake spans, either:
+        // If we have a handshake span, either:
         // - it is a full pending handshake message, or
         // - it is not, which means it's a partial fragment
         (!self.is_active()).then_some(HandshakeAlignedProof(()))
@@ -391,7 +331,8 @@ impl Deframer {
 
     /// Do we have any message data, partial or otherwise?
     pub(crate) fn is_active(&self) -> bool {
-        !self.spans.is_empty()
+        // `rest` is only present while `head` is
+        self.head.is_some()
     }
 
     #[inline]
@@ -400,17 +341,12 @@ impl Deframer {
     }
 }
 
-impl Default for Deframer {
-    fn default() -> Self {
-        Self {
-            // capacity: a typical upper limit on handshake messages in
-            // a single flight
-            spans: VecDeque::with_capacity(16),
-            too_large: false,
-            processed: 0,
-            discard: 0,
-        }
-    }
+/// Move `from` within `containing_buffer` to start at `to`, returning its new end.
+fn append(containing_buffer: &mut [u8], to: usize, from: Range<usize>) -> usize {
+    let target = to..to + from.len();
+    let end = target.end;
+    Coalescer::new(containing_buffer).copy_within(from, target);
+    end
 }
 
 #[derive(Debug)]
@@ -420,8 +356,8 @@ pub(crate) struct FragmentSpan {
 
     /// size of the handshake message body (excluding header)
     ///
-    /// `None` means the size is unknown, because `bounds` has not been
-    /// dissected yet, or is not large enough to encompass a whole header.
+    /// `None` means the size is unknown, because `bounds` is not
+    /// large enough to encompass a whole header.
     size: Option<usize>,
 
     /// bounds of the handshake message, including header
