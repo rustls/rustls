@@ -23,8 +23,10 @@ use crate::crypto::{
     CipherSuite, Credentials, CryptoProvider, Identity, SelectedCredential, SignatureScheme,
     SingleCredential, TEST_PROVIDER, TLS13_TEST_SUITE, tls12_only, tls13_only, tls13_suite,
 };
-use crate::enums::{ApplicationProtocol, CertificateType, HandshakeType, ProtocolVersion};
-use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
+use crate::enums::{
+    ApplicationProtocol, CertificateType, ContentType, HandshakeType, ProtocolVersion,
+};
+use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::msgs::{
     CertificateChain, ChangeCipherSpecPayload, ClientHelloPayload, Codec, Compression, ECCurveType,
     EcParameters, EncryptedExtensions, ExtensionType, HandshakeMessagePayload, HandshakePayload,
@@ -309,6 +311,75 @@ fn test_client_rejects_hrr_with_cookie_and_offered_group() {
         process(&mut input, &mut conn).unwrap_err(),
         PeerMisbehaved::IllegalHelloRetryRequestWithOfferedGroup.into()
     );
+}
+
+#[test]
+fn test_client_echoes_hrr_cookie_at_size_limit() {
+    let retry = client_hello_after_hrr_with_cookie(1024).unwrap();
+    assert_eq!(
+        retry
+            .cookie
+            .as_ref()
+            .unwrap()
+            .bytes()
+            .len(),
+        1024
+    );
+}
+
+#[test]
+fn test_client_rejects_hrr_cookie_over_size_limit() {
+    assert_eq!(
+        client_hello_after_hrr_with_cookie(1025).unwrap_err(),
+        InvalidMessage::HelloRetryRequestCookieTooLarge.into()
+    );
+}
+
+/// Answer the client's first ClientHello with a HelloRetryRequest carrying a `len`-byte cookie,
+/// and return the retried ClientHello.
+fn client_hello_after_hrr_with_cookie(len: usize) -> Result<ClientHelloPayload, Error> {
+    let config = ClientConfig::builder(Arc::new(TEST_PROVIDER.clone()))
+        .with_root_certificates(roots())
+        .with_no_client_auth()
+        .unwrap();
+    let mut tls = Vec::new();
+    let mut conn = Arc::new(config)
+        .connect(ServerName::try_from("localhost").unwrap())
+        .build(&mut tls)
+        .unwrap();
+
+    let hrr = Message {
+        version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
+        payload: MessagePayload::handshake(HandshakeMessagePayload(
+            HandshakePayload::HelloRetryRequest(HelloRetryRequest {
+                cipher_suite: TLS13_TEST_SUITE.suite(),
+                legacy_version: ProtocolVersion::TLSv1_2,
+                session_id: client_hello_in(&tls).session_id,
+                extensions: HelloRetryRequestExtensions {
+                    cookie: Some(SizedPayload::from(vec![0xaa; len])),
+                    supported_versions: Some(ProtocolVersion::TLSv1_3),
+                    ..HelloRetryRequestExtensions::default()
+                },
+            }),
+        )),
+    };
+
+    let hrr = hrr.into_wire_bytes();
+    let mut unread = hrr.as_slice();
+    let mut input = VecInput::default();
+    while !unread.is_empty() {
+        input.read(&mut unread).unwrap();
+    }
+    let mut flight = Vec::new();
+    conn.read_tls(&mut input, &mut flight)
+        .handle_all(&mut Vec::new())?;
+
+    let mut records = flight.as_slice();
+    while ContentType::from(records[0]) != ContentType::Handshake {
+        let len = usize::from(u16::from_be_bytes([records[3], records[4]]));
+        records = &records[5 + len..];
+    }
+    Ok(client_hello_in(records))
 }
 
 #[test]

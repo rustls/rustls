@@ -22,7 +22,7 @@ use crate::crypto::{CipherSuite, CryptoProvider, rand};
 use crate::enums::{
     ApplicationProtocol, CertificateType, ContentType, HandshakeType, ProtocolVersion,
 };
-use crate::error::{ApiMisuse, Error, PeerIncompatible, PeerMisbehaved};
+use crate::error::{ApiMisuse, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHashBuffer;
 use crate::kernel::KernelState;
 use crate::msgs::{
@@ -322,6 +322,10 @@ impl ExpectServerHelloOrHelloRetryRequest {
             if cookie.is_empty() {
                 return Err(PeerMisbehaved::IllegalHelloRetryRequestWithEmptyCookie.into());
             }
+
+            if cookie.bytes().len() > HRR_COOKIE_MAX_LEN {
+                return Err(InvalidMessage::HelloRetryRequestCookieTooLarge.into());
+            }
         }
 
         // Or asks us to change nothing.
@@ -468,6 +472,15 @@ impl ExpectServerHelloOrHelloRetryRequest {
         }
     }
 }
+
+/// The largest supported HelloRetryRequest cookie.
+///
+/// The protocol encodes these with a 16-bit length, then puts this in an extension
+/// which (along with all other extensions) also has a 16-bit length.  This makes it
+/// functionally impossible to support a full range of lengths.
+///
+/// NSS appears to use up to 1024 bytes & OpenSSL uses around 400 bytes.
+const HRR_COOKIE_MAX_LEN: usize = 1024;
 
 pub(crate) struct ClientHelloInput {
     pub(super) config: Arc<ClientConfig>,
