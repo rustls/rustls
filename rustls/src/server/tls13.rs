@@ -352,15 +352,18 @@ mod client_hello {
                 }),
             };
 
-            let mut resuming = handle_psk_offer(
-                hello.preshared_key_offer,
-                self.psk_modes,
-                hello.message,
-                &transcript,
-                cx.sni.as_ref(),
-                suite,
-                &cx.config,
-            )?;
+            let psk_offer = validate_psk_offer(hello.preshared_key_offer, self.psk_modes)?;
+            let mut resuming = match psk_offer {
+                Some(psk_offer) => handle_psk_offer(
+                    psk_offer,
+                    hello.message,
+                    &transcript,
+                    cx.sni.as_ref(),
+                    suite,
+                    &cx.config,
+                )?,
+                None => None,
+            };
 
             let send_tickets;
             if !self
@@ -603,15 +606,11 @@ mod client_hello {
         session: Tls13ServerSessionValue<'static>,
     }
 
-    fn handle_psk_offer(
+    /// Checks that a `pre_shared_key` offer, if any, is well-formed.
+    fn validate_psk_offer(
         psk_offer: Option<&PresharedKeyOffer>,
         psk_modes: Option<PskKeyExchangeModes>,
-        client_hello: &Message<'_>,
-        transcript: &HandshakeHash,
-        sni: Option<&DnsName<'_>>,
-        suite: Tls13ProtocolSuite,
-        config: &ServerConfig,
-    ) -> Result<Option<PskAcceptance>, Error> {
+    ) -> Result<Option<&PresharedKeyOffer>, Error> {
         let Some(psk_offer) = psk_offer else {
             return Ok(None);
         };
@@ -632,6 +631,18 @@ mod client_hello {
             return Err(PeerMisbehaved::PskExtensionWithMismatchedIdsAndBinders.into());
         }
 
+        Ok(Some(psk_offer))
+    }
+
+    /// Looks for a resumable session among the identities of `psk_offer`.
+    fn handle_psk_offer(
+        psk_offer: &PresharedKeyOffer,
+        client_hello: &Message<'_>,
+        transcript: &HandshakeHash,
+        sni: Option<&DnsName<'_>>,
+        suite: Tls13ProtocolSuite,
+        config: &ServerConfig,
+    ) -> Result<Option<PskAcceptance>, Error> {
         let now = config.current_time()?;
         for (index, psk_id) in psk_offer.identities.iter().enumerate() {
             let Some(mut session) = Tls13ServerSessionValue::from_ticket(psk_id, now, config)
