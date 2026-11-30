@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use rustls::client::Resumption;
-use rustls::crypto::{CipherSuite, CryptoProvider};
+use rustls::crypto::{CipherSuite, CryptoProvider, ExternalPsk};
 use rustls::enums::{HandshakeType, ProtocolVersion};
 use rustls::error::{
     AlertDescription, ApiMisuse, CertificateError, Error, InvalidMessage, PeerIncompatible,
@@ -283,6 +283,50 @@ fn test_quic_server_sends_no_empty_message_without_tickets() {
     }
 
     assert_eq!(client.tls13_tickets_received(), 0);
+}
+
+#[test]
+fn test_quic_handshake_with_external_psk() {
+    let psk = Arc::new(ExternalPsk::new(b"psk identity".to_vec(), b"key".to_vec()).unwrap());
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let mut client_config = make_client_config(KeyType::default(), &provider);
+    client_config.external_psks = vec![psk.clone()];
+    let mut server_config = make_server_config(KeyType::default(), &provider);
+    server_config.external_psks = vec![psk.clone()];
+
+    let mut client = Arc::new(client_config)
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, b"client params".to_vec())
+        .unwrap();
+    let mut server = Connection::new_quic(
+        Arc::new(server_config),
+        quic::Version::V1,
+        b"server params".to_vec(),
+    )
+    .unwrap();
+
+    do_quic_handshake(&mut client, &mut server);
+
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+    assert!(client.peer_identity().is_none());
+    assert_eq!(
+        client
+            .external_psk()
+            .unwrap()
+            .identity(),
+        psk.identity()
+    );
+    assert_eq!(
+        server
+            .external_psk()
+            .unwrap()
+            .identity(),
+        psk.identity()
+    );
+    assert_eq!(
+        client.quic_transport_parameters(),
+        Some(&b"server params"[..])
+    );
 }
 
 #[test]

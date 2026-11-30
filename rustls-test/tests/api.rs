@@ -19,6 +19,8 @@ mod tests_with_ring {
     mod kernel;
     #[path = "api/kx.rs"]
     mod kx;
+    #[path = "api/psk.rs"]
+    mod psk;
     #[path = "api/quic.rs"]
     mod quic;
     #[path = "api/raw_keys.rs"]
@@ -53,6 +55,8 @@ mod tests_with_aws_lc_rs {
     mod kernel;
     #[path = "api/kx.rs"]
     mod kx;
+    #[path = "api/psk.rs"]
+    mod psk;
     #[path = "api/quic.rs"]
     mod quic;
     #[path = "api/raw_keys.rs"]
