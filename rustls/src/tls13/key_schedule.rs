@@ -211,19 +211,7 @@ impl ImportedPsk {
         provider: &CryptoProvider,
     ) -> Option<Self> {
         let target_hash = target.common.hash_provider;
-        let target_kdf = match target_hash.algorithm() {
-            HashAlgorithm::SHA256 => KdfIdentifier::HKDF_SHA256,
-            HashAlgorithm::SHA384 => KdfIdentifier::HKDF_SHA384,
-            _ => return None,
-        };
-
-        let identity = ImportedIdentity {
-            external_identity: SizedPayload::from(Payload::Borrowed(psk.identity())),
-            context: SizedPayload::from(Payload::Borrowed(psk.context())),
-            target_protocol: ProtocolVersion::TLSv1_3,
-            target_kdf,
-        }
-        .encoding();
+        let identity = Self::identity(psk, target_hash.algorithm())?;
 
         // The import uses the hash function associated with `psk`, which may differ
         // from that of `target`.
@@ -256,6 +244,27 @@ impl ImportedPsk {
             identity,
             secret: OkmBlock::new(ipskx),
         })
+    }
+
+    /// The encoded `ImportedIdentity` of `psk` imported for `target_hash`.
+    ///
+    /// Returns `None` if there is no KDF identifier for `target_hash`.
+    pub(crate) fn identity(psk: &ExternalPsk, target_hash: HashAlgorithm) -> Option<Vec<u8>> {
+        let target_kdf = match target_hash {
+            HashAlgorithm::SHA256 => KdfIdentifier::HKDF_SHA256,
+            HashAlgorithm::SHA384 => KdfIdentifier::HKDF_SHA384,
+            _ => return None,
+        };
+
+        Some(
+            ImportedIdentity {
+                external_identity: SizedPayload::from(Payload::Borrowed(psk.identity())),
+                context: SizedPayload::from(Payload::Borrowed(psk.context())),
+                target_protocol: ProtocolVersion::TLSv1_3,
+                target_kdf,
+            }
+            .encoding(),
+        )
     }
 }
 
