@@ -661,7 +661,7 @@ impl ExpectClientHello {
 
         let (suite, skxg) = self.choose_suite_and_kx_group(
             suites,
-            credentials.signer.scheme(),
+            Some(credentials.signer.scheme()),
             input
                 .client_hello
                 .named_groups
@@ -686,7 +686,7 @@ impl ExpectClientHello {
     fn choose_suite_and_kx_group<T: Suite + 'static>(
         &self,
         suites: &[&'static T],
-        sig_scheme: SignatureScheme,
+        sig_scheme: Option<SignatureScheme>,
         client_groups: &[NamedGroup],
         client_shares: &[KeyShareEntry],
         client_suites: &[CipherSuite],
@@ -751,8 +751,8 @@ impl ExpectClientHello {
                     .iter()
                     .find(|ss| ss.suite() == suite)?;
 
-                // Reduce our supported ciphersuites by the certified key's algorithm.
-                (suite.usable_for_signature_scheme(sig_scheme)
+                // Reduce our supported ciphersuites by the certified key's algorithm, if any.
+                (sig_scheme.is_none_or(|scheme| suite.usable_for_signature_scheme(scheme))
                 // And usable by the current protocol
                 && suite.usable_for_protocol(self.protocol)
                 // And support for one of the key exchange groups
