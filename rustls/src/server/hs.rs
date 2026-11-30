@@ -686,7 +686,11 @@ impl ExpectClientHello {
             }
         }
 
-        let mut sig_schemes = input.sig_schemes.to_owned();
+        let mut sig_schemes = input
+            .client_hello
+            .signature_schemes
+            .clone()
+            .ok_or(PeerIncompatible::SignatureAlgorithmsExtensionRequired)?;
         T::filter_signature_schemes(&mut sig_schemes, &input.client_hello.cipher_suites, suites);
 
         // Choose a certificate.
@@ -936,7 +940,6 @@ pub(crate) enum ServerAuthentication {
 pub(crate) struct ClientHelloInput<'a> {
     pub(super) message: &'a Message<'a>,
     pub(super) client_hello: &'a ClientHelloPayload,
-    pub(super) sig_schemes: &'a [SignatureScheme],
     pub(super) proof: HandshakeAlignedProof,
 }
 
@@ -966,15 +969,22 @@ impl<'a> ClientHelloInput<'a> {
         // No handshake messages should follow this one in this flight.
         let proof = input.check_aligned_handshake()?;
 
-        let sig_schemes = client_hello
-            .signature_schemes
-            .as_deref()
-            .ok_or(PeerIncompatible::SignatureAlgorithmsExtensionRequired)?;
+        // "If not containing a "pre_shared_key" extension, it MUST contain both a
+        //  "signature_algorithms" extension and a "supported_groups" extension."
+        // <https://www.rfc-editor.org/info/rfc9846#section-9.2>
+        //
+        // Otherwise, it is only needed if we authenticate with a certificate.
+        if client_hello.signature_schemes.is_none()
+            && client_hello
+                .preshared_key_offer
+                .is_none()
+        {
+            return Err(PeerIncompatible::SignatureAlgorithmsExtensionRequired.into());
+        }
 
         Ok(ClientHelloInput {
             message: &input.message,
             client_hello,
-            sig_schemes,
             proof,
         })
     }
