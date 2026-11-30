@@ -50,7 +50,7 @@ use crate::sync::Arc;
 use crate::tls13::key_schedule::{
     ClientHandshakeSecrets, ClientTrafficSecrets, EarlyTrafficEncrypter, KeyScheduleEarlyClient,
     KeyScheduleHandshake, KeySchedulePreHandshake, KeyScheduleResumption,
-    KeyScheduleTrafficReceive, KeyScheduleTrafficSend,
+    KeyScheduleTrafficReceive, KeyScheduleTrafficSend, PskKind,
 };
 use crate::tls13::{
     Tls13CipherSuite, Tls13ProtocolSuite, construct_client_verify_message,
@@ -398,7 +398,7 @@ pub(super) fn fill_in_psk_binder(
 
     // Run a fake key_schedule to simulate what the server will do if it chooses
     // to resume.
-    let real_binder = key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash);
+    let real_binder = key_schedule.psk_binder(PskKind::Resumption, &handshake_hash);
 
     if let HandshakePayload::ClientHello(ch) = &mut hmp.0 {
         if let Some(PresharedKeyOffer {

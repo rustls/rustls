@@ -38,7 +38,7 @@ use crate::pki_types::{CertificateDer, FipsStatus, PrivateKeyDer};
 use crate::suites::{CipherSuiteCommon, Suite};
 use crate::sync::Arc;
 use crate::tls12::Tls12CipherSuite;
-use crate::tls13::key_schedule::KeyScheduleEarlyServer;
+use crate::tls13::key_schedule::{KeyScheduleEarlyServer, PskKind};
 use crate::tls13::{Tls13CipherSuite, Tls13ProtocolSuite};
 use crate::verify::VerifiedIdentity;
 use crate::version::TLS12_VERSION;
@@ -599,7 +599,7 @@ fn resume_with_early_data(index: usize) -> (Option<u16>, bool) {
         .common
         .hash_provider
         .hash(&hmp.encoding_for_binder_signing());
-    let binder = key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash);
+    let binder = key_schedule.psk_binder(PskKind::Resumption, &handshake_hash);
     let HandshakePayload::ClientHello(ch) = &mut hmp.0 else {
         unreachable!();
     };

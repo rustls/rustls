@@ -135,15 +135,17 @@ impl KeyScheduleEarly {
         )
     }
 
-    pub(crate) fn resumption_psk_binder_key_and_sign_verify_data(
-        &self,
-        hs_hash: &hash::Output,
-    ) -> hmac::PublicTag {
-        let resumption_psk_binder_key = self
+    /// Computes the binder for a PSK of the given `kind`.
+    ///
+    /// `hs_hash` is the transcript hash up to and including the truncated `ClientHello`.
+    pub(crate) fn psk_binder(&self, kind: PskKind, hs_hash: &hash::Output) -> hmac::PublicTag {
+        let binder_key = self
             .ks
-            .derive_for_empty_hash(SecretKind::ResumptionPskBinderKey);
+            .derive_for_empty_hash(match kind {
+                PskKind::Resumption => SecretKind::ResumptionPskBinderKey,
+            });
         self.ks
-            .sign_verify_data(&resumption_psk_binder_key, hs_hash)
+            .sign_verify_data(&binder_key, hs_hash)
     }
 
     pub(crate) fn early_exporter(
@@ -172,6 +174,13 @@ impl KeyScheduleEarly {
             .common
             .hash_provider
     }
+}
+
+/// Where a PSK came from, which determines the label used to derive its binder key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PskKind {
+    /// Established by a `NewSessionTicket` in a previous connection.
+    Resumption,
 }
 
 /// The "early secret" stage of the key schedule.

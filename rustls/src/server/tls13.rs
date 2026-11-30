@@ -74,7 +74,7 @@ mod client_hello {
     use crate::tls13::Tls13ProtocolSuite;
     use crate::tls13::key_schedule::{
         EarlyTrafficDecrypter, KeyScheduleEarlyServer, KeyScheduleHandshake,
-        KeySchedulePreHandshake, ServerHandshakeSecrets, ServerTrafficSecrets,
+        KeySchedulePreHandshake, PskKind, ServerHandshakeSecrets, ServerTrafficSecrets,
     };
     use crate::verify::DigitallySignedStruct;
 
@@ -680,8 +680,7 @@ mod client_hello {
 
         let handshake_hash = transcript.hash_given(binder_plaintext);
 
-        let real_binder =
-            key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash);
+        let real_binder = key_schedule.psk_binder(PskKind::Resumption, &handshake_hash);
 
         ConstantTimeEq::ct_eq(real_binder.as_ref(), binder).into()
     }
