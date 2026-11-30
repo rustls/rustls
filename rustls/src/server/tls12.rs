@@ -51,7 +51,9 @@ mod client_hello {
         ServerHelloPayload, ServerKeyExchange, ServerKeyExchangeParams, ServerKeyExchangePayload,
     };
     use crate::sealed::Sealed;
-    use crate::server::hs::{ClientHelloInput, ExpectClientHello, ServerHandler, Tls12Extensions};
+    use crate::server::hs::{
+        ClientHelloInput, ExpectClientHello, ServerAuthentication, ServerHandler, Tls12Extensions,
+    };
     use crate::verify::DigitallySignedStruct;
 
     pub(crate) static TLS12_HANDLER: &dyn ServerHandler<Tls12CipherSuite> = &Handler;
@@ -64,11 +66,16 @@ mod client_hello {
             &self,
             suite: &'static Tls12CipherSuite,
             kx_group: &'static dyn SupportedKxGroup,
-            credentials: SelectedCredential,
+            auth: ServerAuthentication,
             input: ClientHelloInput<'_>,
             mut st: ExpectClientHello,
             output: &mut dyn Output<'_>,
         ) -> Result<ServerState, Error> {
+            let ServerAuthentication::Credential(credentials) = auth else {
+                return Err(Error::Unreachable(
+                    "external PSKs are only chosen for TLS1.3",
+                ));
+            };
             let mut randoms = st.randoms(&input)?;
             let mut transcript = st
                 .transcript

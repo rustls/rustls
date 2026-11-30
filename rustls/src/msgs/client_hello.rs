@@ -10,7 +10,9 @@ use super::codec::{
     Codec, LengthPrefixedBuffer, ListLength, MaybeEmpty, NonEmpty, Reader, SizedPayload,
     TlsListElement, TlsListIter,
 };
-use super::enums::{CertificateStatusType, Compression, ExtensionType, PskKeyExchangeMode};
+use super::enums::{
+    CertificateStatusType, Compression, ExtensionType, KdfIdentifier, PskKeyExchangeMode,
+};
 use super::handshake::{
     DuplicateExtensionChecker, Encoding, KeyShareEntry, Random, SessionId, SupportedEcPointFormats,
     SupportedProtocolVersions, has_duplicates,
@@ -792,6 +794,44 @@ impl TlsListElement for PresharedKeyIdentity {
     const SIZE_LEN: ListLength = ListLength::NonZeroU16 {
         empty_error: InvalidMessage::IllegalEmptyList("PskIdentities"),
     };
+}
+
+/// An external PSK identity, imported for use with one protocol and KDF.
+///
+/// ```text
+/// struct {
+///    opaque external_identity<1...2^16-1>;
+///    opaque context<0..2^16-1>;
+///    uint16 target_protocol;
+///    uint16 target_kdf;
+/// } ImportedIdentity;
+/// ```
+///
+/// See [RFC 9258 section 5.1](https://www.rfc-editor.org/info/rfc9258#section-5.1).
+#[derive(Debug)]
+pub(crate) struct ImportedIdentity<'a> {
+    pub(crate) external_identity: SizedPayload<'a, u16, NonEmpty>,
+    pub(crate) context: SizedPayload<'a, u16, MaybeEmpty>,
+    pub(crate) target_protocol: ProtocolVersion,
+    pub(crate) target_kdf: KdfIdentifier,
+}
+
+impl<'a> Codec<'a> for ImportedIdentity<'a> {
+    fn encode(&self, bytes: &mut Vec<u8>) {
+        self.external_identity.encode(bytes);
+        self.context.encode(bytes);
+        self.target_protocol.encode(bytes);
+        self.target_kdf.encode(bytes);
+    }
+
+    fn read(r: &mut Reader<'a>) -> Result<Self, InvalidMessage> {
+        Ok(Self {
+            external_identity: SizedPayload::read(r)?,
+            context: SizedPayload::read(r)?,
+            target_protocol: ProtocolVersion::read(r)?,
+            target_kdf: KdfIdentifier::read(r)?,
+        })
+    }
 }
 
 wrapped_payload!(

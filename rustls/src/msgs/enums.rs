@@ -208,6 +208,20 @@ enum_builder! {
     }
 }
 
+enum_builder! {
+    /// The `TLS KDF Identifiers` registry, for the `target_kdf` of an imported PSK.
+    ///
+    /// Specified in [RFC 9258 Section 10].
+    ///
+    /// [RFC 9258 Section 10]: <https://www.rfc-editor.org/info/rfc9258#section-10>
+    pub(crate) struct KdfIdentifier(pub(crate) u16);
+
+    pub(crate) enum KdfIdentifierName {
+        HKDF_SHA256 => 0x0001,
+        HKDF_SHA384 => 0x0002,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     // These tests are intended to provide coverage and
@@ -241,6 +255,7 @@ pub(crate) mod tests {
             CertificateStatusType::OCSP,
             CertificateStatusType::OCSP,
         );
+        test_enum16::<KdfIdentifier>(KdfIdentifier::HKDF_SHA256, KdfIdentifier::HKDF_SHA384);
     }
 
     pub(crate) fn test_enum8<T: for<'a> Codec<'a>>(first: T, last: T) {

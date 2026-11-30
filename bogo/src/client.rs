@@ -89,8 +89,15 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientCon
                 resolver.set_default(cred.load_from_file(&provider), cred)
             }
 
-            for cred in opts.credentials.additional.iter() {
-                resolver.add(cred.load_from_file(&provider), cred);
+            for (i, cred) in opts
+                .credentials
+                .additional
+                .iter()
+                .enumerate()
+            {
+                if cred.configured() {
+                    resolver.add(i, cred.load_from_file(&provider), cred);
+                }
             }
 
             cfg.with_client_credential_resolver(Arc::new(resolver))
@@ -115,6 +122,7 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientCon
         true => Tls12Resumption::SessionIdOrTickets,
         false => Tls12Resumption::SessionIdOnly,
     });
+    cfg.external_psks = opts.credentials.external_psks();
     cfg.enable_sni = opts.use_sni;
     cfg.max_fragment_size = opts.max_fragment;
     cfg.require_ems = opts.require_ems;
@@ -240,15 +248,16 @@ pub(crate) enum OcspValidation {
 
 #[derive(Debug, Default)]
 struct MultipleClientCredentialResolver {
-    additional: Vec<ClientCert>,
+    /// Certificates, with their index among all additional credentials.
+    additional: Vec<(usize, ClientCert)>,
     default: Option<ClientCert>,
     expect_selected: Option<isize>,
 }
 
 impl MultipleClientCredentialResolver {
-    fn add(&mut self, key: Credentials, meta: &Credential) {
+    fn add(&mut self, index: usize, key: Credentials, meta: &Credential) {
         self.additional
-            .push(ClientCert::new(key, meta));
+            .push((index, ClientCert::new(key, meta)));
     }
 
     fn set_default(&mut self, key: Credentials, meta: &Credential) {
@@ -262,7 +271,7 @@ impl client::ClientCredentialResolver for MultipleClientCredentialResolver {
         let sig_schemes = request.signature_schemes();
         let root_hint_subjects = request.root_hint_subjects();
         for sig_scheme in sig_schemes.iter().copied() {
-            for (i, cert) in self.additional.iter().enumerate() {
+            for (i, cert) in self.additional.iter() {
                 // if the server sends any issuer hints, respect them
                 if cert.must_match_issuer && !cert.any_issuer_matches_hints(root_hint_subjects) {
                     continue;
@@ -270,7 +279,7 @@ impl client::ClientCredentialResolver for MultipleClientCredentialResolver {
 
                 if let Some(signer) = cert.certkey.signer(&[sig_scheme]) {
                     assert!(
-                        Some(i as isize) == self.expect_selected || self.expect_selected.is_none()
+                        Some(*i as isize) == self.expect_selected || self.expect_selected.is_none()
                     );
                     return Some(signer);
                 }
@@ -289,6 +298,7 @@ impl client::ClientCredentialResolver for MultipleClientCredentialResolver {
         let all_must_match_issuer = self
             .additional
             .iter()
+            .map(|(_, cert)| cert)
             .chain(self.default.iter())
             .all(|item| item.must_match_issuer);
 

@@ -45,8 +45,9 @@ mod macros;
 mod client_hello;
 pub(crate) use client_hello::{
     CertificateStatusRequest, ClientExtensions, ClientHelloPayload, ClientSessionTicket,
-    ClientTicketRequest, EncryptedClientHello, EncryptedClientHelloOuter, PresharedKeyBinder,
-    PresharedKeyIdentity, PresharedKeyOffer, PskKeyExchangeModes, ServerNamePayload,
+    ClientTicketRequest, EncryptedClientHello, EncryptedClientHelloOuter, ImportedIdentity,
+    PresharedKeyBinder, PresharedKeyIdentity, PresharedKeyOffer, PskKeyExchangeModes,
+    ServerNamePayload,
 };
 
 mod codec;
@@ -65,7 +66,8 @@ pub(crate) use enums::ECCurveType;
 #[cfg(test)]
 pub(crate) use enums::tests::{test_enum8, test_enum8_display, test_enum16};
 pub(crate) use enums::{
-    AlertLevel, AlertLevelName, ClientCertificateType, Compression, ExtensionType, KeyUpdateRequest,
+    AlertLevel, AlertLevelName, ClientCertificateType, Compression, ExtensionType, KdfIdentifier,
+    KeyUpdateRequest,
 };
 
 mod fragmenter;

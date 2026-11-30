@@ -18,7 +18,8 @@ use nix::unistd::Pid;
 use rustls::client::{ClientConfig, EchStatus};
 use rustls::crypto::hpke::Hpke;
 use rustls::crypto::{
-    Credentials, CryptoProvider, Identity, SignatureScheme, WebPkiSupportedAlgorithms,
+    Credentials, CryptoProvider, ExternalPsk, HashAlgorithm, Identity, SignatureScheme,
+    WebPkiSupportedAlgorithms,
 };
 use rustls::enums::ProtocolVersion;
 use rustls::error::{
@@ -334,6 +335,14 @@ fn exec(
             }
         }
 
+        if !sess.is_handshaking() {
+            opts.credentials
+                .check_selected_psk(sess.external_psk());
+            if opts.expect_no_peer_cert {
+                assert!(sess.peer_identity().is_none());
+            }
+        }
+
         if let (Some(expected_options), false) =
             (opts.expect_handshake_kind.as_ref(), sess.is_handshaking())
         {
@@ -592,6 +601,44 @@ impl CredentialSet {
             .unwrap_or(&mut self.default)
     }
 
+    fn last_psk_mut(&mut self) -> &mut PskCredential {
+        self.last_mut()
+            .psk
+            .as_mut()
+            .expect("not a PSK credential")
+    }
+
+    /// Whether the only configured credentials are PSKs.
+    fn only_psks(&self) -> bool {
+        !self.default.configured()
+            && self
+                .additional
+                .iter()
+                .all(|cred| cred.psk.is_some())
+    }
+
+    fn external_psks(&self) -> Vec<Arc<ExternalPsk>> {
+        self.additional
+            .iter()
+            .filter_map(|cred| cred.psk.as_ref())
+            .map(PskCredential::external_psk)
+            .collect()
+    }
+
+    /// Check `-expect-selected-credential` against the PSK used, if any.
+    fn check_selected_psk(&self, used: Option<&ExternalPsk>) {
+        let (Some(expected), Some(used)) = (self.expect_selected, used) else {
+            return;
+        };
+
+        let selected = self.additional.iter().position(|cred| {
+            cred.psk
+                .as_ref()
+                .is_some_and(|psk| psk.identity == used.identity() && psk.context == used.context())
+        });
+        assert_eq!(selected, usize::try_from(expected).ok());
+    }
+
     fn configured(&self) -> bool {
         self.default.configured()
             || self
@@ -607,6 +654,38 @@ struct Credential {
     cert_file: String,
     use_signing_scheme: Option<u16>,
     must_match_issuer: bool,
+    psk: Option<PskCredential>,
+}
+
+#[derive(Clone, Debug)]
+struct PskCredential {
+    key: Vec<u8>,
+    identity: Vec<u8>,
+    context: Vec<u8>,
+    hash: HashAlgorithm,
+}
+
+impl PskCredential {
+    fn external_psk(&self) -> Arc<ExternalPsk> {
+        Arc::new(
+            ExternalPsk::new(self.identity.clone(), self.key.clone())
+                .unwrap()
+                .with_context(self.context.clone())
+                .unwrap()
+                .with_hash(self.hash),
+        )
+    }
+}
+
+impl Default for PskCredential {
+    fn default() -> Self {
+        Self {
+            key: Vec::new(),
+            identity: Vec::new(),
+            context: Vec::new(),
+            hash: HashAlgorithm::SHA256,
+        }
+    }
 }
 
 impl Credential {
@@ -900,6 +979,11 @@ fn handle_err(opts: &Options, err: Error) -> ! {
         Error::PeerIncompatible(PeerIncompatible::KeyShareExtensionRequired) => {
             quit(":MISSING_KEY_SHARE:")
         }
+        Error::PeerIncompatible(PeerIncompatible::NoSignatureSchemesInCommon)
+            if opts.side == Side::Server && opts.credentials.only_psks() =>
+        {
+            quit(":PSK_IDENTITY_NOT_FOUND:")
+        }
         Error::PeerIncompatible(_) => quit(":INCOMPATIBLE:"),
         Error::PeerMisbehaved(
             PeerMisbehaved::MissingPskExtensionInSecondClientHello
@@ -1028,8 +1112,12 @@ fn handle_err(opts: &Options, err: Error) -> ! {
         Error::PeerMisbehaved(PeerMisbehaved::IllegalTlsInnerPlaintext) => {
             quit(":DECRYPTION_FAILED_OR_BAD_RECORD_MAC:")
         }
-        Error::PeerMisbehaved(PeerMisbehaved::SelectedInvalidPsk) => {
-            quit(":PSK_IDENTITY_NOT_FOUND:")
+        Error::PeerMisbehaved(
+            PeerMisbehaved::SelectedInvalidPsk
+            | PeerMisbehaved::MissingExternalPskInSecondClientHello,
+        ) => quit(":PSK_IDENTITY_NOT_FOUND:"),
+        Error::PeerMisbehaved(PeerMisbehaved::SelectedPskWithIncompatibleCipherSuite) => {
+            quit(":OLD_SESSION_PRF_HASH_MISMATCH:")
         }
         Error::PeerMisbehaved(PeerMisbehaved::PskExtensionWithMismatchedIdsAndBinders) => {
             quit(":PSK_IDENTITY_BINDER_COUNT_MISMATCH:")

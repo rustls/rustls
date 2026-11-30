@@ -20,7 +20,8 @@ use crate::conn::{
 };
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::NamedGroup;
-use crate::crypto::{Identity, rand};
+use crate::crypto::tls13::OkmBlock;
+use crate::crypto::{ExternalPsk, Identity, rand};
 use crate::enums::{
     ApplicationProtocol, CertificateType, ContentType, HandshakeType, ProtocolVersion,
 };
@@ -68,13 +69,13 @@ mod client_hello {
     use crate::sealed::Sealed;
     use crate::server::Tls13ServerSessionValue;
     use crate::server::hs::{
-        ClientHelloInput, ExpectClientHello, ServerHandler, Tls13Extensions,
+        ClientHelloInput, ExpectClientHello, ServerAuthentication, ServerHandler, Tls13Extensions,
         Tls13RetryableExtensions,
     };
     use crate::tls13::Tls13ProtocolSuite;
     use crate::tls13::key_schedule::{
-        EarlyTrafficDecrypter, KeyScheduleEarlyServer, KeyScheduleHandshake,
-        KeySchedulePreHandshake, ServerHandshakeSecrets, ServerTrafficSecrets,
+        EarlyTrafficDecrypter, ImportedPsk, KeyScheduleEarlyServer, KeyScheduleHandshake,
+        KeySchedulePreHandshake, PskKind, ServerHandshakeSecrets, ServerTrafficSecrets,
     };
     use crate::verify::DigitallySignedStruct;
 
@@ -88,7 +89,7 @@ mod client_hello {
             &self,
             suite: &'static Tls13CipherSuite,
             kx_group: &'static dyn SupportedKxGroup,
-            credential: SelectedCredential,
+            auth: ServerAuthentication,
             input: ClientHelloInput<'_>,
             st: ExpectClientHello,
             output: &mut dyn Output<'_>,
@@ -114,7 +115,7 @@ mod client_hello {
             let first = FirstClientHello {
                 suite,
                 kx_group,
-                credential,
+                auth,
                 extensions,
                 cert_compressor,
                 psk_modes: input.client_hello.preshared_key_modes,
@@ -278,7 +279,7 @@ mod client_hello {
     struct FirstClientHello {
         suite: &'static Tls13CipherSuite,
         kx_group: &'static dyn SupportedKxGroup,
-        credential: SelectedCredential,
+        auth: ServerAuthentication,
         extensions: Tls13Extensions,
         cert_compressor: Option<&'static dyn CertCompressor>,
         psk_modes: Option<PskKeyExchangeModes>,
@@ -352,15 +353,32 @@ mod client_hello {
                 }),
             };
 
-            let mut resuming = handle_psk_offer(
-                hello.preshared_key_offer,
-                self.psk_modes,
-                hello.message,
-                &transcript,
-                cx.sni.as_ref(),
-                suite,
-                &cx.config,
-            )?;
+            let psk_offer = validate_psk_offer(hello.preshared_key_offer, self.psk_modes)?;
+            let (mut resuming, imported_psk) = match (&self.auth, psk_offer) {
+                (ServerAuthentication::ExternalPsk(psk), psk_offer) => {
+                    let accepted = accept_external_psk(
+                        psk,
+                        psk_offer,
+                        hello.message,
+                        &transcript,
+                        suite,
+                        &cx.config,
+                    )?;
+                    (None, Some(accepted))
+                }
+                (ServerAuthentication::Credential(_), Some(psk_offer)) => {
+                    let resuming = handle_psk_offer(
+                        psk_offer,
+                        hello.message,
+                        &transcript,
+                        cx.sni.as_ref(),
+                        suite,
+                        &cx.config,
+                    )?;
+                    (resuming, None)
+                }
+                (ServerAuthentication::Credential(_), None) => (None, None),
+            };
 
             let send_tickets;
             if !self
@@ -371,6 +389,9 @@ mod client_hello {
                 debug!("Client unwilling to resume, PSK_DHE_KE not offered");
                 send_tickets = 0;
                 resuming = None;
+            } else if imported_psk.is_some() {
+                debug!("Not sending tickets after authenticating with an external PSK");
+                send_tickets = 0;
             } else {
                 send_tickets = cx
                     .config
@@ -397,7 +418,11 @@ mod client_hello {
                 output,
                 &self.session_id,
                 (chosen_share, self.kx_group),
-                resuming.as_ref(),
+                match (&resuming, &imported_psk) {
+                    (Some(psk), _) => Some((psk.index, psk.session.secret.bytes())),
+                    (None, Some((index, secret))) => Some((*index, secret.as_ref())),
+                    (None, None) => None,
+                },
                 &hello.proof,
                 &cx.config,
             )?;
@@ -441,11 +466,7 @@ mod client_hello {
                 .alpn_protocol()
                 .cloned();
             let expected_certificate_type = self.extensions.certificate_types.client;
-            let credential = self.credential;
-            let ocsp_response = credential
-                .ocsp
-                .as_deref()
-                .filter(|_| self.extensions.common.ocsp_requested);
+            let ocsp_requested = self.extensions.common.ocsp_requested;
 
             let mut flight = HandshakeFlightTls13::new(&mut transcript);
             emit_encrypted_extensions(
@@ -454,30 +475,39 @@ mod client_hello {
                     .into_response(retryable, output),
             );
 
-            let doing_client_auth = if full_handshake {
-                let client_auth = emit_certificate_req_tls13(&mut flight, &cx.config)?;
+            // "Servers which are authenticating with a PSK MUST NOT send the
+            //  CertificateRequest message in the main handshake"
+            // <https://www.rfc-editor.org/info/rfc9846#section-4.3.2>
+            let (doing_client_auth, external_psk) = match self.auth {
+                ServerAuthentication::Credential(credential) if full_handshake => {
+                    let ocsp_response = credential
+                        .ocsp
+                        .as_deref()
+                        .filter(|_| ocsp_requested);
+                    let client_auth = emit_certificate_req_tls13(&mut flight, &cx.config)?;
 
-                if let Some(compressor) = self.cert_compressor {
-                    emit_compressed_certificate_tls13(
-                        &mut flight,
-                        &cx.config,
-                        &credential,
-                        ocsp_response,
-                        compressor,
-                    );
-                } else {
-                    emit_certificate_tls13(
-                        &mut flight,
-                        CertificatePayloadTls13::new(
-                            credential.identity.as_certificates(),
+                    if let Some(compressor) = self.cert_compressor {
+                        emit_compressed_certificate_tls13(
+                            &mut flight,
+                            &cx.config,
+                            &credential,
                             ocsp_response,
-                        ),
-                    );
+                            compressor,
+                        );
+                    } else {
+                        emit_certificate_tls13(
+                            &mut flight,
+                            CertificatePayloadTls13::new(
+                                credential.identity.as_certificates(),
+                                ocsp_response,
+                            ),
+                        );
+                    }
+                    emit_certificate_verify_tls13(&mut flight, credential.signer)?;
+                    (client_auth, None)
                 }
-                emit_certificate_verify_tls13(&mut flight, credential.signer)?;
-                client_auth
-            } else {
-                false
+                ServerAuthentication::Credential(_) => (false, None),
+                ServerAuthentication::ExternalPsk(psk) => (false, Some(psk)),
             };
 
             // If we're not doing early data, then the next messages we receive
@@ -566,6 +596,7 @@ mod client_hello {
                     hs,
                     key_schedule: key_schedule_traffic,
                     peer_identity: resuming.and_then(|psk| psk.session.common.peer_identity),
+                    external_psk,
                 })
                 .into())
             }
@@ -601,15 +632,11 @@ mod client_hello {
         session: Tls13ServerSessionValue<'static>,
     }
 
-    fn handle_psk_offer(
+    /// Checks that a `pre_shared_key` offer, if any, is well-formed.
+    fn validate_psk_offer(
         psk_offer: Option<&PresharedKeyOffer>,
         psk_modes: Option<PskKeyExchangeModes>,
-        client_hello: &Message<'_>,
-        transcript: &HandshakeHash,
-        sni: Option<&DnsName<'_>>,
-        suite: Tls13ProtocolSuite,
-        config: &ServerConfig,
-    ) -> Result<Option<PskAcceptance>, Error> {
+    ) -> Result<Option<&PresharedKeyOffer>, Error> {
         let Some(psk_offer) = psk_offer else {
             return Ok(None);
         };
@@ -630,6 +657,18 @@ mod client_hello {
             return Err(PeerMisbehaved::PskExtensionWithMismatchedIdsAndBinders.into());
         }
 
+        Ok(Some(psk_offer))
+    }
+
+    /// Looks for a resumable session among the identities of `psk_offer`.
+    fn handle_psk_offer(
+        psk_offer: &PresharedKeyOffer,
+        client_hello: &Message<'_>,
+        transcript: &HandshakeHash,
+        sni: Option<&DnsName<'_>>,
+        suite: Tls13ProtocolSuite,
+        config: &ServerConfig,
+    ) -> Result<Option<PskAcceptance>, Error> {
         let now = config.current_time()?;
         for (index, psk_id) in psk_offer.identities.iter().enumerate() {
             let Some(mut session) = Tls13ServerSessionValue::from_ticket(psk_id, now, config)
@@ -649,6 +688,7 @@ mod client_hello {
             if !check_binder(
                 transcript,
                 &KeyScheduleEarlyServer::new(suite, session.secret.bytes())?,
+                PskKind::Resumption,
                 client_hello,
                 psk_offer.binders[index].as_ref(),
             ) {
@@ -664,9 +704,49 @@ mod client_hello {
         Ok(None)
     }
 
+    /// Finds `psk` among the identities of `psk_offer`, and checks its binder.
+    ///
+    /// `psk` was chosen from the first `ClientHello`, and must also be offered in a
+    /// retried one.  Returns the index of its identity, and the imported PSK.
+    fn accept_external_psk(
+        psk: &ExternalPsk,
+        psk_offer: Option<&PresharedKeyOffer>,
+        client_hello: &Message<'_>,
+        transcript: &HandshakeHash,
+        suite: Tls13ProtocolSuite,
+        config: &ServerConfig,
+    ) -> Result<(usize, OkmBlock), Error> {
+        let Some(imported) = ImportedPsk::new(psk, suite.suite(), &config.provider) else {
+            return Err(Error::Unreachable("chosen external PSK cannot be imported"));
+        };
+
+        let Some((psk_offer, index)) = psk_offer.and_then(|offer| {
+            offer
+                .identities
+                .iter()
+                .position(|offered| offered.identity.bytes() == imported.identity)
+                .map(|index| (offer, index))
+        }) else {
+            return Err(PeerMisbehaved::MissingExternalPskInSecondClientHello.into());
+        };
+
+        if !check_binder(
+            transcript,
+            &KeyScheduleEarlyServer::new(suite, imported.secret.as_ref())?,
+            PskKind::Imported,
+            client_hello,
+            psk_offer.binders[index].as_ref(),
+        ) {
+            return Err(PeerMisbehaved::IncorrectBinder.into());
+        }
+
+        Ok((index, imported.secret))
+    }
+
     fn check_binder(
         transcript: &HandshakeHash,
         key_schedule: &KeyScheduleEarlyServer,
+        kind: PskKind,
         client_hello: &Message<'_>,
         binder: &[u8],
     ) -> bool {
@@ -680,8 +760,7 @@ mod client_hello {
 
         let handshake_hash = transcript.hash_given(binder_plaintext);
 
-        let real_binder =
-            key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash);
+        let real_binder = key_schedule.psk_binder(kind, &handshake_hash);
 
         ConstantTimeEq::ct_eq(real_binder.as_ref(), binder).into()
     }
@@ -693,7 +772,7 @@ mod client_hello {
         output: &mut dyn Output<'_>,
         session_id: &SessionId,
         share_and_kxgroup: (&KeyShareEntry, &'static dyn SupportedKxGroup),
-        resuming: Option<&PskAcceptance>,
+        psk: Option<(usize, &[u8])>,
         proof: &HandshakeAlignedProof,
         config: &ServerConfig,
     ) -> Result<(KeyScheduleHandshake, Option<Box<dyn Exporter>>), Error> {
@@ -703,7 +782,7 @@ mod client_hello {
         let ckx = kxgroup.start_and_complete(share.payload.bytes())?;
         output.output(OutputEvent::KeyExchangeGroup(kxgroup));
 
-        let preshared_key = resuming.map(|r| r.index as u16);
+        let preshared_key = psk.map(|(index, _)| index as u16);
 
         let extensions = Box::new(ServerExtensions {
             key_share: Some(KeyShareEntry::new(ckx.group, ckx.pub_key)),
@@ -734,8 +813,8 @@ mod client_hello {
 
         // Start key schedule
         let mut early_exporter = None;
-        let key_schedule_pre_handshake = if let Some(PskAcceptance { session, .. }) = resuming {
-            let early_key_schedule = KeyScheduleEarlyServer::new(suite, session.secret.bytes())?;
+        let key_schedule_pre_handshake = if let Some((_, psk_secret)) = psk {
+            let early_key_schedule = KeyScheduleEarlyServer::new(suite, psk_secret)?;
             let EarlyTrafficDecrypter { decrypter, secret } = early_key_schedule
                 .client_early_traffic_secret(&client_hello_hash, &*config.key_log, &randoms.client);
 
@@ -1228,6 +1307,7 @@ impl ExpectCertificate {
                     hs: self.hs,
                     key_schedule: self.key_schedule,
                     peer_identity: None,
+                    external_psk: None,
                 })
                 .into());
             }
@@ -1338,6 +1418,7 @@ impl State<ServerSide> for ExpectCertificateVerify {
             hs: self.hs,
             key_schedule: self.key_schedule,
             peer_identity: Some(self.peer_identity),
+            external_psk: None,
         })
         .into())
     }
@@ -1392,6 +1473,7 @@ impl State<ServerSide> for ExpectEarlyData {
                     hs: self.hs,
                     key_schedule: self.key_schedule,
                     peer_identity: self.peer_identity,
+                    external_psk: None,
                 })
                 .into())
             }
@@ -1540,6 +1622,7 @@ struct ExpectFinished {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     peer_identity: Option<VerifiedIdentity<'static>>,
+    external_psk: Option<Arc<ExternalPsk>>,
 }
 
 impl ExpectFinished {
@@ -1672,6 +1755,9 @@ impl State<ServerSide> for ExpectFinished {
         // Application data may now flow, even if we have client auth enabled.
         if let Some(identity) = self.peer_identity {
             output.output(OutputEvent::PeerIdentity(identity));
+        }
+        if let Some(psk) = self.external_psk {
+            output.output(OutputEvent::ExternalPsk(psk));
         }
         output.output(OutputEvent::Exporter(Box::new(exporter)));
         output

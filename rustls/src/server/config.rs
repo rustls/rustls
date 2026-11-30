@@ -14,7 +14,7 @@ use crate::common_state::Protocol;
 use crate::crypto;
 use crate::crypto::kx::{NamedGroup, SupportedKxGroup};
 use crate::crypto::{
-    CipherSuite, CryptoProvider, SelectedCredential, SignatureScheme, TicketProducer,
+    CipherSuite, CryptoProvider, ExternalPsk, SelectedCredential, SignatureScheme, TicketProducer,
 };
 #[cfg(feature = "webpki")]
 use crate::crypto::{Credentials, Identity, SingleCredential};
@@ -243,6 +243,23 @@ pub struct ServerConfig {
     ///
     /// The default rejects IP addresses in SNI extensions, which is mandated behaviour.
     pub invalid_sni_policy: InvalidSniPolicy,
+
+    /// External pre-shared keys to accept in TLS1.3 handshakes.
+    ///
+    /// These are matched against the PSKs offered by a client, imported according to
+    /// [RFC 9258] for the hash function of the selected cipher suite.  If one is offered,
+    /// the first in this list is used, and both peers authenticate with it: no certificate
+    /// is sent, and none is requested from the client, even if the [`ClientVerifier`]
+    /// requires one.  Otherwise, the handshake continues with a certificate from
+    /// [`ServerConfig::cert_resolver`].
+    ///
+    /// No session tickets are issued after a handshake with an external PSK, and early
+    /// data is not accepted with one.
+    ///
+    /// The default is empty.
+    ///
+    /// [RFC 9258]: https://www.rfc-editor.org/info/rfc9258
+    pub external_psks: Vec<Arc<ExternalPsk>>,
 }
 
 impl ServerConfig {
@@ -757,6 +774,7 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             cert_compression_cache: Arc::new(compress::CompressionCache::default()),
             cert_decompressors: compress::default_cert_decompressors().to_vec(),
             invalid_sni_policy: InvalidSniPolicy::default(),
+            external_psks: Vec::new(),
         })
     }
 }

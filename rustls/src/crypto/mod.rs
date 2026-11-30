@@ -46,6 +46,9 @@ pub mod tls13;
 /// Hybrid public key encryption (RFC 9180).
 pub mod hpke;
 
+mod psk;
+pub use psk::ExternalPsk;
+
 #[cfg(test)]
 pub(crate) mod test_provider;
 #[cfg(test)]

@@ -28,7 +28,9 @@ use crate::crypto::hash::Hash;
 use crate::crypto::kx::{
     ActiveKeyExchange, HybridKeyExchange, NamedGroup, SharedSecret, StartedKeyExchange,
 };
-use crate::crypto::{Identity, SelectedCredential, SignatureScheme, Signer, VerifiedIdentity};
+use crate::crypto::{
+    ExternalPsk, Identity, SelectedCredential, SignatureScheme, Signer, VerifiedIdentity,
+};
 use crate::enums::{
     ApplicationProtocol, CertificateType, ContentType, HandshakeType, ProtocolVersion,
 };
@@ -45,12 +47,12 @@ use crate::msgs::{
     ServerHelloPayload, SizedPayload,
 };
 use crate::sealed::Sealed;
-use crate::suites::{ConnectionTrafficSecrets, PartiallyExtractedSecrets};
+use crate::suites::{ConnectionTrafficSecrets, PartiallyExtractedSecrets, Suite};
 use crate::sync::Arc;
 use crate::tls13::key_schedule::{
-    ClientHandshakeSecrets, ClientTrafficSecrets, EarlyTrafficEncrypter, KeyScheduleEarlyClient,
-    KeyScheduleHandshake, KeySchedulePreHandshake, KeyScheduleResumption,
-    KeyScheduleTrafficReceive, KeyScheduleTrafficSend,
+    ClientHandshakeSecrets, ClientTrafficSecrets, EarlyTrafficEncrypter, ImportedPsk,
+    KeyScheduleEarly, KeyScheduleEarlyClient, KeyScheduleHandshake, KeySchedulePreHandshake,
+    KeyScheduleResumption, KeyScheduleTrafficReceive, KeyScheduleTrafficSend, PskKind,
 };
 use crate::tls13::{
     Tls13CipherSuite, Tls13ProtocolSuite, construct_client_verify_message,
@@ -120,7 +122,7 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
             ..
         } = st.input;
 
-        let mut resuming_session = match resuming {
+        let resuming_session = match resuming {
             Some(Retrieved {
                 value: ClientSessionValue::Tls13(value),
                 ..
@@ -148,51 +150,76 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
             Protocol::Quic(_) => Tls13ProtocolSuite::Quic(quic::Suite::try_from(suite)?),
         };
 
-        let (key_schedule_pre_handshake, in_early_traffic) =
+        let (key_schedule_pre_handshake, in_early_traffic, psk) =
             match (server_hello.preshared_key, st.early_data_key_schedule) {
-                (Some(selected_psk), Some((early_key_schedule, in_early_traffic))) => {
-                    match &resuming_session {
-                        Some(resuming) => {
-                            let Some(resuming_suite) = suite
-                                .suite()
-                                .can_resume_from(resuming.suite.suite())
-                            else {
-                                return Err(
-                                    PeerMisbehaved::ResumptionOfferedWithIncompatibleCipherSuite
-                                        .into(),
-                                );
-                            };
+                (Some(0), Some((early_key_schedule, in_early_traffic))) => {
+                    let Some(resuming) = resuming_session else {
+                        return Err(PeerMisbehaved::SelectedUnofferedPsk.into());
+                    };
 
-                            // If the server varies the suite here, we will have encrypted early data with
-                            // the wrong suite.
-                            if in_early_traffic && resuming_suite != suite.suite() {
-                                return Err(
-                                    PeerMisbehaved::EarlyDataOfferedWithVariedCipherSuite.into()
-                                );
-                            }
+                    let Some(resuming_suite) = suite
+                        .suite()
+                        .can_resume_from(resuming.suite.suite())
+                    else {
+                        return Err(
+                            PeerMisbehaved::ResumptionOfferedWithIncompatibleCipherSuite.into()
+                        );
+                    };
 
-                            if selected_psk != 0 {
-                                return Err(PeerMisbehaved::SelectedInvalidPsk.into());
-                            }
-
-                            debug!("Resuming using PSK");
-                            // The key schedule has been initialized and set in fill_in_psk_binder()
-                        }
-                        _ => {
-                            return Err(PeerMisbehaved::SelectedUnofferedPsk.into());
-                        }
+                    // If the server varies the suite here, we will have encrypted early data with
+                    // the wrong suite.
+                    if in_early_traffic && resuming_suite != suite.suite() {
+                        return Err(PeerMisbehaved::EarlyDataOfferedWithVariedCipherSuite.into());
                     }
+
+                    debug!("Resuming using PSK");
+                    // The key schedule has been initialized and set in fill_in_psk_binders()
                     (
                         KeySchedulePreHandshake::from(early_key_schedule),
                         in_early_traffic,
+                        Some(SelectedPsk::Resumption(resuming)),
                     )
                 }
-                _ => {
+                (Some(selected_psk), early_data_key_schedule) => {
+                    // External PSKs are offered after the resumption PSK, if any.
+                    let index = usize::from(selected_psk)
+                        .checked_sub(usize::from(early_data_key_schedule.is_some()))
+                        .ok_or(PeerMisbehaved::SelectedInvalidPsk)?;
+                    let Some(offered) = st.external_psks.into_iter().nth(index) else {
+                        return Err(PeerMisbehaved::SelectedInvalidPsk.into());
+                    };
+
+                    // "Clients MUST verify that [...] the server selected a cipher suite
+                    //  indicating a Hash associated with the PSK"
+                    // <https://www.rfc-editor.org/info/rfc9846#section-4.2.11>
+                    if offered.key_schedule.hash().algorithm()
+                        != suite
+                            .suite()
+                            .common
+                            .hash_provider
+                            .algorithm()
+                    {
+                        return Err(PeerMisbehaved::SelectedPskWithIncompatibleCipherSuite.into());
+                    }
+
+                    debug!("Using external PSK {:?}", offered.psk);
+                    // Early data is only offered with the resumption PSK.
+                    output.emit(Event::EarlyData(EarlyDataEvent::Rejected));
+                    (
+                        KeySchedulePreHandshake::from(offered.key_schedule),
+                        false,
+                        Some(SelectedPsk::External(offered.psk)),
+                    )
+                }
+                (None, _) => {
                     debug!("Not resuming");
                     // Discard the early data key schedule.
                     output.emit(Event::EarlyData(EarlyDataEvent::Rejected));
-                    resuming_session.take();
-                    (KeySchedulePreHandshake::new(Side::Client, suite)?, false)
+                    (
+                        KeySchedulePreHandshake::new(Side::Client, suite)?,
+                        false,
+                        None,
+                    )
                 }
             };
 
@@ -277,14 +304,14 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
 
         emit_fake_ccs(&mut sent_tls13_fake_ccs, output)?;
 
-        output.output(OutputEvent::HandshakeKind(
-            match (&resuming_session, st.done_retry) {
-                (Some(_), true) => HandshakeKind::ResumedWithHelloRetryRequest,
-                (None, true) => HandshakeKind::FullWithHelloRetryRequest,
-                (Some(_), false) => HandshakeKind::Resumed,
-                (None, false) => HandshakeKind::Full,
-            },
-        ));
+        output.output(OutputEvent::HandshakeKind(match (&psk, st.done_retry) {
+            (Some(SelectedPsk::Resumption(_)), true) => HandshakeKind::ResumedWithHelloRetryRequest,
+            (Some(SelectedPsk::External(_)) | None, true) => {
+                HandshakeKind::FullWithHelloRetryRequest
+            }
+            (Some(SelectedPsk::Resumption(_)), false) => HandshakeKind::Resumed,
+            (Some(SelectedPsk::External(_)) | None, false) => HandshakeKind::Full,
+        }));
 
         Ok(Box::new(ExpectEncryptedExtensions {
             hs: HandshakeState {
@@ -299,7 +326,7 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
                     .contains(&ExtensionType::StatusRequest),
                 alpn_protocol: None,
             },
-            resuming_session,
+            psk,
             suite,
             hello,
             ech_status: st.ech_status,
@@ -386,35 +413,43 @@ pub(super) fn initial_key_share(
 
 /// This implements the horrifying TLS1.3 hack where PSK binders have a
 /// data dependency on the message they are contained within.
-pub(super) fn fill_in_psk_binder(
-    key_schedule: &KeyScheduleEarlyClient,
+///
+/// `psks` has the key schedule and kind of each offered PSK, in the order
+/// of the identities in the `pre_shared_key` extension.
+pub(super) fn fill_in_psk_binders(
+    psks: &[(&KeyScheduleEarly, PskKind)],
     transcript: &HandshakeHashBuffer,
     hmp: &mut HandshakeMessagePayload<'_>,
 ) {
     // The binder is calculated over the clienthello, but doesn't include itself or its
     // length, or the length of its container.
     let binder_plaintext = hmp.encoding_for_binder_signing();
-    let handshake_hash = transcript.hash_given(key_schedule.hash(), &binder_plaintext);
 
-    // Run a fake key_schedule to simulate what the server will do if it chooses
-    // to resume.
-    let real_binder = key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash);
-
-    if let HandshakePayload::ClientHello(ch) = &mut hmp.0 {
-        if let Some(PresharedKeyOffer {
-            binders,
-            identities,
-        }) = &mut ch.preshared_key_offer
-        {
-            // the caller of this function must have set up the desired identity, and a
-            // matching (dummy) binder; or else the binder we compute here will be incorrect.
-            // See `prepare_resumption()`.
-            debug_assert_eq!(identities.len(), 1);
-            debug_assert_eq!(binders.len(), 1);
-            debug_assert_eq!(binders[0].as_ref().len(), real_binder.as_ref().len());
-            binders[0] = PresharedKeyBinder::from(real_binder.as_ref().to_vec());
-        }
+    let HandshakePayload::ClientHello(ch) = &mut hmp.0 else {
+        return;
     };
+    let Some(PresharedKeyOffer {
+        binders,
+        identities,
+    }) = &mut ch.preshared_key_offer
+    else {
+        return;
+    };
+
+    // the caller of this function must have set up the desired identities, and matching
+    // (dummy) binders; or else the binders we compute here will be incorrect.
+    // See `prepare_resumption()`.
+    debug_assert_eq!(identities.len(), psks.len());
+    debug_assert_eq!(binders.len(), psks.len());
+    for ((key_schedule, kind), binder) in psks.iter().zip(binders.iter_mut()) {
+        let handshake_hash = transcript.hash_given(key_schedule.hash(), &binder_plaintext);
+
+        // Run a fake key_schedule to simulate what the server will do if it chooses
+        // this PSK.
+        let real_binder = key_schedule.psk_binder(*kind, &handshake_hash);
+        debug_assert_eq!(binder.as_ref().len(), real_binder.as_ref().len());
+        *binder = PresharedKeyBinder::from(real_binder.as_ref().to_vec());
+    }
 }
 
 pub(super) fn prepare_resumption(
@@ -459,6 +494,92 @@ pub(super) fn prepare_resumption(
     let psk_offer = PresharedKeyOffer::new(psk_identity, binder);
     exts.preshared_key_offer = Some(psk_offer);
     early_data_enabled
+}
+
+/// An external PSK offered in a `ClientHello`, imported for one hash function.
+pub(super) struct OfferedExternalPsk {
+    psk: Arc<ExternalPsk>,
+    key_schedule: KeyScheduleEarlyClient,
+}
+
+impl OfferedExternalPsk {
+    pub(super) fn key_schedule(&self) -> &KeyScheduleEarly {
+        &self.key_schedule
+    }
+}
+
+/// Imports the configured external PSKs and offers them in `exts`, after any
+/// resumption PSK.
+///
+/// `suite` is `Some` if we're retrying in response to a HelloRetryRequest, which
+/// selected it: then the PSKs are only imported for its hash function.  Otherwise
+/// they are imported for the hash function of each TLS1.3 cipher suite we offer.
+pub(super) fn prepare_external_psks(
+    config: &ClientConfig,
+    suite: Option<&'static Tls13CipherSuite>,
+    protocol: Protocol,
+    exts: &mut ClientExtensions<'_>,
+) -> Result<Vec<OfferedExternalPsk>, Error> {
+    let targets = match suite {
+        Some(suite) => vec![suite],
+        None => {
+            let mut targets = Vec::<&'static Tls13CipherSuite>::new();
+            for &suite in config
+                .provider()
+                .tls13_cipher_suites
+                .iter()
+            {
+                let hash = suite.common.hash_provider.algorithm();
+                if suite.usable_for_protocol(protocol)
+                    && !targets
+                        .iter()
+                        .any(|target| target.common.hash_provider.algorithm() == hash)
+                {
+                    targets.push(suite);
+                }
+            }
+            targets
+        }
+    };
+
+    let mut offered = Vec::new();
+    for psk in &config.external_psks {
+        for &target in &targets {
+            let Some(imported) = ImportedPsk::new(psk, target, config.provider()) else {
+                debug!("Cannot import {psk:?} for {target:?}");
+                continue;
+            };
+
+            let suite = match protocol {
+                Protocol::Tcp => Tls13ProtocolSuite::Tcp(target),
+                Protocol::Quic(_) => Tls13ProtocolSuite::Quic(quic::Suite::try_from(target)?),
+            };
+
+            // "For identities established externally, an obfuscated_ticket_age of 0 SHOULD be used"
+            // <https://www.rfc-editor.org/info/rfc9846#section-4.2.11>
+            let identity = PresharedKeyIdentity::new(imported.identity, 0);
+
+            // Include an empty binder. It gets filled in later because it depends on
+            // the message it's contained in.
+            let binder = vec![0u8; target.common.hash_provider.output_len()];
+            match &mut exts.preshared_key_offer {
+                Some(offer) => {
+                    offer.identities.push(identity);
+                    offer
+                        .binders
+                        .push(PresharedKeyBinder::from(binder));
+                }
+                None => exts.preshared_key_offer = Some(PresharedKeyOffer::new(identity, binder)),
+            }
+
+            offered.push(OfferedExternalPsk {
+                psk: psk.clone(),
+                key_schedule: KeyScheduleEarlyClient::new(suite, imported.secret.as_ref())?,
+            });
+        }
+    }
+
+    Ok(offered)
 }
 
 pub(super) fn derive_early_traffic_secret(
@@ -529,9 +650,17 @@ fn validate_encrypted_extensions(
     Ok(())
 }
 
+/// The PSK selected by the server.
+enum SelectedPsk {
+    /// A ticket from a previous session, which is being resumed.
+    Resumption(Tls13Session),
+    /// An external PSK, which authenticates the server.
+    External(Arc<ExternalPsk>),
+}
+
 struct ExpectEncryptedExtensions {
     hs: HandshakeState,
-    resuming_session: Option<Tls13Session>,
+    psk: Option<SelectedPsk>,
     suite: Tls13ProtocolSuite,
     hello: ClientHelloDetails,
     ech_status: EchStatus,
@@ -629,8 +758,8 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
             None
         };
 
-        match self.resuming_session {
-            Some(resuming_session) => {
+        match self.psk {
+            Some(SelectedPsk::Resumption(resuming_session)) => {
                 if self.in_early_traffic {
                     match exts.early_data_ack {
                         Some(()) => {
@@ -663,20 +792,36 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
                 let sig_verified = HandshakeSignatureValid::assertion();
                 Ok(Box::new(ExpectFinished {
                     hs: self.hs,
-                    session_input: Tls13ClientSessionInput {
-                        suite: self.suite,
-                        peer_identity,
-                        quic_params,
-                        alpn: selected_alpn.cloned(),
-                    },
+                    auth: ServerAuthentication::identity(
+                        Tls13ClientSessionInput {
+                            suite: self.suite,
+                            peer_identity,
+                            quic_params,
+                            alpn: selected_alpn.cloned(),
+                        },
+                        sig_verified,
+                    ),
                     client_auth: None,
-                    sig_verified,
                     ech,
                     in_early_traffic: self.in_early_traffic,
                 })
                 .into())
             }
-            _ => {
+            Some(SelectedPsk::External(psk)) => {
+                if exts.early_data_ack.is_some() {
+                    return Err(PeerMisbehaved::EarlyDataExtensionWithoutResumption.into());
+                }
+
+                Ok(Box::new(ExpectFinished {
+                    hs: self.hs,
+                    auth: ServerAuthentication::ExternalPsk(psk),
+                    client_auth: None,
+                    ech,
+                    in_early_traffic: false,
+                })
+                .into())
+            }
+            None => {
                 if exts.early_data_ack.is_some() {
                     return Err(PeerMisbehaved::EarlyDataExtensionWithoutResumption.into());
                 }
@@ -1272,14 +1417,16 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
         let alpn = self.hs.alpn_protocol.clone();
         Ok(Box::new(ExpectFinished {
             hs: self.hs,
-            session_input: Tls13ClientSessionInput {
-                suite: self.suite,
-                peer_identity: peer_identity.into_owned(),
-                quic_params: self.quic_params,
-                alpn,
-            },
+            auth: ServerAuthentication::identity(
+                Tls13ClientSessionInput {
+                    suite: self.suite,
+                    peer_identity: peer_identity.into_owned(),
+                    quic_params: self.quic_params,
+                    alpn,
+                },
+                sig_verified,
+            ),
             client_auth: self.client_auth,
-            sig_verified,
             ech: self.ech,
             in_early_traffic: false,
         })
@@ -1385,9 +1532,8 @@ fn emit_end_of_early_data_tls13(
 
 struct ExpectFinished {
     hs: HandshakeState,
-    session_input: Tls13ClientSessionInput,
+    auth: ServerAuthentication,
     client_auth: Option<ClientAuthDetails>,
-    sig_verified: HandshakeSignatureValid,
     ech: Ech,
     in_early_traffic: bool,
 }
@@ -1536,13 +1682,12 @@ impl State<ClientSide> for ExpectFinished {
             .into());
         }
 
-        let _cert_verified = st
-            .session_input
-            .peer_identity
-            .as_marker();
-        output.output(OutputEvent::PeerIdentity(
-            st.session_input.peer_identity.clone(),
-        ));
+        output.output(match &st.auth {
+            ServerAuthentication::Identity { session_input, .. } => {
+                OutputEvent::PeerIdentity(session_input.peer_identity.clone())
+            }
+            ServerAuthentication::ExternalPsk(psk) => OutputEvent::ExternalPsk(psk.clone()),
+        });
         output.output(OutputEvent::Exporter(Box::new(exporter)));
         output
             .send()
@@ -1555,12 +1700,10 @@ impl State<ClientSide> for ExpectFinished {
             config: st.hs.config.clone(),
             session_storage: st.hs.config.resumption.store.clone(),
             session_key: st.hs.session_key,
-            session_input: st.session_input,
+            auth: st.auth,
             key_schedule_recv,
             resumption,
             counters: TrafficTemperCounters::default(),
-            _cert_verified,
-            _sig_verified: st.sig_verified,
             _fin_verified: fin,
         };
 
@@ -1574,6 +1717,32 @@ impl State<ClientSide> for ExpectFinished {
 impl From<Box<ExpectFinished>> for ClientState {
     fn from(value: Box<ExpectFinished>) -> Self {
         Self::Tls13(value)
+    }
+}
+
+/// How the server proved its identity.
+enum ServerAuthentication {
+    /// With the certificate or raw public key in `session_input`, verified in
+    /// this handshake or in the one being resumed.
+    Identity {
+        session_input: Tls13ClientSessionInput,
+        _cert_verified: PeerVerified,
+        _sig_verified: HandshakeSignatureValid,
+    },
+    /// By knowledge of an external PSK, from which the handshake keys are derived.
+    ExternalPsk(Arc<ExternalPsk>),
+}
+
+impl ServerAuthentication {
+    fn identity(
+        session_input: Tls13ClientSessionInput,
+        sig_verified: HandshakeSignatureValid,
+    ) -> Self {
+        Self::Identity {
+            _cert_verified: session_input.peer_identity.as_marker(),
+            session_input,
+            _sig_verified: sig_verified,
+        }
     }
 }
 
@@ -1595,12 +1764,10 @@ pub(super) struct ExpectTraffic {
     config: Arc<ClientConfig>,
     session_storage: Arc<dyn ClientSessionStore>,
     session_key: ClientSessionKey<'static>,
-    session_input: Tls13ClientSessionInput,
+    auth: ServerAuthentication,
     key_schedule_recv: KeyScheduleTrafficReceive,
     resumption: KeyScheduleResumption,
     counters: TrafficTemperCounters,
-    _cert_verified: PeerVerified,
-    _sig_verified: HandshakeSignatureValid,
     _fin_verified: FinishedMessageVerified,
 }
 
@@ -1621,12 +1788,17 @@ impl ExpectTraffic {
             return Ok(());
         }
 
+        let ServerAuthentication::Identity { session_input, .. } = &self.auth else {
+            debug!("Ignoring ticket from a handshake with an external PSK");
+            return Ok(());
+        };
+
         let secret = self
             .resumption
             .derive_ticket_psk(nst.nonce.bytes());
 
         let now = self.config.current_time()?;
-        let value = Tls13Session::new(nst, self.session_input.clone(), secret.as_ref(), now);
+        let value = Tls13Session::new(nst, session_input.clone(), secret.as_ref(), now);
         self.session_storage
             .insert_tls13_ticket(self.session_key.clone(), value);
         Ok(())

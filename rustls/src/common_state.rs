@@ -7,6 +7,7 @@ use pki_types::{DnsName, FipsStatus};
 
 use crate::client::EchStatus;
 use crate::conn::{DataKind, Exporter, KeyingMaterialExporter, ReceivePath, SendOutput, SendPath};
+use crate::crypto::ExternalPsk;
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::kx::SupportedKxGroup;
 use crate::enums::{ApplicationProtocol, ProtocolVersion};
@@ -17,6 +18,7 @@ use crate::msgs::{
 };
 use crate::quic::{self, QuicOutput};
 use crate::suites::SupportedCipherSuite;
+use crate::sync::Arc;
 use crate::verify::VerifiedIdentity;
 
 /// Connection state common to both client and server connections.
@@ -79,6 +81,7 @@ pub struct ConnectionOutputs {
     negotiated_kx_group: Option<&'static dyn SupportedKxGroup>,
     alpn_protocol: Option<ApplicationProtocol<'static>>,
     peer_identity: Option<VerifiedIdentity<'static>>,
+    external_psk: Option<Arc<ExternalPsk>>,
     extended_main_secret: Option<bool>,
     exporter: Option<Box<dyn Exporter>>,
     pub(crate) early_exporter: Option<Box<dyn Exporter>>,
@@ -94,6 +97,7 @@ impl ConnectionOutputs {
             negotiated_kx_group: None,
             alpn_protocol: None,
             peer_identity: None,
+            external_psk: None,
             extended_main_secret: None,
             exporter: None,
             early_exporter: None,
@@ -110,6 +114,16 @@ impl ConnectionOutputs {
     /// The return value is None until this value is available.
     pub fn peer_identity(&self) -> Option<&VerifiedIdentity<'static>> {
         self.peer_identity.as_ref()
+    }
+
+    /// Retrieves the external PSK used by the peer to authenticate.
+    ///
+    /// If this is `Some`, the peer proved its knowledge of the PSK instead of
+    /// presenting a certificate, and [`ConnectionOutputs::peer_identity()`] is `None`.
+    ///
+    /// The return value is `None` until this value is available.
+    pub fn external_psk(&self) -> Option<&ExternalPsk> {
+        self.external_psk.as_deref()
     }
 
     /// Retrieves the protocol agreed with the peer via ALPN.
@@ -230,6 +244,7 @@ impl ConnectionOutput for ConnectionOutputs {
                 self.negotiated_kx_group = Some(kxg);
             }
             OutputEvent::PeerIdentity(identity) => self.peer_identity = Some(identity),
+            OutputEvent::ExternalPsk(psk) => self.external_psk = Some(psk),
             OutputEvent::ProtocolVersion(ver) => {
                 self.negotiated_version = Some(ver);
             }
@@ -247,6 +262,7 @@ impl fmt::Debug for ConnectionOutputs {
             negotiated_kx_group,
             alpn_protocol,
             peer_identity,
+            external_psk,
             extended_main_secret,
             exporter: _,
             early_exporter: _,
@@ -259,6 +275,7 @@ impl fmt::Debug for ConnectionOutputs {
             .field("negotiated_kx_group", negotiated_kx_group)
             .field("alpn_protocol", alpn_protocol)
             .field("peer_identity", peer_identity)
+            .field("external_psk", external_psk)
             .field("extended_main_secret", extended_main_secret)
             .finish_non_exhaustive()
     }
@@ -347,6 +364,7 @@ pub(crate) enum OutputEvent<'a> {
     EarlyExporter(Box<dyn Exporter>),
     Exporter(Box<dyn Exporter>),
     ExtendedMainSecret(bool),
+    ExternalPsk(Arc<ExternalPsk>),
     HandshakeKind(HandshakeKind),
     KeyExchangeGroup(&'static dyn SupportedKxGroup),
     PeerIdentity(VerifiedIdentity<'static>),
@@ -459,6 +477,11 @@ impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
     }
 
     pub(crate) fn finish(self, output: &mut dyn Output<'_>) -> Result<(), Error> {
+        // For example, a server sending no tickets.
+        if self.body.is_empty() {
+            return Ok(());
+        }
+
         let m = Message {
             version: EncodableVersion::Legacy(match TLS13 {
                 true => ProtocolVersion::TLSv1_3,
