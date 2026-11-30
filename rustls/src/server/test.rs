@@ -29,9 +29,9 @@ use crate::enums::{ApplicationProtocol, CertificateType, ProtocolVersion};
 use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::msgs::{
     ClientExtensions, ClientHelloPayload, Codec, Compression, HEADER_SIZE, HandshakeMessagePayload,
-    HandshakePayload, KeyShareEntry, Message, MessagePayload, PresharedKeyBinder,
-    PresharedKeyIdentity, PresharedKeyOffer, PskKeyExchangeModes, Random, Reader, SessionId,
-    SizedPayload, SupportedProtocolVersions,
+    HandshakePayload, KeyShareEntry, Message, MessagePayload, NewSessionTicketPayloadTls13,
+    PresharedKeyBinder, PresharedKeyIdentity, PresharedKeyOffer, PskKeyExchangeModes, Random,
+    Reader, SessionId, SizedPayload, SupportedProtocolVersions,
 };
 use crate::pki_types::pem::PemObject;
 use crate::pki_types::{CertificateDer, FipsStatus, PrivateKeyDer};
@@ -526,7 +526,7 @@ fn second_client_hello_cannot_change_alpn() {
 
 #[test]
 fn early_data_accepted_for_first_psk_identity() {
-    let (selected, early_data_accepted) = resume_with_early_data(0);
+    let (selected, early_data_accepted) = resume_with_early_data(b"resumable ticket", 0);
     assert_eq!(selected, Some(0));
     assert!(early_data_accepted);
 }
@@ -536,14 +536,27 @@ fn early_data_rejected_for_later_psk_identity() {
     // RFC 9846 section 4.3.10: "In order to accept early data, the server MUST have
     // accepted a PSK cipher suite and selected the first key offered in the client's
     // "pre_shared_key" extension." The server may still resume with a later PSK.
-    let (selected, early_data_accepted) = resume_with_early_data(1);
+    let (selected, early_data_accepted) = resume_with_early_data(b"resumable ticket", 1);
     assert_eq!(selected, Some(1));
     assert!(!early_data_accepted);
 }
 
-/// Offer a resumable PSK at `index` (preceded by unknown identities) along with an
-/// early data request, returning the selected PSK index and whether early data was accepted.
-fn resume_with_early_data(index: usize) -> (Option<u16>, bool) {
+#[test]
+fn psk_identity_at_size_limit_is_resumed() {
+    let ticket = vec![0xaa; NewSessionTicketPayloadTls13::MAX_TICKET_LEN];
+    assert_eq!(resume_with_early_data(&ticket, 0).0, Some(0));
+}
+
+#[test]
+fn psk_identity_over_size_limit_is_ignored() {
+    let ticket = vec![0xaa; NewSessionTicketPayloadTls13::MAX_TICKET_LEN + 1];
+    assert_eq!(resume_with_early_data(&ticket, 0).0, None);
+}
+
+/// Offer a resumable PSK with identity `ticket` at `index` (preceded by unknown identities)
+/// along with an early data request, returning the selected PSK index and whether early data
+/// was accepted.
+fn resume_with_early_data(ticket: &[u8], index: usize) -> (Option<u16>, bool) {
     let mut config = ServerConfig::builder(TEST_PROVIDER.clone().into())
         .with_no_client_auth()
         .with_single_cert(server_identity(), server_key())
@@ -551,7 +564,6 @@ fn resume_with_early_data(index: usize) -> (Option<u16>, bool) {
     config.max_early_data_size = 1024;
 
     let secret = [0x42u8; 32];
-    let ticket = b"resumable ticket";
     let session = ServerSessionValue::Tls13(Tls13ServerSessionValue::new(
         CommonServerSessionValue::new(
             None,
@@ -608,14 +620,17 @@ fn resume_with_early_data(index: usize) -> (Option<u16>, bool) {
         .unwrap()
         .binders[index] = PresharedKeyBinder::from(binder.as_ref().to_vec());
 
-    let ch = Message {
-        version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
-        payload: MessagePayload::handshake(hmp),
-    };
+    let mut records = Vec::new();
+    for fragment in hmp.encoding().chunks(16_384) {
+        records.extend_from_slice(&[0x16, 0x03, 0x03]);
+        records.extend_from_slice(&(fragment.len() as u16).to_be_bytes());
+        records.extend_from_slice(fragment);
+    }
+    let mut unread = records.as_slice();
     let mut input = VecInput::default();
-    input
-        .read(&mut ch.into_wire_bytes().as_slice())
-        .unwrap();
+    while !unread.is_empty() {
+        input.read(&mut unread).unwrap();
+    }
 
     let mut conn = Connection::new(config.into()).unwrap();
     let mut flight = vec![];
