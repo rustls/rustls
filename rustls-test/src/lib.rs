@@ -1859,6 +1859,13 @@ pub mod encoding {
             }
         }
 
+        pub fn new_quic_transport_params(body: &[u8]) -> Self {
+            Self {
+                typ: ExtensionType::TransportParameters,
+                body: len_u16(body.to_vec()),
+            }
+        }
+
         const SOME_POINT_ON_P256: &[u8] = &[
             4, 41, 39, 177, 5, 18, 186, 227, 237, 220, 254, 70, 120, 40, 18, 139, 173, 41, 3, 38,
             153, 25, 247, 8, 96, 105, 200, 196, 223, 108, 115, 40, 56, 199, 120, 121, 100, 234,
