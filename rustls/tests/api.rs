@@ -5691,7 +5691,7 @@ fn split_records(mut flight: &[u8]) -> Vec<Vec<u8>> {
 }
 
 mod test_quic {
-    use rustls::quic::{self, ConnectionCommon};
+    use rustls::quic::{self, ConnectionCommon, Space};
     use rustls::{CipherSuiteCommon, Tls13CipherSuite};
 
     use super::*;
@@ -5712,9 +5712,22 @@ mod test_quic {
             }
         };
 
-        recv.read_hs(&buf)?;
+        recv.read_hs_in_space(&buf, space(&buf))?;
         assert_eq!(recv.alert(), None);
         Ok(change)
+    }
+
+    /// The packet number space in which the handshake message(s) in `message` are sent
+    fn space(message: &[u8]) -> Space {
+        match message
+            .first()
+            .copied()
+            .map(HandshakeType::from)
+        {
+            Some(HandshakeType::ClientHello | HandshakeType::ServerHello) => Space::Initial,
+            Some(HandshakeType::NewSessionTicket) => Space::ApplicationData,
+            _ => Space::Handshake,
+        }
     }
 
     #[test]
@@ -6120,7 +6133,7 @@ mod test_quic {
             let ticket = encoding::handshake_framing(HandshakeType::NewSessionTicket, body);
 
             assert_eq!(
-                client.read_hs(&ticket),
+                client.read_hs_in_space(&ticket, Space::ApplicationData),
                 expected,
                 "max_early_data_size {max_early_data_size:#x}"
             );
@@ -6140,13 +6153,16 @@ mod test_quic {
         .unwrap();
         assert_eq!(
             server
-                .read_hs(&encoding::client_hello(
-                    ProtocolVersion::TLSv1_2,
-                    &[0x12; 32],
-                    &[0x00],
-                    vec![CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256],
-                    vec![encoding::Extension::new_sig_algs()],
-                ))
+                .read_hs_in_space(
+                    &encoding::client_hello(
+                        ProtocolVersion::TLSv1_2,
+                        &[0x12; 32],
+                        &[0x00],
+                        vec![CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256],
+                        vec![encoding::Extension::new_sig_algs()],
+                    ),
+                    Space::Initial
+                )
                 .err(),
             Some(PeerIncompatible::Tls13RequiredForQuic.into())
         );
@@ -6166,13 +6182,16 @@ mod test_quic {
         .unwrap();
         assert_eq!(
             client
-                .read_hs(&encoding::server_hello(
-                    ProtocolVersion::TLSv1_2,
-                    &[0x12; 32],
-                    &[0],
-                    CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-                    vec![]
-                ))
+                .read_hs_in_space(
+                    &encoding::server_hello(
+                        ProtocolVersion::TLSv1_2,
+                        &[0x12; 32],
+                        &[0],
+                        CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+                        vec![]
+                    ),
+                    Space::Initial
+                )
                 .err(),
             Some(PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig.into()),
         );
@@ -6197,7 +6216,9 @@ mod test_quic {
 
         let buf = encoding::basic_client_hello(vec![]);
         assert_eq!(
-            server.read_hs(buf.as_slice()).err(),
+            server
+                .read_hs_in_space(buf.as_slice(), Space::Initial)
+                .err(),
             Some(Error::PeerMisbehaved(
                 PeerMisbehaved::MissingQuicTransportParameters
             ))
@@ -6228,7 +6249,9 @@ mod test_quic {
             encoding::Extension::new_kx_groups(),
         ]);
         assert_eq!(
-            server.read_hs(buf.as_slice()).err(),
+            server
+                .read_hs_in_space(buf.as_slice(), Space::Initial)
+                .err(),
             Some(Error::PeerIncompatible(
                 PeerIncompatible::Tls13RequiredForQuic
             )),
@@ -6257,16 +6280,19 @@ mod test_quic {
         .unwrap();
         assert_eq!(
             client
-                .read_hs(&encoding::server_hello(
-                    ProtocolVersion::TLSv1_2,
-                    &[0x12; 32],
-                    &[0],
-                    CipherSuite::TLS13_AES_128_GCM_SHA256,
-                    vec![
-                        encoding::Extension::new_versions_server_tls13(),
-                        encoding::Extension::new_dummy_key_share_server()
-                    ]
-                ))
+                .read_hs_in_space(
+                    &encoding::server_hello(
+                        ProtocolVersion::TLSv1_2,
+                        &[0x12; 32],
+                        &[0],
+                        CipherSuite::TLS13_AES_128_GCM_SHA256,
+                        vec![
+                            encoding::Extension::new_versions_server_tls13(),
+                            encoding::Extension::new_dummy_key_share_server()
+                        ]
+                    ),
+                    Space::Initial
+                )
                 .err(),
             Some(PeerMisbehaved::SelectedUnofferedCipherSuite.into()),
         );
@@ -6536,7 +6562,9 @@ mod test_quic {
 
         // Read the message - this will put us into a joining handshake message state, buffering
         // 4096 bytes into the deframer buffer.
-        client.read_hs(&out).unwrap();
+        client
+            .read_hs_in_space(&out, Space::Initial)
+            .unwrap();
 
         // Read the message again - once more it isn't a complete message, so we'll try to
         // append another 4096 bytes into the deframer buffer.
@@ -6544,7 +6572,47 @@ mod test_quic {
         // If the deframer mishandles writing into the used buffer space this will panic with
         // an index out of range error:
         //   range end index 8192 out of range for slice of length 4096
-        client.read_hs(&out).unwrap();
+        client
+            .read_hs_in_space(&out, Space::Initial)
+            .unwrap();
+    }
+
+    #[test]
+    fn server_rejects_client_hello_spanning_spaces() {
+        let mut server = quic::ServerConnection::new(
+            Arc::new(make_server_config(
+                KeyType::EcdsaP256,
+                &provider::default_provider(),
+            )),
+            quic::Version::V2,
+            b"server params".to_vec(),
+        )
+        .unwrap();
+
+        let hello =
+            encoding::basic_client_hello(vec![encoding::Extension::new_quic_transport_params(
+                b"client params",
+            )]);
+        server
+            .read_hs_in_space(&hello[..10], Space::Initial)
+            .unwrap();
+
+        // the remainder of the ClientHello arrives in a different space
+        assert_eq!(
+            server
+                .read_hs_in_space(&hello[10..], Space::Handshake)
+                .unwrap_err(),
+            PeerMisbehaved::KeyEpochWithPendingFragment.into()
+        );
+        assert_eq!(server.alert(), Some(AlertDescription::UnexpectedMessage));
+
+        // the error is terminal
+        assert_eq!(
+            server
+                .read_hs_in_space(&hello[10..], Space::Initial)
+                .unwrap_err(),
+            PeerMisbehaved::KeyEpochWithPendingFragment.into()
+        );
     }
 } // mod test_quic
 
