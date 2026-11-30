@@ -6110,6 +6110,17 @@ mod test_quic {
             ))
         );
 
+        let aes_256_provider = CryptoProvider {
+            cipher_suites: vec![provider::cipher_suite::TLS13_AES_256_GCM_SHA384],
+            ..provider::default_provider()
+        };
+        assert_eq!(
+            make_server_config(kt, &aes_256_provider).check_quic(),
+            Err(Error::General(
+                "a QUIC-compatible TLS13_AES_128_GCM_SHA256 is required for initial packets".into()
+            ))
+        );
+
         let mut server_config = make_server_config(kt, &provider);
         server_config.max_early_data_size = 5;
         assert_eq!(
