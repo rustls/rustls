@@ -983,13 +983,24 @@ impl State<ClientSide> for ExpectNewTicket {
             HandshakePayload::NewSessionTicket
         )?;
 
+        let ticket = match nst.ticket.bytes().len() {
+            len if len > NewSessionTicketPayload::MAX_TICKET_LEN => {
+                warn!(
+                    "ignoring a {len}-byte ticket: over the {}-byte limit",
+                    NewSessionTicketPayload::MAX_TICKET_LEN
+                );
+                None
+            }
+            _ => Some(nst),
+        };
+
         Ok(Box::new(ExpectCcs {
             hs: self.hs,
             secrets: self.secrets,
             resuming: self.resuming,
             peer_identity: self.peer_identity,
             pending_decrypter: self.pending_decrypter,
-            ticket: Some(nst),
+            ticket,
             sig_verified: self.sig_verified,
         })
         .into())

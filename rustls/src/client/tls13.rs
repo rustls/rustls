@@ -1621,6 +1621,15 @@ impl ExpectTraffic {
             return Ok(());
         }
 
+        if nst.ticket.bytes().len() > NewSessionTicketPayloadTls13::MAX_TICKET_LEN {
+            warn!(
+                "ignoring a {}-byte ticket: over the {}-byte limit",
+                nst.ticket.bytes().len(),
+                NewSessionTicketPayloadTls13::MAX_TICKET_LEN
+            );
+            return Ok(());
+        }
+
         let secret = self
             .resumption
             .derive_ticket_psk(nst.nonce.bytes());
