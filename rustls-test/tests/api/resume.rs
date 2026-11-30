@@ -1719,3 +1719,81 @@ impl TicketProducer for ZeroLifetimeTicketer {
         Duration::ZERO
     }
 }
+
+/// A server never sends a ticket larger than a client will accept.
+#[test]
+fn server_does_not_issue_oversized_tickets() {
+    for (size, issued) in [(24_576, true), (24_576 + 1, false)] {
+        for provider in [
+            provider::DEFAULT_TLS12_PROVIDER,
+            provider::DEFAULT_TLS13_PROVIDER,
+        ] {
+            let client_config = make_client_config(KeyType::default(), &provider);
+            let mut server_config = make_server_config(KeyType::default(), &provider);
+            server_config.ticketer = Some(Arc::new(FixedSizeTicketer(size)));
+
+            let (mut client, mut server, mut buf) =
+                make_pair_for_configs(client_config, server_config);
+            let mut tls12_ticket_len = None;
+            while server.is_handshaking() || client.is_handshaking() {
+                transfer(&mut buf.client_output, &mut buf.server_input);
+                server
+                    .read_tls(&mut buf.server_input, &mut buf.server_output)
+                    .handle_all(&mut Vec::new())
+                    .unwrap();
+                tls12_ticket_len =
+                    tls12_ticket_len.or_else(|| tls12_ticket_len_in(&buf.server_output));
+                transfer(&mut buf.server_output, &mut buf.client_input);
+                client
+                    .read_tls(&mut buf.client_input, &mut buf.client_output)
+                    .handle_all(&mut Vec::new())
+                    .unwrap();
+            }
+
+            match provider.tls13_cipher_suites.is_empty() {
+                true => assert_eq!(
+                    tls12_ticket_len,
+                    Some(if issued { size } else { 0 }),
+                    "size {size}"
+                ),
+                false => assert_eq!(
+                    client.tls13_tickets_received(),
+                    if issued { 2 } else { 0 },
+                    "size {size}"
+                ),
+            }
+        }
+    }
+}
+
+/// The ticket length in a TLS 1.2 NewSessionTicket sent in `flight` before ChangeCipherSpec.
+fn tls12_ticket_len_in(flight: &[u8]) -> Option<usize> {
+    let mut records = flight;
+    while records.len() >= 5 && records[0] == 0x16 {
+        let body = &records[5..];
+        if body[0] == 0x04 {
+            return Some(usize::from(u16::from_be_bytes([body[8], body[9]])));
+        }
+        let len = usize::from(u16::from_be_bytes([records[3], records[4]]));
+        records = &records[5 + len..];
+    }
+    None
+}
+
+/// Issues undecryptable tickets of a fixed size.
+#[derive(Debug)]
+struct FixedSizeTicketer(usize);
+
+impl TicketProducer for FixedSizeTicketer {
+    fn encrypt(&self, _plain: &[u8]) -> Option<Vec<u8>> {
+        Some(vec![0xaa; self.0])
+    }
+
+    fn decrypt(&self, _cipher: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn lifetime(&self) -> Duration {
+        Duration::from_secs(60 * 60)
+    }
+}

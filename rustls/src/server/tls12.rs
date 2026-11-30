@@ -35,7 +35,7 @@ use crate::suites::PartiallyExtractedSecrets;
 use crate::sync::Arc;
 use crate::tls12::{self, ConnectionSecrets, Tls12CipherSuite};
 use crate::tls13::key_schedule::KeyScheduleTrafficSend;
-use crate::tracing::{debug, trace};
+use crate::tracing::{debug, trace, warn};
 use crate::verify::{
     ClientIdentity, FinishedMessageVerified, SignatureVerificationInput, VerifiedIdentity,
 };
@@ -897,9 +897,18 @@ fn emit_ticket(
 
     // If we can't produce a ticket for some reason, we can't
     // report an error. Send an empty one.
-    let ticket = ticketer
-        .encrypt(&plain)
-        .unwrap_or_default();
+    let ticket = match ticketer.encrypt(&plain) {
+        Some(ticket) if ticket.len() > NewSessionTicketPayload::MAX_TICKET_LEN => {
+            warn!(
+                "not issuing a {}-byte ticket: over the {}-byte limit",
+                ticket.len(),
+                NewSessionTicketPayload::MAX_TICKET_LEN
+            );
+            Vec::new()
+        }
+        Some(ticket) => ticket,
+        None => Vec::new(),
+    };
     let ticket_lifetime = ticketer.lifetime();
 
     let m = Message {

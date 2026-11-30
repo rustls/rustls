@@ -1212,6 +1212,9 @@ impl NewSessionTicketPayload {
             ticket: Arc::new(SizedPayload::from(Payload::new(ticket))),
         }
     }
+
+    /// The largest TLS 1.2 ticket rustls will issue or accept.
+    pub(crate) const MAX_TICKET_LEN: usize = 24_576;
 }
 
 impl Codec<'_> for NewSessionTicketPayload {
@@ -1289,6 +1292,14 @@ impl NewSessionTicketPayloadTls13 {
             extensions: NewSessionTicketExtensions::default(),
         }
     }
+
+    /// The largest TLS 1.3 ticket rustls will issue or accept.
+    ///
+    /// Due to protocol limitations it is not possible to support tickets that use the
+    /// whole of their 16-bit length field.
+    ///
+    /// This value accommodates an inner ticket for ECH, plus an outer GREASE equivalent.
+    pub(crate) const MAX_TICKET_LEN: usize = 24_576;
 }
 
 impl Codec<'_> for NewSessionTicketPayloadTls13 {
