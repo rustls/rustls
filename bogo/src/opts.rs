@@ -3,15 +3,15 @@ use std::{env, process};
 
 use base64::prelude::{BASE64_STANDARD, Engine};
 use rustls::crypto::kx::NamedGroup;
-use rustls::crypto::{CryptoProvider, SignatureScheme};
+use rustls::crypto::{CryptoProvider, HashAlgorithm, SignatureScheme};
 use rustls::enums::ProtocolVersion;
 use rustls::pki_types::{EchConfigListBytes, ServerName};
 use rustls::{DistinguishedName, HandshakeKind};
 
 use super::client::OcspValidation;
 use super::{
-    BOGO_NACK, CompressionAlgs, Credential, CredentialSet, SelectedProvider, Side, align_time,
-    lookup_scheme,
+    BOGO_NACK, CompressionAlgs, Credential, CredentialSet, PskCredential, SelectedProvider, Side,
+    align_time, lookup_scheme,
 };
 
 #[derive(Debug)]
@@ -30,6 +30,7 @@ pub(crate) struct Options {
     pub(crate) expect_handshake_kind_resumed: Option<Vec<HandshakeKind>>,
     pub(crate) expect_no_ech_name_override: bool,
     pub(crate) expect_no_ech_retry_configs: bool,
+    pub(crate) expect_no_peer_cert: bool,
     pub(crate) expect_quic_transport_params: Vec<u8>,
     pub(crate) expect_reject_early_data: bool,
     pub(crate) expect_ticket_supports_early_data: bool,
@@ -120,6 +121,7 @@ impl Options {
             expect_handshake_kind_resumed: Some(vec![HandshakeKind::Resumed]),
             expect_no_ech_name_override: false,
             expect_no_ech_retry_configs: false,
+            expect_no_peer_cert: false,
             expect_quic_transport_params: vec![],
             expect_reject_early_data: false,
             expect_ticket_supports_early_data: false,
@@ -288,6 +290,32 @@ impl Options {
                 self.credentials
                     .additional
                     .push(Credential::default());
+            }
+            "-new-psk-credential" => {
+                self.credentials
+                    .additional
+                    .push(Credential {
+                        psk: Some(PskCredential::default()),
+                        ..Credential::default()
+                    });
+            }
+            "-psk-importer-key" => {
+                self.credentials.last_psk_mut().key = decode_base64(&args.remove(0));
+            }
+            "-psk-importer-identity" => {
+                self.credentials.last_psk_mut().identity = decode_base64(&args.remove(0));
+            }
+            "-psk-importer-context" => {
+                self.credentials.last_psk_mut().context = decode_base64(&args.remove(0));
+            }
+            "-psk-importer-sha256" => {
+                self.credentials.last_psk_mut().hash = HashAlgorithm::SHA256;
+            }
+            "-psk-importer-sha384" => {
+                self.credentials.last_psk_mut().hash = HashAlgorithm::SHA384;
+            }
+            "-expect-no-peer-cert" => {
+                self.expect_no_peer_cert = true;
             }
             "-expect-selected-credential" => {
                 self.credentials.expect_selected = args.remove(0).parse::<isize>().ok();
@@ -679,6 +707,7 @@ impl Options {
             | "-no-tls11"
             | "-on-resume-expect-no-ech-name-override"
             | "-on-retry-expect-no-session"
+            | "-on-resume-expect-no-session"
             | "-permute-extensions"
             | "-renegotiate-ignore"
             | "-use-ocsp-callback"
@@ -780,6 +809,12 @@ fn split_protocols(protos: &str) -> Vec<String> {
     }
 
     ret
+}
+
+fn decode_base64(value: &str) -> Vec<u8> {
+    BASE64_STANDARD
+        .decode(value.as_bytes())
+        .expect("invalid base64")
 }
 
 fn decode_hex(hex: &str) -> Vec<u8> {

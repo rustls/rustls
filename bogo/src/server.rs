@@ -5,7 +5,7 @@ use rustls::crypto::{
     Credentials, CryptoProvider, SelectedCredential, SignatureScheme, SingleCredential,
     VerifiedIdentity,
 };
-use rustls::enums::ApplicationProtocol;
+use rustls::enums::{ApplicationProtocol, CertificateType};
 use rustls::error::PeerIncompatible;
 use rustls::server::danger::{ClientIdentity, ClientVerifier, SignatureVerificationInput};
 use rustls::server::{
@@ -33,20 +33,41 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ServerCon
             WebPkiClientVerifier::no_client_auth()
         };
 
-    assert!(
-        opts.credentials.additional.is_empty(),
-        "TODO: server certificate switching not implemented yet"
-    );
-    let cred = &opts.credentials.default;
-    let mut credentials = cred.load_from_file(&provider);
-    credentials.ocsp = Some(opts.server_ocsp_response.clone());
+    // Additional credentials may be PSKs, and at most one certificate.
+    let mut certs = opts
+        .credentials
+        .additional
+        .iter()
+        .enumerate()
+        .filter(|(_, cred)| cred.psk.is_none());
+    let (cred, cert_index) = match (certs.next(), certs.next()) {
+        (None, _) => (&opts.credentials.default, -1),
+        (Some((i, cred)), None) if !opts.credentials.default.configured() => (cred, i as isize),
+        _ => panic!("TODO: server certificate switching not implemented yet"),
+    };
 
-    let cert_resolver = match cred.use_signing_scheme {
-        Some(scheme) => Arc::new(FixedSignatureSchemeServerCertResolver {
-            credentials,
-            scheme: lookup_scheme(scheme),
+    let cert_resolver = match cred.configured() {
+        true => {
+            let mut credentials = cred.load_from_file(&provider);
+            credentials.ocsp = Some(opts.server_ocsp_response.clone());
+
+            match cred.use_signing_scheme {
+                Some(scheme) => Arc::new(FixedSignatureSchemeServerCertResolver {
+                    credentials,
+                    scheme: lookup_scheme(scheme),
+                }) as Arc<dyn server::ServerCredentialResolver>,
+                None => Arc::new(SingleCredential::from(credentials)),
+            }
+        }
+        false => Arc::new(NoServerCertResolver) as Arc<dyn server::ServerCredentialResolver>,
+    };
+
+    let cert_resolver = match opts.credentials.expect_selected {
+        Some(expected) => Arc::new(ExpectSelectedCertResolver {
+            inner: cert_resolver,
+            expected: expected == cert_index,
         }) as Arc<dyn server::ServerCredentialResolver>,
-        None => Arc::new(SingleCredential::from(credentials)),
+        None => cert_resolver,
     };
 
     let mut cfg = ServerConfig::builder(Arc::new(provider))
@@ -54,6 +75,7 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ServerCon
         .with_server_credential_resolver(cert_resolver)
         .unwrap();
 
+    cfg.external_psks = opts.credentials.external_psks();
     cfg.session_storage = ServerCacheWithResumptionDelay::new(opts.resumption_delay);
     cfg.max_fragment_size = opts.max_fragment;
     cfg.send_tls13_tickets = Tls13Tickets { default: 1, max: 1 };
@@ -202,6 +224,40 @@ impl server::ServerCredentialResolver for FixedSignatureSchemeServerCertResolver
             .ok_or(Error::PeerIncompatible(
                 PeerIncompatible::NoSignatureSchemesInCommon,
             ))
+    }
+}
+
+/// Used when the server has only PSK credentials.
+#[derive(Debug)]
+struct NoServerCertResolver;
+
+impl server::ServerCredentialResolver for NoServerCertResolver {
+    fn resolve(&self, _: &ClientHello<'_>) -> Result<SelectedCredential, Error> {
+        // Unlike `Error::NoSuitableCertificate`, this sends a `handshake_failure` alert.
+        Err(PeerIncompatible::NoSignatureSchemesInCommon.into())
+    }
+
+    fn supported_certificate_types(&self) -> &'static [CertificateType] {
+        &[CertificateType::X509]
+    }
+}
+
+/// Checks `-expect-selected-credential` when a certificate is resolved.
+#[derive(Debug)]
+struct ExpectSelectedCertResolver {
+    inner: Arc<dyn server::ServerCredentialResolver>,
+    expected: bool,
+}
+
+impl server::ServerCredentialResolver for ExpectSelectedCertResolver {
+    fn resolve(&self, client_hello: &ClientHello<'_>) -> Result<SelectedCredential, Error> {
+        let selected = self.inner.resolve(client_hello)?;
+        assert!(self.expected, "unexpectedly selected certificate");
+        Ok(selected)
+    }
+
+    fn supported_certificate_types(&self) -> &'static [CertificateType] {
+        self.inner.supported_certificate_types()
     }
 }
 
