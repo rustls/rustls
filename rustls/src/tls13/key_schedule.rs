@@ -1,22 +1,26 @@
 //! Key schedule maintenance for TLS1.3
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use core::ops::Deref;
+
+use zeroize::Zeroizing;
 
 use crate::common_state::Side;
 use crate::conn::{Encrypter, Exporter, ReceivePath};
-use crate::crypto::cipher::{AeadKey, Iv, RecordDecrypter, Tls13AeadAlgorithm};
+use crate::crypto::cipher::{AeadKey, Iv, Payload, RecordDecrypter, Tls13AeadAlgorithm};
 use crate::crypto::kx::SharedSecret;
 use crate::crypto::tls13::{
     Hkdf, HkdfExpander, HkdfLabel, Label, OkmBlock, OutputLengthError, expand,
 };
-use crate::crypto::{hash, hmac};
+use crate::crypto::{CryptoProvider, ExternalPsk, HashAlgorithm, hash, hmac};
+use crate::enums::ProtocolVersion;
 use crate::error::{ApiMisuse, Error};
 use crate::key_log::KeyLog;
-use crate::msgs::HandshakeAlignedProof;
+use crate::msgs::{Codec, HandshakeAlignedProof, ImportedIdentity, KdfIdentifier, SizedPayload};
 use crate::quic;
 use crate::suites::ConnectionTrafficSecrets;
-use crate::tls13::Tls13ProtocolSuite;
+use crate::tls13::{Tls13CipherSuite, Tls13ProtocolSuite};
 
 // We express the state of a contained KeySchedule using these
 // typestates.  This means we can write code that cannot accidentally
@@ -143,6 +147,7 @@ impl KeyScheduleEarly {
             .ks
             .derive_for_empty_hash(match kind {
                 PskKind::Resumption => SecretKind::ResumptionPskBinderKey,
+                PskKind::Imported => SecretKind::ImportedPskBinderKey,
             });
         self.ks
             .sign_verify_data(&binder_key, hs_hash)
@@ -181,6 +186,77 @@ impl KeyScheduleEarly {
 pub(crate) enum PskKind {
     /// Established by a `NewSessionTicket` in a previous connection.
     Resumption,
+    /// An external PSK, imported according to RFC 9258.
+    Imported,
+}
+
+/// An external PSK, imported for use with TLS1.3 and one hash function.
+///
+/// See [RFC 9258 section 4](https://www.rfc-editor.org/info/rfc9258#section-4).
+pub(crate) struct ImportedPsk {
+    /// The encoded `ImportedIdentity`, which is offered as the PSK identity.
+    pub(crate) identity: Vec<u8>,
+    /// The imported PSK, `ipskx`.
+    pub(crate) secret: OkmBlock,
+}
+
+impl ImportedPsk {
+    /// Imports `psk` for use with cipher suites that have the same hash function as `target`.
+    ///
+    /// Returns `None` if there is no KDF identifier for the hash function of `target`,
+    /// or if no TLS1.3 cipher suite in `provider` has the hash function of `psk`.
+    pub(crate) fn new(
+        psk: &ExternalPsk,
+        target: &Tls13CipherSuite,
+        provider: &CryptoProvider,
+    ) -> Option<Self> {
+        let target_hash = target.common.hash_provider;
+        let target_kdf = match target_hash.algorithm() {
+            HashAlgorithm::SHA256 => KdfIdentifier::HKDF_SHA256,
+            HashAlgorithm::SHA384 => KdfIdentifier::HKDF_SHA384,
+            _ => return None,
+        };
+
+        let identity = ImportedIdentity {
+            external_identity: SizedPayload::from(Payload::Borrowed(psk.identity())),
+            context: SizedPayload::from(Payload::Borrowed(psk.context())),
+            target_protocol: ProtocolVersion::TLSv1_3,
+            target_kdf,
+        }
+        .encoding();
+
+        // The import uses the hash function associated with `psk`, which may differ
+        // from that of `target`.
+        let psk_suite = provider
+            .tls13_cipher_suites
+            .iter()
+            .find(|suite| suite.common.hash_provider.algorithm() == psk.hash())?;
+
+        // epskx = HKDF-Extract(0, epsk)
+        let epskx = psk_suite
+            .hkdf_provider
+            .extract_from_secret(None, psk.key());
+
+        // ipskx = HKDF-Expand-Label(epskx, "derived psk", Hash(ImportedIdentity), L)
+        let mut ipskx = Zeroizing::new([0u8; OkmBlock::MAX_LEN]);
+        let ipskx = &mut ipskx[..target_hash.output_len()];
+        hkdf_expand_label_slice(
+            epskx.as_ref(),
+            Label::fixed(b"derived psk"),
+            psk_suite
+                .common
+                .hash_provider
+                .hash(&identity)
+                .as_ref(),
+            ipskx,
+        )
+        .ok()?;
+
+        Some(Self {
+            identity,
+            secret: OkmBlock::new(ipskx),
+        })
+    }
 }
 
 /// The "early secret" stage of the key schedule.
@@ -895,8 +971,8 @@ impl KeySchedule {
     /// where `kind` is `Label`.
     ///
     /// Useful only for the following `SecretKind`s:
-    /// - `SecretKind::ExternalPskBinderKey`
-    /// - `SecretKind::ResumptionPSKBinderKey`
+    /// - `SecretKind::ImportedPskBinderKey`
+    /// - `SecretKind::ResumptionPskBinderKey`
     /// - `SecretKind::DerivedSecret`
     fn derive_for_empty_hash(&self, kind: SecretKind) -> OkmBlock {
         let hp = self.state.suite().common.hash_provider;
@@ -1164,6 +1240,7 @@ pub(crate) fn server_ech_hrr_confirmation_secret(
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SecretKind {
     ResumptionPskBinderKey,
+    ImportedPskBinderKey,
     ClientEarlyTrafficSecret,
     EarlyExporterMasterSecret,
     ClientHandshakeTrafficSecret,
@@ -1182,6 +1259,7 @@ impl SecretKind {
         use self::SecretKind::*;
         match self {
             ResumptionPskBinderKey => Label::fixed(b"res binder"),
+            ImportedPskBinderKey => Label::fixed(b"imp binder"),
             ClientEarlyTrafficSecret => Label::fixed(b"c e traffic"),
             EarlyExporterMasterSecret => Label::fixed(b"e exp master"),
             ClientHandshakeTrafficSecret => Label::fixed(b"c hs traffic"),
@@ -1220,7 +1298,7 @@ mod tests {
     use core::fmt::Debug;
 
     use super::*;
-    use crate::crypto::TLS13_TEST_SUITE;
+    use crate::crypto::{TEST_PROVIDER, TLS13_TEST_SUITE};
     use crate::key_log::KeyLog;
     use crate::tls13::Tls13CipherSuite;
 
@@ -1269,6 +1347,37 @@ mod tests {
         fn hash_len(&self) -> usize {
             Self::HASH_LEN
         }
+    }
+
+    #[test]
+    fn imported_psk() {
+        let psk = ExternalPsk::new(b"psk1".to_vec(), b"ABCD".repeat(8))
+            .unwrap()
+            .with_context(b"context1".to_vec())
+            .unwrap();
+        let imported = ImportedPsk::new(&psk, TLS13_TEST_SUITE, &TEST_PROVIDER).unwrap();
+
+        // ImportedIdentity { "psk1", "context1", TLS1.3, HKDF_SHA256 }
+        assert_eq!(
+            imported.identity,
+            b"\x00\x04psk1\x00\x08context1\x03\x04\x00\x01"
+        );
+        assert_eq!(
+            imported.secret.as_ref(),
+            &[
+                0x77, 0xcf, 0xa0, 0x40, 0xc1, 0xe1, 0xca, 0x63, 0xf0, 0xcd, 0x98, 0x9d, 0xbe, 0xfb,
+                0x28, 0xf5, 0x12, 0x96, 0x25, 0xb0, 0x8c, 0xe4, 0xf2, 0x58, 0xbb, 0x82, 0x5a, 0x9b,
+                0x0a, 0x46, 0x42, 0xa0,
+            ]
+        );
+    }
+
+    #[test]
+    fn imported_psk_needs_known_hash() {
+        let psk = ExternalPsk::new(b"psk1".to_vec(), b"ABCD".repeat(8))
+            .unwrap()
+            .with_hash(HashAlgorithm::SHA384);
+        assert!(ImportedPsk::new(&psk, TLS13_TEST_SUITE, &TEST_PROVIDER).is_none());
     }
 
     #[test]

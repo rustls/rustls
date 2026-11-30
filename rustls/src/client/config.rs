@@ -19,7 +19,9 @@ use crate::common_state::Protocol;
 #[cfg(doc)]
 use crate::crypto;
 use crate::crypto::kx::NamedGroup;
-use crate::crypto::{CipherSuite, CryptoProvider, SelectedCredential, SignatureScheme, hash};
+use crate::crypto::{
+    CipherSuite, CryptoProvider, ExternalPsk, SelectedCredential, SignatureScheme, hash,
+};
 #[cfg(feature = "webpki")]
 use crate::crypto::{Credentials, Identity, SingleCredential};
 use crate::enums::{ApplicationProtocol, CertificateType, ProtocolVersion};
@@ -193,6 +195,22 @@ pub struct ClientConfig {
 
     /// How to offer Encrypted Client Hello (ECH). The default is to not offer ECH.
     pub(super) ech_mode: Option<EchMode>,
+
+    /// External pre-shared keys to offer in TLS1.3 handshakes.
+    ///
+    /// Each is imported according to [RFC 9258], and offered for every hash
+    /// function of the TLS1.3 cipher suites in the [`CryptoProvider`].  If the
+    /// server selects one, both peers authenticate with it instead of with
+    /// certificates.  Otherwise, the server's certificate is verified as usual.
+    ///
+    /// No session tickets are stored from a handshake that used an external PSK,
+    /// and early data cannot be sent with one.  External PSKs cannot be used
+    /// together with Encrypted Client Hello.
+    ///
+    /// The default is empty.
+    ///
+    /// [RFC 9258]: https://www.rfc-editor.org/info/rfc9258
+    pub external_psks: Vec<Arc<ExternalPsk>>,
 }
 
 impl ClientConfig {
@@ -793,6 +811,7 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
             cert_compressors: compress::default_cert_compressors().to_vec(),
             cert_compression_cache: Arc::new(compress::CompressionCache::default()),
             ech_mode: self.state.client_ech_mode,
+            external_psks: Vec::new(),
         })
     }
 }

@@ -9,6 +9,7 @@ use pki_types::ServerName;
 
 use super::config::{ClientSessionKey, Tls12Resumption};
 use super::ech::{EchMode, EchState, EchStatus};
+use super::tls13::OfferedExternalPsk;
 use super::{
     ClientHelloDetails, ClientSessionCommon, ClientSide, Retrieved, Tls12Session, Tls13Session,
     tls13,
@@ -115,6 +116,8 @@ pub(crate) struct ExpectServerHello {
     //
     // If this is `None` then we do not support early data.
     pub(super) early_data_key_schedule: Option<(KeyScheduleEarlyClient, bool)>,
+    // The external PSKs we offered, after the resumption PSK (if any).
+    pub(super) external_psks: Vec<OfferedExternalPsk>,
     pub(super) offered_key_share: Option<GroupAndKeyShare>,
     pub(super) suite: Option<SupportedCipherSuite>,
     pub(super) ech_state: Option<EchState>,
@@ -805,6 +808,19 @@ fn emit_client_hello_for_retry(
         _ => (None, false),
     };
 
+    let mut external_psks = Vec::new();
+    if supported_versions.tls13 && !config.external_psks.is_empty() {
+        if ech_state.is_some() {
+            return Err(ApiMisuse::ExternalPsksWithEch.into());
+        }
+
+        let suite = match suite {
+            Some(SupportedCipherSuite::Tls13(suite)) => Some(suite),
+            _ => None,
+        };
+        external_psks = tls13::prepare_external_psks(config, suite, input.protocol, &mut exts)?;
+    }
+
     // Extensions MAY be randomized
     // but they also need to keep the same order as the previous ClientHello
     exts.order_seed = input.hello.extension_order_seed;
@@ -904,21 +920,27 @@ fn emit_client_hello_for_retry(
             .take()
             .map(|schedule| (tls13_session.suite, schedule)),
 
-        // When we're not doing ECH and resuming, then the PSK binder need to be filled in as
-        // normal.
-        (_, Some(tls13_session)) => {
-            let key_schedule =
-                KeyScheduleEarlyClient::new(tls13_session.suite, tls13_session.secret.bytes())?;
-            tls13::fill_in_psk_binders(
-                &[(&key_schedule, PskKind::Resumption)],
-                &transcript_buffer,
-                &mut chp,
-            );
-            Some((tls13_session.suite, key_schedule))
-        }
+        // Otherwise, the PSK binders need to be filled in as normal.  Only the resumption
+        // PSK (if any) is used for early data.
+        (_, tls13_session) => {
+            let resuming = match tls13_session {
+                Some(tls13_session) => Some((
+                    tls13_session.suite,
+                    KeyScheduleEarlyClient::new(tls13_session.suite, tls13_session.secret.bytes())?,
+                )),
+                None => None,
+            };
 
-        // No early key schedule in other cases.
-        _ => None,
+            let mut psks = Vec::with_capacity(1 + external_psks.len());
+            if let Some((_, key_schedule)) = &resuming {
+                psks.push((&**key_schedule, PskKind::Resumption));
+            }
+            for psk in &external_psks {
+                psks.push((psk.key_schedule(), PskKind::Imported));
+            }
+            tls13::fill_in_psk_binders(&psks, &transcript_buffer, &mut chp);
+            resuming
+        }
     };
 
     let ch = Message {
@@ -987,6 +1009,7 @@ fn emit_client_hello_for_retry(
         input,
         transcript_buffer,
         early_data_key_schedule,
+        external_psks,
         offered_key_share: key_share,
         suite,
         ech_state,

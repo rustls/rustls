@@ -1245,6 +1245,7 @@ pub enum PeerMisbehaved {
     SelectedDifferentCipherSuiteAfterRetry,
     SelectedDifferentProtocolVersionAfterRetry,
     SelectedInvalidPsk,
+    SelectedPskWithIncompatibleCipherSuite,
     SelectedPskWithRejectedEch,
     SelectedTls12UsingTls13VersionExtension,
     SelectedTls13UsingLegacyVersionField,
@@ -1745,6 +1746,17 @@ pub enum ApiMisuse {
 
     /// Secret extraction attempted while send data was pending.
     KernelConnectionWithPendingSendData,
+
+    /// An [`ExternalPsk`][] was made with an empty identity or key, or with an
+    /// identity and context that are too long to send.
+    ///
+    /// [`ExternalPsk`]: crate::crypto::ExternalPsk
+    InvalidExternalPsk,
+
+    /// A client was configured with both external PSKs and Encrypted Client Hello.
+    ///
+    /// External PSKs are not yet supported with ECH.
+    ExternalPsksWithEch,
 }
 
 impl fmt::Display for ApiMisuse {
