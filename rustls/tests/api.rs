@@ -6081,6 +6081,46 @@ mod test_quic {
     }
 
     #[test]
+    fn test_quic_server_config_check() {
+        let kt = KeyType::Ed25519;
+        let provider = provider::default_provider();
+        assert_eq!(
+            make_server_config_with_versions(kt, &[&rustls::version::TLS13], &provider)
+                .check_quic(),
+            Ok(())
+        );
+
+        #[cfg(feature = "tls12")]
+        assert_eq!(
+            make_server_config_with_versions(kt, &[&rustls::version::TLS12], &provider)
+                .check_quic(),
+            Err(Error::General(
+                "TLS 1.3 support is required for QUIC".into()
+            ))
+        );
+
+        let no_quic_provider = CryptoProvider {
+            cipher_suites: vec![TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC],
+            ..provider::default_provider()
+        };
+        assert_eq!(
+            make_server_config(kt, &no_quic_provider).check_quic(),
+            Err(Error::General(
+                "at least one ciphersuite must support QUIC".into()
+            ))
+        );
+
+        let mut server_config = make_server_config(kt, &provider);
+        server_config.max_early_data_size = 5;
+        assert_eq!(
+            server_config.check_quic(),
+            Err(Error::General(
+                "QUIC sessions must set a max early data of 0 or 2^32-1".into()
+            ))
+        );
+    }
+
+    #[test]
     fn test_quic_client_rejects_ticket_with_invalid_max_early_data_size() {
         let provider = provider::default_provider();
         let client_config = Arc::new(make_client_config_with_versions(
