@@ -397,7 +397,9 @@ mod client_hello {
                 output,
                 &self.session_id,
                 (chosen_share, self.kx_group),
-                resuming.as_ref(),
+                resuming
+                    .as_ref()
+                    .map(|psk| (psk.index, psk.session.secret.bytes())),
                 &hello.proof,
                 &cx.config,
             )?;
@@ -692,7 +694,7 @@ mod client_hello {
         output: &mut dyn Output<'_>,
         session_id: &SessionId,
         share_and_kxgroup: (&KeyShareEntry, &'static dyn SupportedKxGroup),
-        resuming: Option<&PskAcceptance>,
+        psk: Option<(usize, &[u8])>,
         proof: &HandshakeAlignedProof,
         config: &ServerConfig,
     ) -> Result<(KeyScheduleHandshake, Option<Box<dyn Exporter>>), Error> {
@@ -702,7 +704,7 @@ mod client_hello {
         let ckx = kxgroup.start_and_complete(share.payload.bytes())?;
         output.output(OutputEvent::KeyExchangeGroup(kxgroup));
 
-        let preshared_key = resuming.map(|r| r.index as u16);
+        let preshared_key = psk.map(|(index, _)| index as u16);
 
         let extensions = Box::new(ServerExtensions {
             key_share: Some(KeyShareEntry::new(ckx.group, ckx.pub_key)),
@@ -733,8 +735,8 @@ mod client_hello {
 
         // Start key schedule
         let mut early_exporter = None;
-        let key_schedule_pre_handshake = if let Some(PskAcceptance { session, .. }) = resuming {
-            let early_key_schedule = KeyScheduleEarlyServer::new(suite, session.secret.bytes())?;
+        let key_schedule_pre_handshake = if let Some((_, psk_secret)) = psk {
+            let early_key_schedule = KeyScheduleEarlyServer::new(suite, psk_secret)?;
             let EarlyTrafficDecrypter { decrypter, secret } = early_key_schedule
                 .client_early_traffic_secret(&client_hello_hash, &*config.key_log, &randoms.client);
 
