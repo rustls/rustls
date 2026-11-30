@@ -120,7 +120,7 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
             ..
         } = st.input;
 
-        let mut resuming_session = match resuming {
+        let resuming_session = match resuming {
             Some(Retrieved {
                 value: ClientSessionValue::Tls13(value),
                 ..
@@ -148,51 +148,49 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
             Protocol::Quic(_) => Tls13ProtocolSuite::Quic(quic::Suite::try_from(suite)?),
         };
 
-        let (key_schedule_pre_handshake, in_early_traffic) =
+        let (key_schedule_pre_handshake, in_early_traffic, psk) =
             match (server_hello.preshared_key, st.early_data_key_schedule) {
                 (Some(selected_psk), Some((early_key_schedule, in_early_traffic))) => {
-                    match &resuming_session {
-                        Some(resuming) => {
-                            let Some(resuming_suite) = suite
-                                .suite()
-                                .can_resume_from(resuming.suite.suite())
-                            else {
-                                return Err(
-                                    PeerMisbehaved::ResumptionOfferedWithIncompatibleCipherSuite
-                                        .into(),
-                                );
-                            };
+                    let Some(resuming) = resuming_session else {
+                        return Err(PeerMisbehaved::SelectedUnofferedPsk.into());
+                    };
 
-                            // If the server varies the suite here, we will have encrypted early data with
-                            // the wrong suite.
-                            if in_early_traffic && resuming_suite != suite.suite() {
-                                return Err(
-                                    PeerMisbehaved::EarlyDataOfferedWithVariedCipherSuite.into()
-                                );
-                            }
+                    let Some(resuming_suite) = suite
+                        .suite()
+                        .can_resume_from(resuming.suite.suite())
+                    else {
+                        return Err(
+                            PeerMisbehaved::ResumptionOfferedWithIncompatibleCipherSuite.into()
+                        );
+                    };
 
-                            if selected_psk != 0 {
-                                return Err(PeerMisbehaved::SelectedInvalidPsk.into());
-                            }
-
-                            debug!("Resuming using PSK");
-                            // The key schedule has been initialized and set in fill_in_psk_binders()
-                        }
-                        _ => {
-                            return Err(PeerMisbehaved::SelectedUnofferedPsk.into());
-                        }
+                    // If the server varies the suite here, we will have encrypted early data with
+                    // the wrong suite.
+                    if in_early_traffic && resuming_suite != suite.suite() {
+                        return Err(PeerMisbehaved::EarlyDataOfferedWithVariedCipherSuite.into());
                     }
+
+                    if selected_psk != 0 {
+                        return Err(PeerMisbehaved::SelectedInvalidPsk.into());
+                    }
+
+                    debug!("Resuming using PSK");
+                    // The key schedule has been initialized and set in fill_in_psk_binders()
                     (
                         KeySchedulePreHandshake::from(early_key_schedule),
                         in_early_traffic,
+                        Some(SelectedPsk::Resumption(resuming)),
                     )
                 }
                 _ => {
                     debug!("Not resuming");
                     // Discard the early data key schedule.
                     output.emit(Event::EarlyData(EarlyDataEvent::Rejected));
-                    resuming_session.take();
-                    (KeySchedulePreHandshake::new(Side::Client, suite)?, false)
+                    (
+                        KeySchedulePreHandshake::new(Side::Client, suite)?,
+                        false,
+                        None,
+                    )
                 }
             };
 
@@ -277,14 +275,12 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
 
         emit_fake_ccs(&mut sent_tls13_fake_ccs, output)?;
 
-        output.output(OutputEvent::HandshakeKind(
-            match (&resuming_session, st.done_retry) {
-                (Some(_), true) => HandshakeKind::ResumedWithHelloRetryRequest,
-                (None, true) => HandshakeKind::FullWithHelloRetryRequest,
-                (Some(_), false) => HandshakeKind::Resumed,
-                (None, false) => HandshakeKind::Full,
-            },
-        ));
+        output.output(OutputEvent::HandshakeKind(match (&psk, st.done_retry) {
+            (Some(SelectedPsk::Resumption(_)), true) => HandshakeKind::ResumedWithHelloRetryRequest,
+            (None, true) => HandshakeKind::FullWithHelloRetryRequest,
+            (Some(SelectedPsk::Resumption(_)), false) => HandshakeKind::Resumed,
+            (None, false) => HandshakeKind::Full,
+        }));
 
         Ok(Box::new(ExpectEncryptedExtensions {
             hs: HandshakeState {
@@ -299,7 +295,7 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
                     .contains(&ExtensionType::StatusRequest),
                 alpn_protocol: None,
             },
-            resuming_session,
+            psk,
             suite,
             hello,
             ech_status: st.ech_status,
@@ -537,9 +533,15 @@ fn validate_encrypted_extensions(
     Ok(())
 }
 
+/// The PSK selected by the server.
+enum SelectedPsk {
+    /// A ticket from a previous session, which is being resumed.
+    Resumption(Tls13Session),
+}
+
 struct ExpectEncryptedExtensions {
     hs: HandshakeState,
-    resuming_session: Option<Tls13Session>,
+    psk: Option<SelectedPsk>,
     suite: Tls13ProtocolSuite,
     hello: ClientHelloDetails,
     ech_status: EchStatus,
@@ -637,8 +639,8 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
             None
         };
 
-        match self.resuming_session {
-            Some(resuming_session) => {
+        match self.psk {
+            Some(SelectedPsk::Resumption(resuming_session)) => {
                 if self.in_early_traffic {
                     match exts.early_data_ack {
                         Some(()) => {
@@ -686,7 +688,7 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
                 })
                 .into())
             }
-            _ => {
+            None => {
                 if exts.early_data_ack.is_some() {
                     return Err(PeerMisbehaved::EarlyDataExtensionWithoutResumption.into());
                 }
