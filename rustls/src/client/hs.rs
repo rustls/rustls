@@ -37,7 +37,7 @@ use crate::suites::{PartiallyExtractedSecrets, Suite, SupportedCipherSuite};
 use crate::sync::Arc;
 use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
-use crate::tls13::key_schedule::{KeyScheduleEarlyClient, KeyScheduleTrafficSend};
+use crate::tls13::key_schedule::{KeyScheduleEarlyClient, KeyScheduleTrafficSend, PskKind};
 use crate::tracing::{debug, trace};
 use crate::{ClientConfig, bs_debug};
 
@@ -909,7 +909,11 @@ fn emit_client_hello_for_retry(
         (_, Some(tls13_session)) => {
             let key_schedule =
                 KeyScheduleEarlyClient::new(tls13_session.suite, tls13_session.secret.bytes())?;
-            tls13::fill_in_psk_binder(&key_schedule, &transcript_buffer, &mut chp);
+            tls13::fill_in_psk_binders(
+                &[(&key_schedule, PskKind::Resumption)],
+                &transcript_buffer,
+                &mut chp,
+            );
             Some((tls13_session.suite, key_schedule))
         }
 

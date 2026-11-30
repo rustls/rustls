@@ -48,8 +48,8 @@ use crate::sealed::Sealed;
 use crate::suites::{ConnectionTrafficSecrets, PartiallyExtractedSecrets};
 use crate::sync::Arc;
 use crate::tls13::key_schedule::{
-    ClientHandshakeSecrets, ClientTrafficSecrets, EarlyTrafficEncrypter, KeyScheduleEarlyClient,
-    KeyScheduleHandshake, KeySchedulePreHandshake, KeyScheduleResumption,
+    ClientHandshakeSecrets, ClientTrafficSecrets, EarlyTrafficEncrypter, KeyScheduleEarly,
+    KeyScheduleEarlyClient, KeyScheduleHandshake, KeySchedulePreHandshake, KeyScheduleResumption,
     KeyScheduleTrafficReceive, KeyScheduleTrafficSend, PskKind,
 };
 use crate::tls13::{
@@ -176,7 +176,7 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
                             }
 
                             debug!("Resuming using PSK");
-                            // The key schedule has been initialized and set in fill_in_psk_binder()
+                            // The key schedule has been initialized and set in fill_in_psk_binders()
                         }
                         _ => {
                             return Err(PeerMisbehaved::SelectedUnofferedPsk.into());
@@ -386,35 +386,43 @@ pub(super) fn initial_key_share(
 
 /// This implements the horrifying TLS1.3 hack where PSK binders have a
 /// data dependency on the message they are contained within.
-pub(super) fn fill_in_psk_binder(
-    key_schedule: &KeyScheduleEarlyClient,
+///
+/// `psks` has the key schedule and kind of each offered PSK, in the order
+/// of the identities in the `pre_shared_key` extension.
+pub(super) fn fill_in_psk_binders(
+    psks: &[(&KeyScheduleEarly, PskKind)],
     transcript: &HandshakeHashBuffer,
     hmp: &mut HandshakeMessagePayload<'_>,
 ) {
     // The binder is calculated over the clienthello, but doesn't include itself or its
     // length, or the length of its container.
     let binder_plaintext = hmp.encoding_for_binder_signing();
-    let handshake_hash = transcript.hash_given(key_schedule.hash(), &binder_plaintext);
 
-    // Run a fake key_schedule to simulate what the server will do if it chooses
-    // to resume.
-    let real_binder = key_schedule.psk_binder(PskKind::Resumption, &handshake_hash);
-
-    if let HandshakePayload::ClientHello(ch) = &mut hmp.0 {
-        if let Some(PresharedKeyOffer {
-            binders,
-            identities,
-        }) = &mut ch.preshared_key_offer
-        {
-            // the caller of this function must have set up the desired identity, and a
-            // matching (dummy) binder; or else the binder we compute here will be incorrect.
-            // See `prepare_resumption()`.
-            debug_assert_eq!(identities.len(), 1);
-            debug_assert_eq!(binders.len(), 1);
-            debug_assert_eq!(binders[0].as_ref().len(), real_binder.as_ref().len());
-            binders[0] = PresharedKeyBinder::from(real_binder.as_ref().to_vec());
-        }
+    let HandshakePayload::ClientHello(ch) = &mut hmp.0 else {
+        return;
     };
+    let Some(PresharedKeyOffer {
+        binders,
+        identities,
+    }) = &mut ch.preshared_key_offer
+    else {
+        return;
+    };
+
+    // the caller of this function must have set up the desired identities, and matching
+    // (dummy) binders; or else the binders we compute here will be incorrect.
+    // See `prepare_resumption()`.
+    debug_assert_eq!(identities.len(), psks.len());
+    debug_assert_eq!(binders.len(), psks.len());
+    for ((key_schedule, kind), binder) in psks.iter().zip(binders.iter_mut()) {
+        let handshake_hash = transcript.hash_given(key_schedule.hash(), &binder_plaintext);
+
+        // Run a fake key_schedule to simulate what the server will do if it chooses
+        // this PSK.
+        let real_binder = key_schedule.psk_binder(*kind, &handshake_hash);
+        debug_assert_eq!(binder.as_ref().len(), real_binder.as_ref().len());
+        *binder = PresharedKeyBinder::from(real_binder.as_ref().to_vec());
+    }
 }
 
 pub(super) fn prepare_resumption(

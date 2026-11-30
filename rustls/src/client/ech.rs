@@ -28,7 +28,7 @@ use crate::msgs::{
 };
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::{
-    KeyScheduleEarlyClient, KeyScheduleHandshakeStart, server_ech_hrr_confirmation_secret,
+    KeyScheduleEarlyClient, KeyScheduleHandshakeStart, PskKind, server_ech_hrr_confirmation_secret,
 };
 use crate::tracing::{debug, trace, warn};
 
@@ -748,10 +748,14 @@ impl EchState {
 
             let key_schedule =
                 KeyScheduleEarlyClient::new(resuming.suite, resuming.secret.bytes())?;
-            tls13::fill_in_psk_binder(&key_schedule, &self.inner_hello_transcript, &mut chp);
+            tls13::fill_in_psk_binders(
+                &[(&key_schedule, PskKind::Resumption)],
+                &self.inner_hello_transcript,
+                &mut chp,
+            );
             self.early_data_key_schedule = Some(key_schedule);
 
-            // fill_in_psk_binder works on an owned HandshakeMessagePayload, so we need to
+            // fill_in_psk_binders works on an owned HandshakeMessagePayload, so we need to
             // extract our inner hello back out of it to retain ownership.
             inner_hello = match chp.0 {
                 HandshakePayload::ClientHello(chp) => chp,
