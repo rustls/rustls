@@ -551,6 +551,57 @@ mod tests {
     }
 
     #[test]
+    fn complete_span_rejects_excess_size_message_following_complete_one() {
+        let mut input = vec![0x21, 0x00, 0x00, 0x00, 0x21, 0x01, 0x00, 0x00];
+        let mut deframer = Deframer::default();
+
+        // the second message is only dissected once the first has been yielded
+        add_bytes(&mut deframer, 0..8, &mut input).unwrap();
+
+        let span = deframer
+            .complete_span(&input)
+            .unwrap()
+            .unwrap();
+        let record = deframer.record(span, &input);
+        assert_eq!(record.payload, &[0x21, 0x00, 0x00, 0x00]);
+
+        assert_eq!(
+            deframer.complete_span(&input).err(),
+            Some(InvalidMessage::HandshakePayloadTooLarge)
+        );
+    }
+
+    #[test]
+    fn coalesce_following_complete_message() {
+        const X: u8 = 0xff;
+        let mut input = vec![0x21, 0, 0, 0, 0x21, 0, 0, X, X, 2, 0xab, 0xcd, X];
+        let mut deframer = Deframer::default();
+
+        // the second message's header is split over two records, which arrive
+        // before the first message is yielded
+        add_bytes(&mut deframer, 0..7, &mut input).unwrap();
+        add_bytes(&mut deframer, 9..12, &mut input).unwrap();
+
+        let span = deframer
+            .complete_span(&input)
+            .unwrap()
+            .unwrap();
+        let record = deframer.record(span, &input);
+        assert_eq!(record.payload, &[0x21, 0x00, 0x00, 0x00]);
+        assert_eq!(deframer.discard, 0);
+
+        let span = deframer
+            .complete_span(&input)
+            .unwrap()
+            .unwrap();
+        let record = deframer.record(span, &input);
+        assert_eq!(record.payload, &[0x21, 0x00, 0x00, 0x02, 0xab, 0xcd]);
+
+        input.drain(..deframer.take_discard());
+        assert_eq!(input, &[X]);
+    }
+
+    #[test]
     fn iter_only_returns_full_messages() {
         let mut input = [0, 0, 0, 0x21, 0, 0, 1, 0xab, 0x21, 0, 0, 1];
 
