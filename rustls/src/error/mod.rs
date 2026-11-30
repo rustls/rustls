@@ -1093,6 +1093,8 @@ impl fmt::Display for AlertDescription {
 pub enum InvalidMessage {
     /// A certificate payload exceeded rustls's 64KB limit
     CertificatePayloadTooLarge,
+    /// A received HRR Cookie exceeded rustls's 1KB limit
+    HelloRetryRequestCookieTooLarge,
     /// An advertised message was larger then expected.
     HandshakePayloadTooLarge,
     /// The peer sent us a syntactically incorrect ChangeCipherSpec payload.
