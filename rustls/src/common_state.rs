@@ -459,6 +459,11 @@ impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
     }
 
     pub(crate) fn finish(self, output: &mut dyn Output<'_>) -> Result<(), Error> {
+        // For example, a server sending no tickets.
+        if self.body.is_empty() {
+            return Ok(());
+        }
+
         let m = Message {
             version: EncodableVersion::Legacy(match TLS13 {
                 true => ProtocolVersion::TLSv1_3,

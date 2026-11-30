@@ -254,6 +254,38 @@ fn test_quic_handshake_with_hello_retry_request() {
 }
 
 #[test]
+fn test_quic_server_sends_no_empty_message_without_tickets() {
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let client_config = make_client_config(KeyType::default(), &provider);
+    let mut server_config = make_server_config(KeyType::default(), &provider);
+    server_config.send_tls13_tickets = Tls13Tickets { default: 0, max: 0 };
+
+    let mut client = Arc::new(client_config)
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, b"client params".to_vec())
+        .unwrap();
+    let mut server = Connection::new_quic(
+        Arc::new(server_config),
+        quic::Version::V1,
+        b"server params".to_vec(),
+    )
+    .unwrap();
+
+    while client.is_handshaking() || server.is_handshaking() {
+        quic_transfer(&mut client, &mut server).unwrap();
+        let events = server.events().collect::<Vec<_>>();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, QuicEvent::Message(message) if message.is_empty()))
+        );
+        quic_insert(events, &mut client).unwrap();
+    }
+
+    assert_eq!(client.tls13_tickets_received(), 0);
+}
+
+#[test]
 fn test_quic_acceptor() {
     for (client_config, server_config, expect) in MultiTest::new(provider::DEFAULT_TLS13_PROVIDER) {
         let mut client_config = Arc::unwrap_or_clone(client_config);
