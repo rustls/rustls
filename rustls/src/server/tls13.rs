@@ -632,6 +632,10 @@ mod client_hello {
 
         let now = config.current_time()?;
         for (index, psk_id) in psk_offer.identities.iter().enumerate() {
+            if psk_id.identity.bytes().len() > NewSessionTicketPayloadTls13::MAX_TICKET_LEN {
+                continue;
+            }
+
             let Some(mut session) = Tls13ServerSessionValue::from_ticket(psk_id, now, config)
             else {
                 continue;
