@@ -330,10 +330,8 @@ impl ReceivePath {
                 }));
             }
 
-            let record = unborrowed.reborrow(&Delocator::new(buffer));
             self.deframer
-                .input_message(record.version.version(), bounds, buffer);
-            self.deframer.coalesce(buffer)?;
+                .input_message(unborrowed.version.version(), bounds, buffer)?;
         }
     }
 
