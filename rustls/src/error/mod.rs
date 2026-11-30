@@ -1222,6 +1222,7 @@ pub enum PeerMisbehaved {
     KeyUpdateReceivedInQuicConnection,
     MessageInterleavedWithHandshakeMessage,
     MissingBinderInPskExtension,
+    MissingExternalPskInSecondClientHello,
     MissingKeyShare,
     MissingPskExtensionInSecondClientHello,
     MissingPskModesExtension,

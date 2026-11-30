@@ -13,7 +13,9 @@ use crate::common_state::{Event, Output, OutputEvent, Protocol};
 use crate::conn::{ConnectionRandoms, Input, State, VerifySidePeerIdentity};
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::{KeyExchangeAlgorithm, NamedGroup, SupportedKxGroup};
-use crate::crypto::{CipherSuite, CryptoProvider, SelectedCredential, SignatureScheme};
+use crate::crypto::{
+    CipherSuite, CryptoProvider, ExternalPsk, HashAlgorithm, SelectedCredential, SignatureScheme,
+};
 use crate::enums::{ApplicationProtocol, CertificateType, HandshakeType, ProtocolVersion};
 use crate::error::{ApiMisuse, Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHashBuffer;
@@ -30,7 +32,7 @@ use crate::suites::{PartiallyExtractedSecrets, Suite};
 use crate::sync::Arc;
 use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
-use crate::tls13::key_schedule::KeyScheduleTrafficSend;
+use crate::tls13::key_schedule::{ImportedPsk, KeyScheduleTrafficSend};
 use crate::tracing::{debug, trace};
 
 pub(crate) enum ServerState {
@@ -644,6 +646,46 @@ impl ExpectClientHello {
         // intersection of ciphersuites.
         let suites = <CryptoProvider as Borrow<[&'static T]>>::borrow(&self.config.provider);
 
+        let client_groups = input
+            .client_hello
+            .named_groups
+            .as_deref()
+            .unwrap_or_default();
+        let client_shares = input
+            .client_hello
+            .key_shares
+            .as_deref()
+            .unwrap_or_default();
+
+        // In TLS1.3, prefer to authenticate with an external PSK if the client offered
+        // one for the hash function of the chosen suite.
+        if T::VERSION == ProtocolVersion::TLSv1_3 && !self.config.external_psks.is_empty() {
+            let (suite, skxg) = self.choose_suite_and_kx_group(
+                suites,
+                None,
+                client_groups,
+                client_shares,
+                &input.client_hello.cipher_suites,
+            )?;
+
+            let hash = suite.common().hash_provider.algorithm();
+            if let Some(psk) = self.find_external_psk(input.client_hello, hash) {
+                self.sni = sni;
+                debug!("decided upon suite {suite:?} with external PSK {psk:?}");
+                output.output(OutputEvent::CipherSuite(suite.into()));
+                return suite
+                    .server_handler()
+                    .handle_client_hello(
+                        suite,
+                        skxg,
+                        ServerAuthentication::ExternalPsk(psk),
+                        input,
+                        self,
+                        output,
+                    );
+            }
+        }
+
         let mut sig_schemes = input.sig_schemes.to_owned();
         T::filter_signature_schemes(&mut sig_schemes, &input.client_hello.cipher_suites, suites);
 
@@ -662,16 +704,8 @@ impl ExpectClientHello {
         let (suite, skxg) = self.choose_suite_and_kx_group(
             suites,
             Some(credentials.signer.scheme()),
-            input
-                .client_hello
-                .named_groups
-                .as_deref()
-                .unwrap_or_default(),
-            input
-                .client_hello
-                .key_shares
-                .as_deref()
-                .unwrap_or_default(),
+            client_groups,
+            client_shares,
             &input.client_hello.cipher_suites,
         )?;
 
@@ -688,6 +722,36 @@ impl ExpectClientHello {
                 self,
                 output,
             )
+    }
+
+    /// Finds the first of our external PSKs that the client offered for `hash`.
+    ///
+    /// External PSKs are only used with the `psk_dhe_ke` mode.
+    fn find_external_psk(
+        &self,
+        hello: &ClientHelloPayload,
+        hash: HashAlgorithm,
+    ) -> Option<Arc<ExternalPsk>> {
+        let offer = hello.preshared_key_offer.as_ref()?;
+        if !hello
+            .preshared_key_modes
+            .is_some_and(|modes| modes.psk_dhe)
+        {
+            return None;
+        }
+
+        self.config
+            .external_psks
+            .iter()
+            .find(|psk| {
+                ImportedPsk::identity(psk, hash).is_some_and(|identity| {
+                    offer
+                        .identities
+                        .iter()
+                        .any(|offered| offered.identity.bytes() == identity)
+                })
+            })
+            .cloned()
     }
 
     fn choose_suite_and_kx_group<T: Suite + 'static>(
@@ -863,6 +927,10 @@ pub(crate) trait ServerHandler<T>: fmt::Debug + Sealed + Send + Sync {
 pub(crate) enum ServerAuthentication {
     /// By signing the handshake with the key for a certificate or raw public key.
     Credential(SelectedCredential),
+    /// By knowledge of an external PSK, which also authenticates the client.
+    ///
+    /// This is only used in TLS1.3.
+    ExternalPsk(Arc<ExternalPsk>),
 }
 
 pub(crate) struct ClientHelloInput<'a> {

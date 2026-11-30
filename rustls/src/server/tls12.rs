@@ -71,7 +71,11 @@ mod client_hello {
             mut st: ExpectClientHello,
             output: &mut dyn Output<'_>,
         ) -> Result<ServerState, Error> {
-            let ServerAuthentication::Credential(credentials) = auth;
+            let ServerAuthentication::Credential(credentials) = auth else {
+                return Err(Error::Unreachable(
+                    "external PSKs are only chosen for TLS1.3",
+                ));
+            };
             let mut randoms = st.randoms(&input)?;
             let mut transcript = st
                 .transcript
