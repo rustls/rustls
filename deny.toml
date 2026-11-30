@@ -21,4 +21,5 @@ ignore = [
   "RUSTSEC-2026-0207", # Broken libcrux-sha3, no fixed version for our MSRV via zeroize (dropped on main)
   "RUSTSEC-2026-0208", # Ditto
   "RUSTSEC-2026-0212", # Ditto for libcrux-secrets
+  "RUSTSEC-2026-0620", # Ditto for curve25519-dalek
 ]
