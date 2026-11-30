@@ -11,9 +11,10 @@ use std::sync::Arc;
 use rustls::client::{
     ClientCredentialResolver, CredentialRequest, Resumption, TicketRequest, Tls12Resumption,
 };
+use rustls::crypto::cipher::{EncodableVersion, Payload, Record};
 use rustls::crypto::kx::NamedGroup;
 use rustls::crypto::{CertificateIdentity, Identity, SelectedCredential, TicketProducer};
-use rustls::enums::{CertificateType, ProtocolVersion};
+use rustls::enums::{CertificateType, ContentType, HandshakeType, ProtocolVersion};
 use rustls::error::{ApiMisuse, CertificateError, Error, PeerMisbehaved};
 use rustls::pki_types::UnixTime;
 use rustls::server::{ServerSessionKey, Tls13Tickets};
@@ -23,7 +24,7 @@ use rustls::{
 };
 use rustls_test::{
     ClientConfigExt, ClientStorage, ClientStorageOp, ErrorFromPeer, HandshakeBuffers, KeyType,
-    MultiTest, ServerConfigExt, make_client_config, make_client_config_with_auth,
+    MultiTest, RawTls, ServerConfigExt, encoding, make_client_config, make_client_config_with_auth,
     make_client_config_with_kx_groups, make_pair, make_pair_for_arc_configs, make_pair_for_configs,
     make_server_config, make_server_config_with_kx_groups,
     make_server_config_with_mandatory_client_auth, transfer, webpki_server_verifier_builder,
@@ -1795,5 +1796,63 @@ impl TicketProducer for FixedSizeTicketer {
 
     fn lifetime(&self) -> Duration {
         Duration::from_secs(60 * 60)
+    }
+}
+
+/// A client ignores a TLS 1.3 ticket larger than it would offer back.
+#[test]
+fn client_ignores_oversized_tls13_tickets() {
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let mut client_config = make_client_config(KeyType::default(), &provider);
+    let client_storage = Arc::new(ClientStorage::new());
+    client_config.resumption = Resumption::store(client_storage.clone());
+    let mut server_config = make_server_config(KeyType::default(), &provider);
+    server_config.enable_secret_extraction = true;
+    server_config.send_tls13_tickets = Tls13Tickets { default: 0, max: 0 };
+
+    let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
+    buf.handshake(&mut client, &mut server);
+    let mut count = 0;
+    assert_eq!(client.tls13_tickets_received(), count);
+    let mut raw_server = RawTls::new_server(server);
+
+    for (size, stored) in [(24_576, true), (24_576 + 1, false)] {
+        client_storage.ops_and_reset();
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&3600u32.to_be_bytes());
+        body.extend_from_slice(&0u32.to_be_bytes());
+        body.extend_from_slice(&[1, 0]);
+        body.extend_from_slice(&(size as u16).to_be_bytes());
+        body.resize(body.len() + size, 0xaa);
+        body.extend_from_slice(&0u16.to_be_bytes());
+        let message = encoding::handshake_framing(HandshakeType::NewSessionTicket, body);
+
+        let mut records = Vec::new();
+        for fragment in message.chunks(16_384) {
+            records.extend(raw_server.encrypt(&Record {
+                typ: ContentType::Handshake,
+                version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
+                payload: Payload::new(fragment.to_vec()),
+            }));
+        }
+        let mut unread = records.as_slice();
+        while !unread.is_empty() {
+            buf.client_input
+                .read(&mut unread)
+                .unwrap();
+        }
+        client
+            .read_tls(&mut buf.client_input, &mut buf.client_output)
+            .handle_all(&mut Vec::new())
+            .unwrap();
+
+        let inserted = client_storage
+            .ops()
+            .iter()
+            .any(|op| matches!(op, ClientStorageOp::InsertTls13Ticket(_)));
+        assert_eq!(inserted, stored, "size {size}");
+        count += 1;
+        assert_eq!(client.tls13_tickets_received(), count);
     }
 }
