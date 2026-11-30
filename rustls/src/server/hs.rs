@@ -680,7 +680,14 @@ impl ExpectClientHello {
 
         suite
             .server_handler()
-            .handle_client_hello(suite, skxg, credentials, input, self, output)
+            .handle_client_hello(
+                suite,
+                skxg,
+                ServerAuthentication::Credential(credentials),
+                input,
+                self,
+                output,
+            )
     }
 
     fn choose_suite_and_kx_group<T: Suite + 'static>(
@@ -845,11 +852,17 @@ pub(crate) trait ServerHandler<T>: fmt::Debug + Sealed + Send + Sync {
         &self,
         suite: &'static T,
         kx_group: &'static dyn SupportedKxGroup,
-        credentials: SelectedCredential,
+        auth: ServerAuthentication,
         input: ClientHelloInput<'_>,
         st: ExpectClientHello,
         output: &mut dyn Output<'_>,
     ) -> Result<ServerState, Error>;
+}
+
+/// How the server proves its identity to the client.
+pub(crate) enum ServerAuthentication {
+    /// By signing the handshake with the key for a certificate or raw public key.
+    Credential(SelectedCredential),
 }
 
 pub(crate) struct ClientHelloInput<'a> {

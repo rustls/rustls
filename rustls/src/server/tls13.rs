@@ -68,7 +68,7 @@ mod client_hello {
     use crate::sealed::Sealed;
     use crate::server::Tls13ServerSessionValue;
     use crate::server::hs::{
-        ClientHelloInput, ExpectClientHello, ServerHandler, Tls13Extensions,
+        ClientHelloInput, ExpectClientHello, ServerAuthentication, ServerHandler, Tls13Extensions,
         Tls13RetryableExtensions,
     };
     use crate::tls13::Tls13ProtocolSuite;
@@ -88,7 +88,7 @@ mod client_hello {
             &self,
             suite: &'static Tls13CipherSuite,
             kx_group: &'static dyn SupportedKxGroup,
-            credential: SelectedCredential,
+            auth: ServerAuthentication,
             input: ClientHelloInput<'_>,
             st: ExpectClientHello,
             output: &mut dyn Output<'_>,
@@ -114,7 +114,7 @@ mod client_hello {
             let first = FirstClientHello {
                 suite,
                 kx_group,
-                credential,
+                auth,
                 extensions,
                 cert_compressor,
                 psk_modes: input.client_hello.preshared_key_modes,
@@ -278,7 +278,7 @@ mod client_hello {
     struct FirstClientHello {
         suite: &'static Tls13CipherSuite,
         kx_group: &'static dyn SupportedKxGroup,
-        credential: SelectedCredential,
+        auth: ServerAuthentication,
         extensions: Tls13Extensions,
         cert_compressor: Option<&'static dyn CertCompressor>,
         psk_modes: Option<PskKeyExchangeModes>,
@@ -446,7 +446,7 @@ mod client_hello {
                 .alpn_protocol()
                 .cloned();
             let expected_certificate_type = self.extensions.certificate_types.client;
-            let credential = self.credential;
+            let ServerAuthentication::Credential(credential) = self.auth;
             let ocsp_response = credential
                 .ocsp
                 .as_deref()
