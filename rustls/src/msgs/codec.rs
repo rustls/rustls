@@ -9,7 +9,10 @@ use zeroize::Zeroize;
 use crate::crypto::cipher::Payload;
 use crate::error::InvalidMessage;
 
-/// An arbitrary, unknown-content, u24-length-prefixed payload
+/// A payload with unknown content.
+///
+/// `L` is how the length is encoded and gives an upper bound.
+/// `C` gives the lower bound.
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct SizedPayload<'a, L, C: Cardinality = MaybeEmpty> {
     pub(crate) inner: Payload<'a>,
