@@ -1583,6 +1583,14 @@ impl ExpectFinished {
             let Some(ticket) = ticketer.encrypt(&plain) else {
                 return Ok(());
             };
+            if ticket.len() > NewSessionTicketPayloadTls13::MAX_TICKET_LEN {
+                warn!(
+                    "not issuing a {}-byte ticket: over the {}-byte limit",
+                    ticket.len(),
+                    NewSessionTicketPayloadTls13::MAX_TICKET_LEN
+                );
+                return Ok(());
+            }
             (ticket, ticketer.lifetime())
         } else {
             let id = rand::random_array::<32>(secure_random)?;
