@@ -671,14 +671,16 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
                 let sig_verified = HandshakeSignatureValid::assertion();
                 Ok(Box::new(ExpectFinished {
                     hs: self.hs,
-                    session_input: Tls13ClientSessionInput {
-                        suite: self.suite,
-                        peer_identity,
-                        quic_params,
-                        alpn: selected_alpn.cloned(),
-                    },
+                    auth: ServerAuthentication::identity(
+                        Tls13ClientSessionInput {
+                            suite: self.suite,
+                            peer_identity,
+                            quic_params,
+                            alpn: selected_alpn.cloned(),
+                        },
+                        sig_verified,
+                    ),
                     client_auth: None,
-                    sig_verified,
                     ech,
                     in_early_traffic: self.in_early_traffic,
                 })
@@ -1280,14 +1282,16 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
         let alpn = self.hs.alpn_protocol.clone();
         Ok(Box::new(ExpectFinished {
             hs: self.hs,
-            session_input: Tls13ClientSessionInput {
-                suite: self.suite,
-                peer_identity: peer_identity.into_owned(),
-                quic_params: self.quic_params,
-                alpn,
-            },
+            auth: ServerAuthentication::identity(
+                Tls13ClientSessionInput {
+                    suite: self.suite,
+                    peer_identity: peer_identity.into_owned(),
+                    quic_params: self.quic_params,
+                    alpn,
+                },
+                sig_verified,
+            ),
             client_auth: self.client_auth,
-            sig_verified,
             ech: self.ech,
             in_early_traffic: false,
         })
@@ -1393,9 +1397,8 @@ fn emit_end_of_early_data_tls13(
 
 struct ExpectFinished {
     hs: HandshakeState,
-    session_input: Tls13ClientSessionInput,
+    auth: ServerAuthentication,
     client_auth: Option<ClientAuthDetails>,
-    sig_verified: HandshakeSignatureValid,
     ech: Ech,
     in_early_traffic: bool,
 }
@@ -1544,12 +1547,9 @@ impl State<ClientSide> for ExpectFinished {
             .into());
         }
 
-        let _cert_verified = st
-            .session_input
-            .peer_identity
-            .as_marker();
+        let ServerAuthentication::Identity { session_input, .. } = &st.auth;
         output.output(OutputEvent::PeerIdentity(
-            st.session_input.peer_identity.clone(),
+            session_input.peer_identity.clone(),
         ));
         output.output(OutputEvent::Exporter(Box::new(exporter)));
         output
@@ -1563,12 +1563,10 @@ impl State<ClientSide> for ExpectFinished {
             config: st.hs.config.clone(),
             session_storage: st.hs.config.resumption.store.clone(),
             session_key: st.hs.session_key,
-            session_input: st.session_input,
+            auth: st.auth,
             key_schedule_recv,
             resumption,
             counters: TrafficTemperCounters::default(),
-            _cert_verified,
-            _sig_verified: st.sig_verified,
             _fin_verified: fin,
         };
 
@@ -1582,6 +1580,30 @@ impl State<ClientSide> for ExpectFinished {
 impl From<Box<ExpectFinished>> for ClientState {
     fn from(value: Box<ExpectFinished>) -> Self {
         Self::Tls13(value)
+    }
+}
+
+/// How the server proved its identity.
+enum ServerAuthentication {
+    /// With the certificate or raw public key in `session_input`, verified in
+    /// this handshake or in the one being resumed.
+    Identity {
+        session_input: Tls13ClientSessionInput,
+        _cert_verified: PeerVerified,
+        _sig_verified: HandshakeSignatureValid,
+    },
+}
+
+impl ServerAuthentication {
+    fn identity(
+        session_input: Tls13ClientSessionInput,
+        sig_verified: HandshakeSignatureValid,
+    ) -> Self {
+        Self::Identity {
+            _cert_verified: session_input.peer_identity.as_marker(),
+            session_input,
+            _sig_verified: sig_verified,
+        }
     }
 }
 
@@ -1603,12 +1625,10 @@ pub(super) struct ExpectTraffic {
     config: Arc<ClientConfig>,
     session_storage: Arc<dyn ClientSessionStore>,
     session_key: ClientSessionKey<'static>,
-    session_input: Tls13ClientSessionInput,
+    auth: ServerAuthentication,
     key_schedule_recv: KeyScheduleTrafficReceive,
     resumption: KeyScheduleResumption,
     counters: TrafficTemperCounters,
-    _cert_verified: PeerVerified,
-    _sig_verified: HandshakeSignatureValid,
     _fin_verified: FinishedMessageVerified,
 }
 
@@ -1629,12 +1649,14 @@ impl ExpectTraffic {
             return Ok(());
         }
 
+        let ServerAuthentication::Identity { session_input, .. } = &self.auth;
+
         let secret = self
             .resumption
             .derive_ticket_psk(nst.nonce.bytes());
 
         let now = self.config.current_time()?;
-        let value = Tls13Session::new(nst, self.session_input.clone(), secret.as_ref(), now);
+        let value = Tls13Session::new(nst, session_input.clone(), secret.as_ref(), now);
         self.session_storage
             .insert_tls13_ticket(self.session_key.clone(), value);
         Ok(())
