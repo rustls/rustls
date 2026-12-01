@@ -25,7 +25,7 @@ use crate::enums::{
 };
 use crate::error::InvalidMessage;
 use crate::msgs::enums::ServerNameType;
-use crate::tracing::warn;
+use crate::tracing::debug;
 use crate::verify::DistinguishedName;
 
 #[derive(Clone, Debug)]
@@ -586,7 +586,6 @@ impl<'a> Codec<'a> for ServerNamePayload<'a> {
             // "The ServerNameList MUST NOT contain more than one name of
             // the same name_type." - RFC 6066
             if found.is_some() {
-                warn!("Illegal SNI extension: duplicate host_name received");
                 return Err(InvalidMessage::InvalidServerName);
             }
 
@@ -596,12 +595,14 @@ impl<'a> Codec<'a> for ServerNamePayload<'a> {
                 }
 
                 HostNamePayload::IpAddress(_invalid) => {
-                    warn!("Illegal SNI extension: IP address presented as hostname ({_invalid:?})");
+                    debug!(
+                        "Illegal SNI extension: IP address presented as hostname ({_invalid:?})"
+                    );
                     Some(Self::IpAddress)
                 }
 
                 HostNamePayload::Invalid(_invalid) => {
-                    warn!(
+                    debug!(
                         "Illegal SNI hostname received {:?}",
                         String::from_utf8_lossy(_invalid.bytes())
                     );
