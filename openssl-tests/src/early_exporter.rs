@@ -81,6 +81,9 @@ fn test_early_exporter() {
             server
                 .write((&message).into(), &mut output)
                 .unwrap();
+            server
+                .send_close_notify(&mut output)
+                .unwrap();
 
             complete_io(
                 &mut tcp_stream,
@@ -128,6 +131,8 @@ fn test_early_exporter() {
 
         let mut buf = Vec::new();
         stream.read_to_end(&mut buf).unwrap();
+        let shutdown = stream.get_shutdown();
+        assert!(shutdown.contains(openssl::ssl::ShutdownState::RECEIVED));
         let message = String::from_utf8(buf).unwrap();
 
         let mut secret = [0u8; 64];

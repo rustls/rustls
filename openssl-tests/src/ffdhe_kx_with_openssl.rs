@@ -53,6 +53,9 @@ fn test_rustls_server_with_ffdhe_kx(provider: CryptoProvider, iters: usize) {
             server
                 .write(message.as_bytes().into(), &mut output)
                 .unwrap();
+            server
+                .send_close_notify(&mut output)
+                .unwrap();
 
             complete_io(
                 &mut tcp_stream,
@@ -85,6 +88,8 @@ fn test_rustls_server_with_ffdhe_kx(provider: CryptoProvider, iters: usize) {
 
         let mut buf = String::new();
         stream.read_to_string(&mut buf).unwrap();
+        let shutdown = stream.get_shutdown();
+        assert!(shutdown.contains(openssl::ssl::ShutdownState::RECEIVED));
         assert_eq!(buf, message);
     }
 
