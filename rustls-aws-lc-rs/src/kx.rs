@@ -70,6 +70,7 @@ pub static SECP256R1MLKEM768: &dyn SupportedKxGroup = &Hybrid {
 /// [MLKEM]: https://datatracker.ietf.org/doc/draft-ietf-tls-mlkem
 pub static MLKEM768: &dyn SupportedKxGroup = &MlKem {
     alg: &kem::ML_KEM_768,
+    ciphertext_len: MLKEM768_CIPHERTEXT_LEN,
     group: NamedGroup::MLKEM768,
 };
 
@@ -78,12 +79,14 @@ pub static MLKEM768: &dyn SupportedKxGroup = &MlKem {
 /// [MLKEM]: https://datatracker.ietf.org/doc/draft-ietf-tls-mlkem
 pub static MLKEM1024: &dyn SupportedKxGroup = &MlKem {
     alg: &kem::ML_KEM_1024,
+    ciphertext_len: MLKEM1024_CIPHERTEXT_LEN,
     group: NamedGroup::MLKEM1024,
 };
 
 #[derive(Debug)]
 pub(crate) struct MlKem {
     alg: &'static kem::Algorithm<kem::AlgorithmId>,
+    ciphertext_len: usize,
     group: NamedGroup,
 }
 
@@ -99,6 +102,7 @@ impl SupportedKxGroup for MlKem {
 
         Ok(StartedKeyExchange::Single(Box::new(Active {
             group: self.group,
+            ciphertext_len: self.ciphertext_len,
             decaps_key: Box::new(decaps_key),
             encaps_key_bytes: Vec::from(pub_key_bytes.as_ref()),
         })))
@@ -142,19 +146,22 @@ impl SupportedKxGroup for MlKem {
 
 struct Active {
     group: NamedGroup,
+    ciphertext_len: usize,
     decaps_key: Box<kem::DecapsulationKey<kem::AlgorithmId>>,
     encaps_key_bytes: Vec<u8>,
 }
 
 impl ActiveKeyExchange for Active {
-    // The received 'peer_pub_key' is actually the ML-KEM ciphertext,
-    // which when decapsulated with our `decaps_key` produces the shared
-    // secret.
-    fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
+    fn complete(self: Box<Self>, ciphertext: &[u8]) -> Result<SharedSecret, Error> {
+        if ciphertext.len() != self.ciphertext_len {
+            return Err(PeerMisbehaved::InvalidKeyShare.into());
+        }
+
+        // ML-KEM implicitly rejects malformed ciphertexts of the correct length.
         let shared_secret = self
             .decaps_key
-            .decapsulate(peer_pub_key.into())
-            .map_err(|_| PeerMisbehaved::InvalidKeyShare)?;
+            .decapsulate(ciphertext.into())
+            .map_err(super::unspecified_err)?;
 
         Ok(SharedSecret::from(shared_secret.as_ref()))
     }
@@ -172,6 +179,7 @@ const X25519_LEN: usize = 32;
 const SECP256R1_LEN: usize = 65;
 const MLKEM768_CIPHERTEXT_LEN: usize = 1088;
 const MLKEM768_ENCAP_LEN: usize = 1184;
+const MLKEM1024_CIPHERTEXT_LEN: usize = 1568;
 
 /// A key-exchange group supported by *ring*.
 struct KxGroup {
@@ -313,9 +321,57 @@ impl ActiveKeyExchange for KeyExchange {
 mod tests {
     use std::format;
 
+    use aws_lc_rs::kem;
+    use rustls::crypto::kx::SupportedKxGroup;
+    use rustls::error::AlertDescription;
+
+    use super::{Error, MLKEM768, MLKEM1024, MlKem, NamedGroup};
+
     #[test]
     fn kxgroup_fmt_yields_name() {
         assert_eq!("X25519", format!("{:?}", super::X25519));
+    }
+
+    #[test]
+    fn mlkem_rejects_wrong_ciphertext_length() {
+        let ciphertext = [0; super::MLKEM1024_CIPHERTEXT_LEN + 1];
+        for (group, len) in [
+            (MLKEM768, super::MLKEM768_CIPHERTEXT_LEN),
+            (MLKEM1024, super::MLKEM1024_CIPHERTEXT_LEN),
+        ] {
+            for wrong_len in [len - 1, len + 1] {
+                let client = group.start().unwrap().into_single();
+                assert_eq!(
+                    alert(client.complete(&ciphertext[..wrong_len])),
+                    AlertDescription::IllegalParameter,
+                    "{wrong_len} bytes for {:?}",
+                    group.name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mlkem_backend_failure_maps_to_internal_error() {
+        // A mismatched ciphertext length forces the backend to fail.
+        let ciphertext = [0; super::MLKEM1024_CIPHERTEXT_LEN];
+        let group = MlKem {
+            alg: &kem::ML_KEM_768,
+            ciphertext_len: ciphertext.len(),
+            group: NamedGroup::MLKEM768,
+        };
+        let client = group.start().unwrap().into_single();
+        assert_eq!(
+            alert(client.complete(&ciphertext)),
+            AlertDescription::InternalError
+        );
+    }
+
+    fn alert(result: Result<super::SharedSecret, Error>) -> AlertDescription {
+        let error = result
+            .err()
+            .expect("ML-KEM decapsulation succeeded");
+        AlertDescription::try_from(&error).unwrap()
     }
 }
 
