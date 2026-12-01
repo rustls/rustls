@@ -496,9 +496,10 @@ jobs:
 
       - name: Use ${{ env.VERSION }}
         run: |
-         path=$(pwd)/$VERSION/built/
-         echo "$path/bin" >> $GITHUB_PATH
-         echo "LD_LIBRARY_PATH=$path/lib" >> $GITHUB_ENV
+          openssl_dir="$PWD/$VERSION/built"
+          echo "$openssl_dir/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$openssl_dir/lib" >> "$GITHUB_ENV"
+          echo "OPENSSL_DIR=$openssl_dir" >> "$GITHUB_ENV"
 
       - name: openssl version
         run: openssl version
