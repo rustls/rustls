@@ -464,10 +464,18 @@ jobs:
         run: cargo check-external-types
 
   openssl-tests:
-    name: Run openssl-tests
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04-arm64-8x
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: openssl-3.5.10
+            name: Run openssl-tests (3.5 LTS)
+          - version: openssl-4.0.1
+            name: Run openssl-tests (4.0.1)
     env:
-      VERSION: openssl-4.0.1
+      VERSION: ${{ matrix.version }}
     steps:
       - name: Checkout sources
         uses: actions/checkout@v7
@@ -481,18 +489,18 @@ jobs:
         uses: actions/cache@v6
         id: cache-openssl
         with:
-          path: ${{ env.VERSION }}
+          path: ${{ env.VERSION }}/built
           key: ${{ runner.os }}-${{ runner.arch }}-${{ env.VERSION }}
 
       - name: Fetch and build ${{ env.VERSION }}
         if: steps.cache-openssl.outputs.cache-hit != 'true'
         run: |
-          wget https://github.com/openssl/openssl/releases/download/$VERSION/$VERSION.tar.gz
-          tar -xzf $VERSION.tar.gz
-          cd $VERSION/
-          ./Configure --prefix=$(pwd)/built/ --libdir=lib
-          make -j$(nproc)
-          make install
+          wget "https://github.com/openssl/openssl/releases/download/$VERSION/$VERSION.tar.gz"
+          tar -xzf "$VERSION.tar.gz"
+          cd "$VERSION"
+          ./Configure --prefix="$PWD/built" --libdir=lib no-tests
+          make -j "$(nproc)"
+          make install_sw
 
       - name: Use ${{ env.VERSION }}
         run: |
