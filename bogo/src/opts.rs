@@ -26,6 +26,7 @@ pub(crate) struct Options {
     pub(crate) expect_accept_early_data: bool,
     pub(crate) expect_curve_id: Option<NamedGroup>,
     pub(crate) expect_peer_cert_type: Option<CertificateType>,
+    pub(crate) expect_peer_rpk_sha256: Option<Vec<u8>>,
     pub(crate) expect_ech_accept: bool,
     pub(crate) expect_ech_name_override: Option<String>,
     pub(crate) expect_ech_retry_configs: Option<EchConfigListBytes<'static>>,
@@ -120,6 +121,7 @@ impl Options {
             expect_accept_early_data: false,
             expect_curve_id: None,
             expect_peer_cert_type: None,
+            expect_peer_rpk_sha256: None,
             expect_ech_accept: false,
             expect_ech_name_override: None,
             expect_ech_retry_configs: None,
@@ -394,6 +396,13 @@ impl Options {
             "-expect-peer-certificate-type" => {
                 self.expect_peer_cert_type =
                     Some(CertificateType(args.remove(0).parse::<u8>().unwrap()));
+            }
+            "-expect-peer-rpk-sha256" => {
+                self.expect_peer_rpk_sha256 = Some(
+                    BASE64_STANDARD
+                        .decode(args.remove(0).as_bytes())
+                        .expect("invalid base64"),
+                );
             }
             "-expect-curve-id" => {
                 self.expect_curve_id =
