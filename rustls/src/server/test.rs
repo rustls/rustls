@@ -8,8 +8,8 @@ use pki_types::UnixTime;
 
 use super::hs::ClientHelloInput;
 use super::{
-    CommonServerSessionValue, ServerConfig, ServerSessionKey, ServerSessionValue,
-    Tls13ServerSessionValue,
+    ClientHello, CommonServerSessionValue, ServerConfig, ServerCredentialResolver,
+    ServerSessionKey, ServerSessionValue, Tls13ServerSessionValue,
 };
 use crate::conn::{Input, VecInput};
 use crate::crypto::cipher::{EncodableVersion, FakeAead, InboundOpaque, Record, RecordDecrypter};
@@ -22,8 +22,8 @@ use crate::crypto::test_provider::{
     HMAC_SHA256, KEY_EXCHANGE_GROUP, SHA256, TLS_TEST_SUITE, TLS13_TEST_SUITE_ALT, Tls13Cipher,
 };
 use crate::crypto::{
-    CertificateIdentity, CipherSuite, Credentials, CryptoProvider, Identity, SignatureScheme,
-    SingleCredential, TEST_PROVIDER, TLS13_TEST_SUITE, tls12, tls12_only,
+    CertificateIdentity, CipherSuite, Credentials, CryptoProvider, Identity, SelectedCredential,
+    SignatureScheme, SingleCredential, TEST_PROVIDER, TLS13_TEST_SUITE, tls12, tls12_only,
 };
 use crate::enums::{ApplicationProtocol, CertificateType, ContentType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
@@ -905,6 +905,84 @@ fn process_client_hello(provider: CryptoProvider, ch: ClientHelloPayload) -> Res
         .read(&mut ch.into_wire_bytes().as_slice())
         .unwrap();
     process(&mut input, &mut conn)
+}
+
+#[test]
+fn test_resolver_sees_offered_server_cert_types() {
+    let (seen, result) = resolve_with_offered_server_cert_types(
+        TEST_PROVIDER.clone(),
+        Some(vec![CertificateType::RawPublicKey, CertificateType::X509]),
+    );
+    assert_eq!(
+        seen,
+        vec![CertificateType::RawPublicKey, CertificateType::X509]
+    );
+    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn test_resolver_sees_x509_server_cert_type_without_extension() {
+    let (seen, _) = resolve_with_offered_server_cert_types(TEST_PROVIDER.clone(), None);
+    assert_eq!(seen, vec![CertificateType::X509]);
+}
+
+#[test]
+fn test_resolver_sees_x509_server_cert_type_in_tls12() {
+    let (seen, _) = resolve_with_offered_server_cert_types(
+        tls12_only(TEST_PROVIDER.clone()),
+        Some(vec![CertificateType::RawPublicKey]),
+    );
+    assert_eq!(seen, vec![CertificateType::X509]);
+}
+
+fn resolve_with_offered_server_cert_types(
+    provider: CryptoProvider,
+    offered: Option<Vec<CertificateType>>,
+) -> (Vec<CertificateType>, Result<(), Error>) {
+    let resolver = Arc::new(RecordingResolver {
+        credentials: server_credentials(&provider),
+        seen: std::sync::Mutex::new(Vec::new()),
+    });
+    let config = ServerConfig::builder(Arc::new(provider))
+        .with_no_client_auth()
+        .with_server_credential_resolver(resolver.clone())
+        .unwrap();
+
+    let mut ch = minimal_client_hello();
+    ch.extensions.server_certificate_types = offered;
+    let ch = Message {
+        version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
+        payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
+            ch,
+        ))),
+    };
+
+    let mut conn = Connection::new(Arc::new(config)).unwrap();
+    let mut input = VecInput::default();
+    input
+        .read(&mut ch.into_wire_bytes().as_slice())
+        .unwrap();
+    let result = process(&mut input, &mut conn);
+
+    let seen = resolver.seen.lock().unwrap().clone();
+    (seen, result)
+}
+
+#[derive(Debug)]
+struct RecordingResolver {
+    credentials: Credentials,
+    seen: std::sync::Mutex<Vec<CertificateType>>,
+}
+
+impl ServerCredentialResolver for RecordingResolver {
+    fn resolve(&self, client_hello: &ClientHello<'_>) -> Result<SelectedCredential, Error> {
+        *self.seen.lock().unwrap() = client_hello
+            .server_cert_types()
+            .to_vec();
+        self.credentials
+            .signer(client_hello.signature_schemes())
+            .ok_or_else(|| PeerIncompatible::NoSignatureSchemesInCommon.into())
+    }
 }
 
 fn server_config_for_rpk(provider: CryptoProvider) -> ServerConfig {

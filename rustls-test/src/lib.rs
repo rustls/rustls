@@ -1715,9 +1715,7 @@ impl ServerCredentialResolver for ServerCheckCertResolve {
         if let Some(expected_server_cert) = &self.expected_server_cert_types {
             assert_eq!(
                 expected_server_cert,
-                client_hello
-                    .server_cert_types()
-                    .expect("Server cert types not present"),
+                client_hello.server_cert_types(),
                 "unexpected server cert"
             );
         }
