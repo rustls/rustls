@@ -14,10 +14,16 @@ use rustls::server::{
 use rustls::{DistinguishedName, Error, ServerConfig};
 
 use super::opts::Options;
-use super::{Credential, FixedSignatureSchemesSigningKey, KeyLogMemo, load_root_certs};
+use super::{
+    Credential, CredentialChoice, FixedSignatureSchemesSigningKey, KeyLogMemo, load_root_certs,
+};
 use crate::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
 
-pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ServerConfig> {
+pub(crate) fn config(
+    opts: &Options,
+    key_log: &Arc<KeyLogMemo>,
+    choice: &Arc<CredentialChoice>,
+) -> Arc<ServerConfig> {
     let provider = opts.provider();
     let client_auth =
         if opts.verify_peer || opts.offer_no_client_cas || opts.require_any_client_cert {
@@ -33,8 +39,9 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ServerCon
         };
 
     let mut cert_resolver = MultipleServerCredentialResolver {
-        expect_selected: opts.credentials.expect_selected,
-        ..Default::default()
+        additional: Vec::new(),
+        default: None,
+        choice: choice.clone(),
     };
 
     if opts.credentials.default.configured() {
@@ -189,11 +196,11 @@ impl ClientVerifier for DummyClientAuth {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct MultipleServerCredentialResolver {
     additional: Vec<ServerCert>,
     default: Option<ServerCert>,
-    expect_selected: Option<isize>,
+    choice: Arc<CredentialChoice>,
 }
 
 impl MultipleServerCredentialResolver {
@@ -232,12 +239,10 @@ impl ServerCredentialResolver for MultipleServerCredentialResolver {
             }
 
             if let Some(signer) = cert.certkey.signer(sig_schemes) {
-                assert!(Some(index) == self.expect_selected || self.expect_selected.is_none());
+                self.choice.set(index);
                 return Ok(signer);
             }
         }
-
-        assert_eq!(self.expect_selected, None);
 
         let all_must_match_issuer = self
             .additional
