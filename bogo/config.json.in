@@ -50,7 +50,6 @@
     "CertificateSelection-Server-SignatureAlgorithmImpactsECDHEOnly-TLS-TLS12": "these need the CBC and static-RSA cipher suites, which we do not implement",
     "CertificateVerificationPassesOnResume-*": "we do not reverify certificates on resumption, so this passes without exercising anything",
     "CheckClientCertificateTypes": "we don't check TLS1.2 CertificateRequest.certificate_types",
-    "CheckClientCertificateTypes": "we don't check TLS1.2 CertificateRequest.certificate_types",
     "CheckECDSACurve-TLS12": "we don't have this check",
     "CheckLeafCurve": "we don't check this in TLS1.2 (note CheckLeafCurve-TLS13 works)",
     "CheckRecordVersion-*": "we don't look at record version",
