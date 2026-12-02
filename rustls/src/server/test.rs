@@ -12,26 +12,26 @@ use super::{
     Tls13ServerSessionValue,
 };
 use crate::conn::{Input, VecInput};
-use crate::crypto::cipher::{EncodableVersion, FakeAead};
+use crate::crypto::cipher::{EncodableVersion, FakeAead, InboundOpaque, Record, RecordDecrypter};
 use crate::crypto::kx::ffdhe::{FFDHE2048, FfdheGroup};
 use crate::crypto::kx::{
     ActiveKeyExchange, KeyExchangeAlgorithm, NamedGroup, SharedSecret, StartedKeyExchange,
     SupportedKxGroup,
 };
 use crate::crypto::test_provider::{
-    HMAC_SHA256, KEY_EXCHANGE_GROUP, SHA256, TLS_TEST_SUITE, TLS13_TEST_SUITE_ALT,
+    HMAC_SHA256, KEY_EXCHANGE_GROUP, SHA256, TLS_TEST_SUITE, TLS13_TEST_SUITE_ALT, Tls13Cipher,
 };
 use crate::crypto::{
     CertificateIdentity, CipherSuite, Credentials, CryptoProvider, Identity, SignatureScheme,
     SingleCredential, TEST_PROVIDER, TLS13_TEST_SUITE, tls12, tls12_only,
 };
-use crate::enums::{ApplicationProtocol, CertificateType, ProtocolVersion};
+use crate::enums::{ApplicationProtocol, CertificateType, ContentType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::msgs::{
-    ClientExtensions, ClientHelloPayload, Codec, Compression, HEADER_SIZE, HandshakeMessagePayload,
-    HandshakePayload, KeyShareEntry, Message, MessagePayload, NewSessionTicketPayloadTls13,
-    PresharedKeyBinder, PresharedKeyIdentity, PresharedKeyOffer, PskKeyExchangeModes, Random,
-    Reader, SessionId, SizedPayload, SupportedProtocolVersions,
+    ClientExtensions, ClientHelloPayload, Codec, Compression, EncryptedExtensions, HEADER_SIZE,
+    HandshakeMessagePayload, HandshakePayload, KeyShareEntry, Message, MessagePayload,
+    NewSessionTicketPayloadTls13, PresharedKeyBinder, PresharedKeyIdentity, PresharedKeyOffer,
+    PskKeyExchangeModes, Random, Reader, SessionId, SizedPayload, SupportedProtocolVersions,
 };
 use crate::pki_types::pem::PemObject;
 use crate::pki_types::{CertificateDer, FipsStatus, PrivateKeyDer};
@@ -40,7 +40,10 @@ use crate::sync::Arc;
 use crate::tls12::Tls12CipherSuite;
 use crate::tls13::key_schedule::KeyScheduleEarlyServer;
 use crate::tls13::{Tls13CipherSuite, Tls13ProtocolSuite};
-use crate::verify::VerifiedIdentity;
+use crate::verify::{
+    ClientIdentity, ClientVerifier, DistinguishedName, HandshakeSignatureValid,
+    SignatureVerificationInput, VerifiedIdentity,
+};
 use crate::version::TLS12_VERSION;
 use crate::{Connection, ServerSide, Tcp};
 
@@ -563,6 +566,31 @@ fn resume_with_early_data(ticket: &[u8], index: usize) -> (Option<u16>, bool) {
         .unwrap();
     config.max_early_data_size = 1024;
 
+    let (flight, mut conn) = resume(config, ticket, index, |_| {});
+
+    let mut r = Reader::new(&flight[HEADER_SIZE..]);
+    let HandshakeMessagePayload(HandshakePayload::ServerHello(server_hello)) =
+        HandshakeMessagePayload::read(&mut r).unwrap()
+    else {
+        panic!("expected ServerHello");
+    };
+
+    (
+        server_hello.extensions.preshared_key,
+        conn.early_exporter().is_ok(),
+    )
+}
+
+/// Offer a resumable PSK with identity `ticket` at `index` (preceded by unknown identities)
+/// along with an early data request, after applying `edit` to the `ClientHello`.
+///
+/// Returns the server's first flight and the connection.
+fn resume(
+    config: ServerConfig,
+    ticket: &[u8],
+    index: usize,
+    edit: impl FnOnce(&mut ClientHelloPayload),
+) -> (Vec<u8>, Connection<ServerSide, Tcp>) {
     let secret = [0x42u8; 32];
     let session = ServerSessionValue::Tls13(Tls13ServerSessionValue::new(
         CommonServerSessionValue::new(
@@ -602,6 +630,7 @@ fn resume_with_early_data(ticket: &[u8], index: usize) -> (Option<u16>, bool) {
         identities,
         binders,
     });
+    edit(&mut ch);
     let mut hmp = HandshakeMessagePayload(HandshakePayload::ClientHello(ch));
 
     // compute a genuine binder for the resumable PSK over the final ClientHello
@@ -638,17 +667,140 @@ fn resume_with_early_data(ticket: &[u8], index: usize) -> (Option<u16>, bool) {
         .handle_all(&mut Vec::new())
         .unwrap();
 
-    let mut r = Reader::new(&flight[HEADER_SIZE..]);
-    let HandshakeMessagePayload(HandshakePayload::ServerHello(server_hello)) =
-        HandshakeMessagePayload::read(&mut r).unwrap()
-    else {
-        panic!("expected ServerHello");
-    };
+    (flight, conn)
+}
 
-    (
-        server_hello.extensions.preshared_key,
-        conn.early_exporter().is_ok(),
-    )
+#[test]
+fn test_server_acks_client_certificate_type_in_full_handshake() {
+    let mut ch = minimal_client_hello();
+    ch.cipher_suites = vec![TLS13_TEST_SUITE.common.suite];
+    offer_certificate_types(&mut ch);
+    let ch = Message {
+        version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
+        payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
+            ch,
+        ))),
+    };
+    let mut input = VecInput::default();
+    input
+        .read(&mut ch.into_wire_bytes().as_slice())
+        .unwrap();
+
+    let mut conn = Connection::new(Arc::new(server_config_with_rpk_client_auth())).unwrap();
+    let mut flight = vec![];
+    conn.read_tls(&mut input, &mut flight)
+        .handle_all(&mut Vec::new())
+        .unwrap();
+
+    let ee = first_encrypted_extensions(&mut flight);
+    assert_eq!(
+        ee.client_certificate_type,
+        Some(CertificateType::RawPublicKey)
+    );
+    assert_eq!(ee.server_certificate_type, Some(CertificateType::X509));
+}
+
+#[test]
+fn test_server_omits_client_certificate_type_on_resumption() {
+    let (mut flight, _) = resume(
+        server_config_with_rpk_client_auth(),
+        b"resumable ticket",
+        0,
+        offer_certificate_types,
+    );
+
+    let ee = first_encrypted_extensions(&mut flight);
+    assert_eq!(ee.client_certificate_type, None);
+    assert_eq!(ee.server_certificate_type, Some(CertificateType::X509));
+}
+
+fn offer_certificate_types(ch: &mut ClientHelloPayload) {
+    ch.extensions.client_certificate_types =
+        Some(vec![CertificateType::RawPublicKey, CertificateType::X509]);
+    ch.extensions.server_certificate_types =
+        Some(vec![CertificateType::RawPublicKey, CertificateType::X509]);
+}
+
+fn server_config_with_rpk_client_auth() -> ServerConfig {
+    ServerConfig::builder(TEST_PROVIDER.clone().into())
+        .with_client_cert_verifier(Arc::new(RpkClientVerifier))
+        .with_single_cert(server_identity(), server_key())
+        .unwrap()
+}
+
+/// Decrypts the first encrypted record of a server's first flight, made with
+/// [`TLS13_TEST_SUITE`], and parses the `EncryptedExtensions` at its start.
+fn first_encrypted_extensions(flight: &mut [u8]) -> EncryptedExtensions<'static> {
+    let mut offset = 0;
+    loop {
+        let typ = ContentType::from(flight[offset]);
+        let len = u16::from_be_bytes([flight[offset + 3], flight[offset + 4]]) as usize;
+        let payload = &mut flight[offset + HEADER_SIZE..offset + HEADER_SIZE + len];
+        offset += HEADER_SIZE + len;
+        if typ != ContentType::ApplicationData {
+            continue;
+        }
+
+        let record = Tls13Cipher
+            .decrypt(
+                Record {
+                    typ,
+                    version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
+                    payload: InboundOpaque(payload),
+                },
+                0,
+            )
+            .unwrap();
+        let mut r = Reader::new(record.payload);
+        let HandshakeMessagePayload(HandshakePayload::EncryptedExtensions(ee)) =
+            HandshakeMessagePayload::read(&mut r).unwrap()
+        else {
+            panic!("expected EncryptedExtensions");
+        };
+        return ee.into_owned();
+    }
+}
+
+#[derive(Debug)]
+struct RpkClientVerifier;
+
+impl ClientVerifier for RpkClientVerifier {
+    fn verify_identity<'a>(
+        &self,
+        _: &ClientIdentity<'a, '_>,
+    ) -> Result<VerifiedIdentity<'a>, Error> {
+        unreachable!()
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &SignatureVerificationInput<'_>,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        unreachable!()
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _: &SignatureVerificationInput<'_>,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        unreachable!()
+    }
+
+    fn root_hint_subjects(&self) -> Arc<[DistinguishedName]> {
+        Arc::from(Vec::new())
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        false
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![SignatureScheme::ECDSA_NISTP256_SHA256]
+    }
+
+    fn supported_certificate_types(&self) -> &'static [CertificateType] {
+        &[CertificateType::RawPublicKey]
+    }
 }
 
 #[test]

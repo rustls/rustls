@@ -295,7 +295,7 @@ impl Tls13Extensions {
             server_name_ack: common.server_name_ack,
             selected_protocol: common.selected_protocol,
             transport_parameters: common.transport_parameters,
-            client_certificate_type: client_certificate_type_ack,
+            client_certificate_type: client_certificate_type_ack.filter(|_| !resuming),
             server_certificate_type: server_certificate_type_ack,
             early_data_ack: early_data_ack.then_some(()),
             ticket_request,
