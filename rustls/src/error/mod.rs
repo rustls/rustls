@@ -1194,6 +1194,11 @@ pub enum InvalidMessage {
     UnknownCertificateExtension,
     /// A peer sent an empty TLS1.3 `certificate_authorities` extension
     IllegalEmptyCertificateAuthoritiesExtension,
+    /// A client sent a `client_certificate_type` or `server_certificate_type` extension
+    /// containing only X.509, which [RFC 7250 section 4.1] requires it to omit.
+    ///
+    /// [RFC 7250 section 4.1]: https://www.rfc-editor.org/info/rfc7250#section-4.1
+    IllegalX509OnlyCertificateTypesExtension,
 }
 
 impl From<InvalidMessage> for AlertDescription {
@@ -1203,6 +1208,7 @@ impl From<InvalidMessage> for AlertDescription {
             InvalidMessage::DuplicateExtension(_) => Self::IllegalParameter,
             InvalidMessage::MisplacedExtension(_) => Self::IllegalParameter,
             InvalidMessage::UnsupportedCompression => Self::IllegalParameter,
+            InvalidMessage::IllegalX509OnlyCertificateTypesExtension => Self::IllegalParameter,
             InvalidMessage::UnknownHelloRetryRequestExtension => Self::UnsupportedExtension,
             InvalidMessage::CertificatePayloadTooLarge => Self::BadCertificate,
             _ => Self::DecodeError,
