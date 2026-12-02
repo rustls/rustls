@@ -836,14 +836,15 @@ fn test_quic_invalid_early_data_size() {
 #[test]
 fn test_quic_server_config_check() {
     let kt = KeyType::default();
-    assert_eq!(
-        make_server_config(kt, &provider::DEFAULT_TLS13_PROVIDER).check_quic(),
-        Ok(())
-    );
+    make_server_config(kt, &provider::DEFAULT_TLS13_PROVIDER)
+        .check_quic()
+        .unwrap();
 
     assert_eq!(
-        make_server_config(kt, &provider::DEFAULT_TLS12_PROVIDER).check_quic(),
-        Err(ApiMisuse::QuicRequiresTls13Support.into())
+        make_server_config(kt, &provider::DEFAULT_TLS12_PROVIDER)
+            .check_quic()
+            .unwrap_err(),
+        ApiMisuse::QuicRequiresTls13Support.into()
     );
 
     let provider = CryptoProvider {
@@ -851,8 +852,10 @@ fn test_quic_server_config_check() {
         ..provider::DEFAULT_PROVIDER
     };
     assert_eq!(
-        make_server_config(kt, &provider).check_quic(),
-        Err(ApiMisuse::NoQuicCompatibleCipherSuites.into())
+        make_server_config(kt, &provider)
+            .check_quic()
+            .unwrap_err(),
+        ApiMisuse::NoQuicCompatibleCipherSuites.into()
     );
 
     let provider = CryptoProvider {
@@ -860,15 +863,17 @@ fn test_quic_server_config_check() {
         ..provider::DEFAULT_PROVIDER
     };
     assert_eq!(
-        make_server_config(kt, &provider).check_quic(),
-        Err(ApiMisuse::NoQuicInitialCipherSuite.into())
+        make_server_config(kt, &provider)
+            .check_quic()
+            .unwrap_err(),
+        ApiMisuse::NoQuicInitialCipherSuite.into()
     );
 
     let mut server_config = make_server_config(kt, &provider::DEFAULT_TLS13_PROVIDER);
     server_config.max_early_data_size = 5;
     assert_eq!(
-        server_config.check_quic(),
-        Err(ApiMisuse::QuicRestrictsMaxEarlyDataSize.into())
+        server_config.check_quic().unwrap_err(),
+        ApiMisuse::QuicRestrictsMaxEarlyDataSize.into()
     );
 }
 
