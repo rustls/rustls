@@ -12,7 +12,10 @@ use rustls::server::{
 use rustls::{DistinguishedName, Error, ServerConfig};
 
 use super::opts::Options;
-use super::{CredentialChoice, KeyLogMemo, LoadedCredential, certificate_types, load_root_certs};
+use super::{
+    CredentialChoice, KeyLogMemo, LoadedCredential, certificate_types, check_raw_public_key,
+    load_root_certs,
+};
 use crate::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
 
 pub(crate) fn config(
@@ -157,6 +160,7 @@ impl ClientVerifier for DummyClientAuth {
         &self,
         identity: &ClientIdentity<'a, '_>,
     ) -> Result<VerifiedIdentity<'a>, Error> {
+        check_raw_public_key(identity.identity)?;
         if self.fail {
             return Err(CertificateError::ApplicationVerificationFailure.into());
         }

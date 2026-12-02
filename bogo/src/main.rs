@@ -986,6 +986,20 @@ fn load_root_certs(filename: &str) -> Arc<RootCertStore> {
     Arc::new(roots)
 }
 
+/// Rejects a raw public key `identity` that is not a valid SubjectPublicKeyInfo.
+///
+/// rustls only parses a raw public key when verifying a signature with it, which
+/// gives `CertificateError::BadEncoding`; BoGo expects a decode error, for example
+/// when the peer sends an X.509 certificate after negotiating a raw public key.
+fn check_raw_public_key(identity: &Identity<'_>) -> Result<(), Error> {
+    match identity {
+        Identity::RawPublicKey(spki) if webpki::RawPublicKeyEntity::try_from(spki).is_err() => {
+            Err(InvalidMessage::MissingData("SubjectPublicKeyInfo").into())
+        }
+        _ => Ok(()),
+    }
+}
+
 #[derive(Debug)]
 struct FixedSignatureSchemesSigningKey {
     key: Box<dyn SigningKey>,
@@ -1102,7 +1116,9 @@ fn handle_err(opts: &Options, err: Error) -> ! {
             InvalidMessage::TrailingData("ChangeCipherSpecPayload") | InvalidMessage::InvalidCcs,
         ) => quit(":BAD_CHANGE_CIPHER_SPEC:"),
         Error::InvalidMessage(
-            InvalidMessage::EmptyTicketValue | InvalidMessage::IllegalEmptyList(_),
+            InvalidMessage::EmptyTicketValue
+            | InvalidMessage::IllegalEmptyList(_)
+            | InvalidMessage::MissingData("SubjectPublicKeyInfo"),
         ) => quit(":DECODE_ERROR:"),
         Error::InvalidMessage(
             InvalidMessage::InvalidKeyUpdate
