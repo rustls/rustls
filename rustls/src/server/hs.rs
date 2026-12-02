@@ -218,6 +218,7 @@ impl Tls13Extensions {
     pub(super) fn new(
         hello: &ClientHelloPayload,
         extra_exts: ServerExtensionsInput,
+        server_type: CertificateType,
         output: &mut dyn Output<'_>,
         config: &ServerConfig,
     ) -> Result<Self, Error> {
@@ -229,15 +230,6 @@ impl Tls13Extensions {
                 .as_deref(),
             config
                 .verifier
-                .supported_certificate_types(),
-        )?;
-
-        let expected_server_type = select_cert_type(
-            hello
-                .server_certificate_types
-                .as_deref(),
-            config
-                .cert_resolver
                 .supported_certificate_types(),
         )?;
 
@@ -269,7 +261,7 @@ impl Tls13Extensions {
             server_certificate_type_ack: hello
                 .server_certificate_types
                 .is_some()
-                .then_some(expected_server_type),
+                .then_some(server_type),
         })
     }
 
