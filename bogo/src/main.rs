@@ -22,7 +22,7 @@ use rustls::crypto::{
     Credentials, CryptoProvider, Identity, SignatureScheme, Signer, SigningKey,
     WebPkiSupportedAlgorithms,
 };
-use rustls::enums::ProtocolVersion;
+use rustls::enums::{CertificateType, ProtocolVersion};
 use rustls::error::{
     AlertDescription, ApiMisuse, CertificateError, Error, InvalidMessage, PeerIncompatible,
     PeerMisbehaved,
@@ -388,6 +388,19 @@ fn exec(
             };
             if let Some(expected) = expected {
                 assert_eq!(choice.get(), expected, "unexpected credential selected");
+            }
+
+            if let Some(expected) = opts.expect_peer_cert_type {
+                let identity = &sess
+                    .peer_identity()
+                    .expect("no peer identity with -expect-peer-certificate-type")
+                    .identity;
+                let actual = match identity {
+                    Identity::X509(_) => CertificateType::X509,
+                    Identity::RawPublicKey(_) => CertificateType::RawPublicKey,
+                    _ => panic!("unexpected peer identity {identity:?}"),
+                };
+                assert_eq!(actual, expected, "unexpected peer certificate type");
             }
         }
 
