@@ -21,7 +21,7 @@ use super::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, Shri
 use super::opts::Options;
 use super::{
     ALL_HPKE_SUITES, CredentialChoice, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE, KeyLogMemo,
-    LoadedCredential, certificate_types, load_root_certs, quit,
+    LoadedCredential, certificate_types, check_raw_public_key, load_root_certs, quit,
 };
 
 pub(crate) fn config(
@@ -212,6 +212,7 @@ impl ServerVerifier for DummyServerAuth {
         &self,
         identity: &ServerIdentity<'a, '_>,
     ) -> Result<VerifiedIdentity<'a>, Error> {
+        check_raw_public_key(identity.identity)?;
         if !self.expect_server_names.is_empty() {
             let expect_server_name = &self.expect_server_names[self
                 .server_name_index
