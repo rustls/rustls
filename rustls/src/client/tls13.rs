@@ -579,13 +579,15 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
             return Err(Error::NoApplicationProtocol);
         }
 
-        check_cert_type(
-            self.hs
-                .config
-                .resolver()
-                .supported_certificate_types(),
-            exts.client_certificate_type,
-        )?;
+        if exts.client_certificate_type.is_some() {
+            check_cert_type(
+                self.hs
+                    .config
+                    .resolver()
+                    .supported_certificate_types(),
+                exts.client_certificate_type,
+            )?;
+        }
 
         check_cert_type(
             self.hs
@@ -988,9 +990,22 @@ impl ExpectCertificateRequest {
             })
             .copied();
 
+        let negotiated_client_type = match self.negotiated_client_type {
+            Some(negotiated) => negotiated,
+            None => match self
+                .hs
+                .config
+                .resolver()
+                .supported_certificate_types()
+            {
+                [] => CertificateType::X509,
+                supported if supported.contains(&CertificateType::X509) => CertificateType::X509,
+                _ => return Err(PeerIncompatible::ClientCertificateTypeExtensionRequired.into()),
+            },
+        };
+
         let client_auth = ClientAuthDetails::resolve(
-            self.negotiated_client_type
-                .unwrap_or(CertificateType::X509),
+            negotiated_client_type,
             self.hs.config.resolver().as_ref(),
             certreq
                 .extensions
