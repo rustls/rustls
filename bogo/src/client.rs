@@ -22,8 +22,8 @@ use rustls::{ClientConfig, Error};
 use super::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
 use super::opts::Options;
 use super::{
-    ALL_HPKE_SUITES, ClientCert, Credential, CredentialChoice, GREASE_25519_PUBKEY,
-    GREASE_HPKE_SUITE, KeyLogMemo, load_root_certs, quit,
+    ALL_HPKE_SUITES, Credential, CredentialChoice, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE,
+    KeyLogMemo, LoadedCredential, load_root_certs, quit,
 };
 
 pub(crate) fn config(
@@ -259,19 +259,19 @@ pub(crate) enum OcspValidation {
 
 #[derive(Debug)]
 struct MultipleClientCredentialResolver {
-    additional: Vec<ClientCert>,
-    default: Option<ClientCert>,
+    additional: Vec<LoadedCredential>,
+    default: Option<LoadedCredential>,
     choice: Arc<CredentialChoice>,
 }
 
 impl MultipleClientCredentialResolver {
     fn add(&mut self, key: Credentials, meta: &Credential) {
         self.additional
-            .push(ClientCert::new(key, meta));
+            .push(LoadedCredential::new(key, meta));
     }
 
     fn set_default(&mut self, key: Credentials, meta: &Credential) {
-        self.default = Some(ClientCert::new(key, meta));
+        self.default = Some(LoadedCredential::new(key, meta));
     }
 }
 
