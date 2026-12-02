@@ -597,6 +597,10 @@ fn alert_mapping() {
             Ok(AlertDescription::IllegalParameter),
         ),
         (
+            InvalidMessage::IllegalX509OnlyCertificateTypesExtension.into(),
+            Ok(AlertDescription::IllegalParameter),
+        ),
+        (
             InvalidMessage::UnknownHelloRetryRequestExtension.into(),
             Ok(AlertDescription::UnsupportedExtension),
         ),

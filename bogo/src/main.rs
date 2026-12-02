@@ -884,6 +884,9 @@ fn handle_err(opts: &Options, err: Error) -> ! {
         Error::InvalidMessage(InvalidMessage::IllegalEmptyCertificateAuthoritiesExtension) => {
             quit(":ERROR_PARSING_EXTENSION:")
         }
+        Error::InvalidMessage(InvalidMessage::IllegalX509OnlyCertificateTypesExtension) => {
+            quit(":DECODE_ERROR:")
+        }
         Error::DecryptError => quit(":DECRYPTION_FAILED_OR_BAD_RECORD_MAC:"),
         Error::NoApplicationProtocol => quit(":NO_APPLICATION_PROTOCOL:"),
         Error::PeerIncompatible(
