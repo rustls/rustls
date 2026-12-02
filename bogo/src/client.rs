@@ -10,20 +10,18 @@ use rustls::client::{
 };
 use rustls::crypto::hpke::HpkePublicKey;
 use rustls::crypto::kx::NamedGroup;
-use rustls::crypto::{
-    Credentials, CryptoProvider, Identity, SelectedCredential, SignatureScheme, VerifiedIdentity,
-};
+use rustls::crypto::{CryptoProvider, SelectedCredential, SignatureScheme, VerifiedIdentity};
 use rustls::enums::{ApplicationProtocol, CertificateType};
 use rustls::error::{ApiMisuse, CertificateError, EncryptedClientHelloError};
 use rustls::pki_types::ServerName;
 use rustls::server::danger::SignatureVerificationInput;
-use rustls::{ClientConfig, DistinguishedName, Error};
+use rustls::{ClientConfig, Error};
 
 use super::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
 use super::opts::Options;
 use super::{
-    ALL_HPKE_SUITES, Credential, CredentialChoice, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE,
-    KeyLogMemo, load_root_certs, quit, restrict_signing_prefs,
+    ALL_HPKE_SUITES, CredentialChoice, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE, KeyLogMemo,
+    LoadedCredential, load_root_certs, quit,
 };
 
 pub(crate) fn config(
@@ -84,20 +82,23 @@ pub(crate) fn config(
 
     let mut cfg = match opts.credentials.configured() {
         true => {
-            let mut resolver = MultipleClientCredentialResolver {
-                additional: Vec::new(),
-                default: None,
+            let default = opts
+                .credentials
+                .default
+                .configured()
+                .then(|| LoadedCredential::new(&opts.credentials.default, &provider));
+            let additional = opts
+                .credentials
+                .additional
+                .iter()
+                .map(|cred| LoadedCredential::new(cred, &provider))
+                .collect::<Vec<_>>();
+
+            let resolver = MultipleClientCredentialResolver {
+                additional,
+                default,
                 choice: choice.clone(),
             };
-
-            if opts.credentials.default.configured() {
-                let cred = &opts.credentials.default;
-                resolver.set_default(cred.load_from_file(&provider), cred)
-            }
-
-            for cred in opts.credentials.additional.iter() {
-                resolver.add(cred.load_from_file(&provider), cred);
-            }
 
             cfg.with_client_credential_resolver(Arc::new(resolver))
                 .unwrap()
@@ -259,20 +260,9 @@ pub(crate) enum OcspValidation {
 
 #[derive(Debug)]
 struct MultipleClientCredentialResolver {
-    additional: Vec<ClientCert>,
-    default: Option<ClientCert>,
+    additional: Vec<LoadedCredential>,
+    default: Option<LoadedCredential>,
     choice: Arc<CredentialChoice>,
-}
-
-impl MultipleClientCredentialResolver {
-    fn add(&mut self, key: Credentials, meta: &Credential) {
-        self.additional
-            .push(ClientCert::new(key, meta));
-    }
-
-    fn set_default(&mut self, key: Credentials, meta: &Credential) {
-        self.default = Some(ClientCert::new(key, meta));
-    }
 }
 
 impl client::ClientCredentialResolver for MultipleClientCredentialResolver {
@@ -321,49 +311,6 @@ impl client::ClientCredentialResolver for MultipleClientCredentialResolver {
     }
 
     fn hash_config(&self, _: &mut dyn Hasher) {}
-}
-
-#[derive(Debug)]
-struct ClientCert {
-    certkey: Credentials,
-    issuer_names: Vec<DistinguishedName>,
-    must_match_issuer: bool,
-}
-
-impl ClientCert {
-    fn new(certkey: Credentials, meta: &Credential) -> Self {
-        let Identity::X509(id) = &*certkey.identity else {
-            panic!("only X.509 client certs supported");
-        };
-        let Credential::X509(meta) = meta else {
-            panic!("only X.509 client certs supported");
-        };
-
-        let mut issuer_names = Vec::new();
-        for cert in [&id.end_entity]
-            .into_iter()
-            .chain(id.intermediates.iter())
-        {
-            let parsed_cert = webpki::EndEntityCert::try_from(cert).unwrap();
-            issuer_names.push(DistinguishedName::in_sequence(parsed_cert.issuer()));
-        }
-
-        let certkey = restrict_signing_prefs(certkey, &meta.signing_prefs);
-
-        Self {
-            certkey,
-            issuer_names,
-            must_match_issuer: meta.must_match_issuer,
-        }
-    }
-
-    fn any_issuer_matches_hints(&self, hints: &[DistinguishedName]) -> bool {
-        hints.iter().any(|dn| {
-            self.issuer_names
-                .iter()
-                .any(|issuer| dn.as_ref() == issuer.as_ref())
-        })
-    }
 }
 
 struct ClientCacheWithSpecificKxHints {

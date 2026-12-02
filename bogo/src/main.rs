@@ -31,8 +31,8 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, SubjectPublicKeyInfoDer};
 use rustls::server::ServerConfig;
 use rustls::{
-    ClientSide, Connection, HandshakeKind, IoState, RootCertStore, ServerSide, SideData, Tcp,
-    TlsInputBuffer, VecInput,
+    ClientSide, Connection, DistinguishedName, HandshakeKind, IoState, RootCertStore, ServerSide,
+    SideData, Tcp, TlsInputBuffer, VecInput,
 };
 use rustls_aws_lc_rs::{
     ECDSA_P256_SHA256, ECDSA_P256_SHA384, ECDSA_P256_SHA512, ECDSA_P384_SHA256, ECDSA_P384_SHA384,
@@ -710,6 +710,66 @@ impl Credential {
             Self::Rpk(x) => x.load_from_file(provider),
         }
     }
+
+    fn signing_prefs(&self) -> &[u16] {
+        match self {
+            Self::X509(x) => &x.signing_prefs,
+            Self::Rpk(x) => &x.signing_prefs,
+        }
+    }
+
+    fn signing_prefs_mut(&mut self) -> &mut Vec<u16> {
+        match self {
+            Self::X509(x) => &mut x.signing_prefs,
+            Self::Rpk(x) => &mut x.signing_prefs,
+        }
+    }
+
+    fn must_match_issuer(&self) -> bool {
+        match self {
+            Self::X509(x) => x.must_match_issuer,
+            Self::Rpk(_) => false,
+        }
+    }
+}
+
+/// A [`Credential`] loaded for use by a credential resolver.
+#[derive(Debug)]
+struct LoadedCredential {
+    certkey: Credentials,
+    issuer_names: Vec<DistinguishedName>,
+    must_match_issuer: bool,
+}
+
+impl LoadedCredential {
+    fn new(meta: &Credential, provider: &CryptoProvider) -> Self {
+        let certkey = meta.load_from_file(provider);
+
+        let mut issuer_names = Vec::new();
+        if let Identity::X509(id) = &*certkey.identity {
+            for cert in [&id.end_entity]
+                .into_iter()
+                .chain(id.intermediates.iter())
+            {
+                let parsed_cert = webpki::EndEntityCert::try_from(cert).unwrap();
+                issuer_names.push(DistinguishedName::in_sequence(parsed_cert.issuer()));
+            }
+        }
+
+        Self {
+            certkey: restrict_signing_prefs(certkey, meta.signing_prefs()),
+            issuer_names,
+            must_match_issuer: meta.must_match_issuer(),
+        }
+    }
+
+    fn any_issuer_matches_hints(&self, hints: &[DistinguishedName]) -> bool {
+        hints.iter().any(|dn| {
+            self.issuer_names
+                .iter()
+                .any(|issuer| dn.as_ref() == issuer.as_ref())
+        })
+    }
 }
 
 impl Default for Credential {
@@ -721,6 +781,7 @@ impl Default for Credential {
 #[derive(Clone, Debug, Default)]
 struct RpkCredential {
     key_file: String,
+    signing_prefs: Vec<u16>,
 }
 
 impl RpkCredential {

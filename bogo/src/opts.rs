@@ -370,10 +370,10 @@ impl Options {
             }
             "-signing-prefs" => {
                 let alg = args.remove(0).parse::<u16>().unwrap();
-                match self.credentials.last_mut() {
-                    Credential::X509(x) => x.signing_prefs.push(alg),
-                    Credential::Rpk(_) => panic!("unexpected rpk here"),
-                }
+                self.credentials
+                    .last_mut()
+                    .signing_prefs_mut()
+                    .push(alg);
             }
             "-must-match-issuer" => match self.credentials.last_mut() {
                 Credential::X509(x) => x.must_match_issuer = true,
