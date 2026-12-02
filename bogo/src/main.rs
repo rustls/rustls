@@ -712,20 +712,21 @@ impl Credential {
     }
 }
 
+/// A [`Credential`] loaded for use by a credential resolver.
 #[derive(Debug)]
-struct ClientCert {
+struct LoadedCredential {
     certkey: Credentials,
     issuer_names: Vec<DistinguishedName>,
     must_match_issuer: bool,
 }
 
-impl ClientCert {
+impl LoadedCredential {
     fn new(certkey: Credentials, meta: &Credential) -> Self {
         let Identity::X509(id) = &*certkey.identity else {
-            panic!("only X.509 client certs supported");
+            panic!("only X.509 credentials supported");
         };
         let Credential::X509(meta) = meta else {
-            panic!("only X.509 client certs supported");
+            panic!("only X.509 credentials supported");
         };
 
         let mut issuer_names = Vec::new();

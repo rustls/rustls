@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rustls::client::danger::HandshakeSignatureValid;
 use rustls::crypto::{
-    Credentials, CryptoProvider, Identity, SelectedCredential, SignatureScheme, VerifiedIdentity,
+    Credentials, CryptoProvider, SelectedCredential, SignatureScheme, VerifiedIdentity,
 };
 use rustls::enums::{ApplicationProtocol, CertificateType};
 use rustls::error::{CertificateError, PeerIncompatible};
@@ -14,9 +14,7 @@ use rustls::server::{
 use rustls::{DistinguishedName, Error, ServerConfig};
 
 use super::opts::Options;
-use super::{
-    Credential, CredentialChoice, FixedSignatureSchemesSigningKey, KeyLogMemo, load_root_certs,
-};
+use super::{Credential, CredentialChoice, KeyLogMemo, LoadedCredential, load_root_certs};
 use crate::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
 
 pub(crate) fn config(
@@ -209,19 +207,19 @@ impl ClientVerifier for DummyClientAuth {
 
 #[derive(Debug)]
 struct MultipleServerCredentialResolver {
-    additional: Vec<ServerCert>,
-    default: Option<ServerCert>,
+    additional: Vec<LoadedCredential>,
+    default: Option<LoadedCredential>,
     choice: Arc<CredentialChoice>,
 }
 
 impl MultipleServerCredentialResolver {
     fn add(&mut self, key: Credentials, meta: &Credential) {
         self.additional
-            .push(ServerCert::new(key, meta));
+            .push(LoadedCredential::new(key, meta));
     }
 
     fn set_default(&mut self, key: Credentials, meta: &Credential) {
-        self.default = Some(ServerCert::new(key, meta));
+        self.default = Some(LoadedCredential::new(key, meta));
     }
 }
 
@@ -265,47 +263,6 @@ impl ServerCredentialResolver for MultipleServerCredentialResolver {
             true => Err(Error::NoSuitableCertificate),
             false => Err(PeerIncompatible::NoSignatureSchemesInCommon.into()),
         }
-    }
-}
-
-#[derive(Debug)]
-struct ServerCert {
-    certkey: Credentials,
-    issuer_names: Vec<DistinguishedName>,
-    must_match_issuer: bool,
-}
-
-impl ServerCert {
-    fn new(certkey: Credentials, meta: &Credential) -> Self {
-        let Identity::X509(id) = &*certkey.identity else {
-            panic!("only X.509 server certs supported");
-        };
-        let Credential::X509(meta) = meta else {
-            panic!("only X.509 server certs supported");
-        };
-
-        let mut issuer_names = Vec::new();
-        for cert in [&id.end_entity]
-            .into_iter()
-            .chain(id.intermediates.iter())
-        {
-            let parsed_cert = webpki::EndEntityCert::try_from(cert).unwrap();
-            issuer_names.push(DistinguishedName::in_sequence(parsed_cert.issuer()));
-        }
-
-        Self {
-            certkey: FixedSignatureSchemesSigningKey::wrap(certkey, &meta.signing_prefs),
-            issuer_names,
-            must_match_issuer: meta.must_match_issuer,
-        }
-    }
-
-    fn any_issuer_matches_hints(&self, hints: &[DistinguishedName]) -> bool {
-        hints.iter().any(|dn| {
-            self.issuer_names
-                .iter()
-                .any(|issuer| dn.as_ref() == issuer.as_ref())
-        })
     }
 }
 
