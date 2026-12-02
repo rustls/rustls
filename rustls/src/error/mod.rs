@@ -1392,7 +1392,6 @@ pub enum PeerIncompatible {
     Tls13RequiredForQuic,
     UncompressedEcPointsRequired,
     UnknownCertificateType(u8),
-    UnsolicitedCertificateTypeExtension,
 }
 
 impl From<PeerIncompatible> for AlertDescription {
