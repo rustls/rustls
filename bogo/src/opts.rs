@@ -88,6 +88,7 @@ pub(crate) struct Options {
     pub(crate) tickets: bool,
     pub(crate) trusted_cert_file: String,
     pub(crate) use_sni: bool,
+    pub(crate) verify_fail: bool,
     pub(crate) verify_peer: bool,
     pub(crate) verify_prefs: Option<SignatureScheme>,
     pub(crate) wait_for_debugger: bool,
@@ -179,6 +180,7 @@ impl Options {
             tickets: true,
             trusted_cert_file: "".to_string(),
             use_sni: false,
+            verify_fail: false,
             verify_peer: false,
             verify_prefs: None,
             wait_for_debugger: false,
@@ -485,6 +487,9 @@ impl Options {
             "-verify-peer" => {
                 self.verify_peer = true;
             }
+            "-verify-fail" => {
+                self.verify_fail = true;
+            }
             "-shim-writes-first" => {
                 self.queue_data = true;
             }
@@ -763,7 +768,6 @@ impl Options {
             | "-use-exporter-between-reads"
             | "-use-ticket-aead-callback"
             | "-use-ticket-callback"
-            | "-verify-fail"
             | "-wpa-202304" => {
                 println!("NYI option {arg:?}");
                 process::exit(BOGO_NACK);

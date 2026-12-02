@@ -5,7 +5,7 @@ use rustls::crypto::{
     Credentials, CryptoProvider, Identity, SelectedCredential, SignatureScheme, VerifiedIdentity,
 };
 use rustls::enums::ApplicationProtocol;
-use rustls::error::PeerIncompatible;
+use rustls::error::{CertificateError, PeerIncompatible};
 use rustls::server::danger::{ClientIdentity, ClientVerifier, SignatureVerificationInput};
 use rustls::server::{
     self, ClientHello, PreferClientOrder, PreferServerOrder, ServerSessionKey, Tls13Tickets,
@@ -24,6 +24,7 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ServerCon
             Arc::new(DummyClientAuth::new(
                 &opts.trusted_cert_file,
                 opts.require_any_client_cert,
+                opts.verify_fail,
                 Arc::from(opts.root_hint_subjects.clone()),
                 &provider,
             ))
@@ -118,6 +119,7 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ServerCon
 #[derive(Debug)]
 pub(crate) struct DummyClientAuth {
     mandatory: bool,
+    fail: bool,
     root_hint_subjects: Arc<[DistinguishedName]>,
     parent: Arc<dyn ClientVerifier>,
 }
@@ -126,11 +128,13 @@ impl DummyClientAuth {
     fn new(
         trusted_cert_file: &str,
         mandatory: bool,
+        fail: bool,
         root_hint_subjects: Arc<[DistinguishedName]>,
         provider: &CryptoProvider,
     ) -> Self {
         Self {
             mandatory,
+            fail,
             root_hint_subjects,
             parent: Arc::new(
                 WebPkiClientVerifier::builder(load_root_certs(trusted_cert_file), provider)
@@ -146,6 +150,9 @@ impl ClientVerifier for DummyClientAuth {
         &self,
         identity: &ClientIdentity<'a, '_>,
     ) -> Result<VerifiedIdentity<'a>, Error> {
+        if self.fail {
+            return Err(CertificateError::ApplicationVerificationFailure.into());
+        }
         Ok(VerifiedIdentity::assertion(identity.identity.clone(), None))
     }
 
