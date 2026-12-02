@@ -763,6 +763,14 @@ impl LoadedCredential {
         }
     }
 
+    fn cert_type(&self) -> CertificateType {
+        match &*self.certkey.identity {
+            Identity::X509(_) => CertificateType::X509,
+            Identity::RawPublicKey(_) => CertificateType::RawPublicKey,
+            other => panic!("unexpected identity {other:?}"),
+        }
+    }
+
     fn any_issuer_matches_hints(&self, hints: &[DistinguishedName]) -> bool {
         hints.iter().any(|dn| {
             self.issuer_names
@@ -770,6 +778,20 @@ impl LoadedCredential {
                 .any(|issuer| dn.as_ref() == issuer.as_ref())
         })
     }
+}
+
+/// The certificate types of `creds`, in order and without repeats.
+fn certificate_types<'a>(
+    creds: impl IntoIterator<Item = &'a LoadedCredential>,
+) -> &'static [CertificateType] {
+    let mut types = Vec::new();
+    for cred in creds {
+        let typ = cred.cert_type();
+        if !types.contains(&typ) {
+            types.push(typ);
+        }
+    }
+    Vec::leak(types)
 }
 
 impl Default for Credential {
