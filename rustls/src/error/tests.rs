@@ -762,6 +762,10 @@ fn alert_mapping() {
             Ok(AlertDescription::MissingExtension),
         ),
         (
+            PeerIncompatible::IncorrectCertificateTypeExtension.into(),
+            Ok(AlertDescription::UnsupportedCertificate),
+        ),
+        (
             PeerIncompatible::UnknownCertificateType(0).into(),
             Ok(AlertDescription::UnsupportedCertificate),
         ),
