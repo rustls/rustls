@@ -6,6 +6,7 @@
 
 use core::any::Any;
 use core::fmt::Debug;
+use core::sync::atomic::{AtomicIsize, Ordering};
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex};
@@ -94,9 +95,10 @@ pub fn main() {
     }
 
     let key_log = Arc::new(KeyLogMemo::default());
+    let choice = Arc::new(CredentialChoice::default());
     let mut config = match opts.side {
-        Side::Client => SideConfig::Client(client::config(&opts, &key_log)),
-        Side::Server => SideConfig::Server(server::config(&opts, &key_log)),
+        Side::Client => SideConfig::Client(client::config(&opts, &key_log, &choice)),
+        Side::Server => SideConfig::Server(server::config(&opts, &key_log, &choice)),
     };
 
     for i in 0..opts.resumes + 1 {
@@ -116,11 +118,11 @@ pub fn main() {
                     .connect(server_name)
                     .build(&mut output)
                     .unwrap();
-                exec(&opts, sess, output, &key_log, i);
+                exec(&opts, sess, output, &key_log, &choice, i);
             }
             SideConfig::Server(config) => {
                 let sess = Connection::new(config.clone()).unwrap();
-                exec(&opts, sess, Vec::new(), &key_log, i);
+                exec(&opts, sess, Vec::new(), &key_log, &choice, i);
             }
         }
 
@@ -128,8 +130,8 @@ pub fn main() {
             opts.tickets = false;
 
             match &mut config {
-                SideConfig::Server(server) => *server = server::config(&opts, &key_log),
-                SideConfig::Client(client) => *client = client::config(&opts, &key_log),
+                SideConfig::Server(server) => *server = server::config(&opts, &key_log, &choice),
+                SideConfig::Client(client) => *client = client::config(&opts, &key_log, &choice),
             };
         }
 
@@ -138,7 +140,7 @@ pub fn main() {
                 .clone_from(&opts.on_resume_ech_config_list);
             opts.expect_ech_accept = opts.on_resume_expect_ech_accept;
             if let SideConfig::Client(client_cfg) = &mut config {
-                *client_cfg = client::config(&opts, &key_log);
+                *client_cfg = client::config(&opts, &key_log, &choice);
             }
         }
 
@@ -152,8 +154,10 @@ fn exec(
     mut sess: Connection<impl SideData, Tcp>,
     mut output: Vec<u8>,
     key_log: &KeyLogMemo,
+    choice: &CredentialChoice,
     count: usize,
 ) {
+    choice.reset();
     let mut sent_message = false;
 
     let addrs = [
@@ -374,6 +378,19 @@ fn exec(
             );
         }
 
+        if !sess.is_handshaking() {
+            let expected = match count {
+                0 => opts
+                    .credentials
+                    .on_initial_expect_selected
+                    .or(opts.credentials.expect_selected),
+                _ => opts.credentials.expect_selected,
+            };
+            if let Some(expected) = expected {
+                assert_eq!(choice.get(), expected, "unexpected credential selected");
+            }
+        }
+
         if let Some(curve_id) = &opts.on_resume_expect_curve_id
             && !sess.is_handshaking()
             && count > 0
@@ -584,6 +601,35 @@ struct CredentialSet {
     additional: Vec<Credential>,
     /// Some(-1) means `default`, otherwise index into `additional`
     expect_selected: Option<isize>,
+    /// As `expect_selected`, but only checked for the first handshake.
+    on_initial_expect_selected: Option<isize>,
+}
+
+/// Which credential a resolver chose for the current handshake.
+///
+/// Uses the same numbering as [`CredentialSet::expect_selected`], and is -1
+/// when no credential from `additional` was chosen.
+#[derive(Debug)]
+struct CredentialChoice(AtomicIsize);
+
+impl CredentialChoice {
+    fn reset(&self) {
+        self.set(-1);
+    }
+
+    fn set(&self, index: isize) {
+        self.0.store(index, Ordering::SeqCst);
+    }
+
+    fn get(&self) -> isize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl Default for CredentialChoice {
+    fn default() -> Self {
+        Self(AtomicIsize::new(-1))
+    }
 }
 
 impl CredentialSet {

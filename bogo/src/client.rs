@@ -22,11 +22,15 @@ use rustls::{ClientConfig, DistinguishedName, Error};
 use super::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
 use super::opts::Options;
 use super::{
-    ALL_HPKE_SUITES, Credential, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE, KeyLogMemo,
-    load_root_certs, quit, restrict_signing_prefs,
+    ALL_HPKE_SUITES, Credential, CredentialChoice, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE,
+    KeyLogMemo, load_root_certs, quit, restrict_signing_prefs,
 };
 
-pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientConfig> {
+pub(crate) fn config(
+    opts: &Options,
+    key_log: &Arc<KeyLogMemo>,
+    choice: &Arc<CredentialChoice>,
+) -> Arc<ClientConfig> {
     let provider = Arc::new(opts.provider());
     let cfg = ClientConfig::builder(provider.clone());
 
@@ -80,8 +84,9 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientCon
     let mut cfg = match opts.credentials.configured() {
         true => {
             let mut resolver = MultipleClientCredentialResolver {
-                expect_selected: opts.credentials.expect_selected,
-                ..Default::default()
+                additional: Vec::new(),
+                default: None,
+                choice: choice.clone(),
             };
 
             if opts.credentials.default.configured() {
@@ -244,11 +249,11 @@ pub(crate) enum OcspValidation {
     Reject,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct MultipleClientCredentialResolver {
     additional: Vec<ClientCert>,
     default: Option<ClientCert>,
-    expect_selected: Option<isize>,
+    choice: Arc<CredentialChoice>,
 }
 
 impl MultipleClientCredentialResolver {
@@ -275,9 +280,7 @@ impl client::ClientCredentialResolver for MultipleClientCredentialResolver {
                 }
 
                 if let Some(signer) = cert.certkey.signer(&[sig_scheme]) {
-                    assert!(
-                        Some(i as isize) == self.expect_selected || self.expect_selected.is_none()
-                    );
+                    self.choice.set(i as isize);
                     return Some(signer);
                 }
             }
@@ -286,11 +289,9 @@ impl client::ClientCredentialResolver for MultipleClientCredentialResolver {
         if let Some(cert) = &self.default
             && let Some(signer) = cert.certkey.signer(sig_schemes)
         {
-            assert!(matches!(self.expect_selected, Some(-1) | None));
+            self.choice.set(-1);
             return Some(signer);
         }
-
-        assert_eq!(self.expect_selected, None);
 
         let all_must_match_issuer = self
             .additional

@@ -305,6 +305,10 @@ impl Options {
             "-expect-selected-credential" => {
                 self.credentials.expect_selected = args.remove(0).parse::<isize>().ok();
             }
+            "-on-initial-expect-selected-credential" => {
+                self.credentials
+                    .on_initial_expect_selected = args.remove(0).parse::<isize>().ok();
+            }
             "-cert-file" => match self.credentials.last_mut() {
                 Credential::X509(x) => x.cert_file = args.remove(0),
                 Credential::Rpk(_) => panic!("unexpected rpk here"),
