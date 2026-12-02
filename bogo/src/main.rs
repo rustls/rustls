@@ -1189,6 +1189,9 @@ fn handle_err(opts: &Options, err: Error) -> ! {
             CertificateError::UnsupportedSignatureAlgorithm { .. }
             | CertificateError::UnsupportedSignatureAlgorithmForPublicKey { .. },
         ) => quit(":WRONG_SIGNATURE_TYPE:"),
+        Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure) => {
+            quit(":CERTIFICATE_VERIFY_FAILED:")
+        }
         Error::InvalidCertificate(CertificateError::InvalidOcspResponse) => {
             // note: only use is in this file.
             quit(":OCSP_CB_ERROR:")

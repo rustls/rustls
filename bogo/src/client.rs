@@ -73,6 +73,7 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientCon
             opts.ocsp,
             opts.enable_ocsp_stapling,
             opts.expected_server_names(),
+            opts.verify_fail && opts.verify_peer,
             &provider,
         )));
 
@@ -157,6 +158,7 @@ struct DummyServerAuth {
     enable_ocsp_stapling: bool,
     expect_server_names: Vec<ServerName<'static>>,
     server_name_index: AtomicUsize,
+    fail: bool,
 }
 
 impl DummyServerAuth {
@@ -165,6 +167,7 @@ impl DummyServerAuth {
         ocsp: OcspValidation,
         enable_ocsp_stapling: bool,
         expect_server_names: Vec<ServerName<'static>>,
+        fail: bool,
         provider: &CryptoProvider,
     ) -> Self {
         Self {
@@ -177,6 +180,7 @@ impl DummyServerAuth {
             enable_ocsp_stapling,
             expect_server_names,
             server_name_index: AtomicUsize::new(0),
+            fail,
         }
     }
 }
@@ -191,6 +195,9 @@ impl ServerVerifier for DummyServerAuth {
                 .server_name_index
                 .fetch_add(1, Ordering::SeqCst)];
             assert_eq!(identity.server_name, expect_server_name);
+        }
+        if self.fail {
+            return Err(CertificateError::ApplicationVerificationFailure.into());
         }
         if let OcspValidation::Reject = self.ocsp {
             return Err(CertificateError::InvalidOcspResponse.into());
