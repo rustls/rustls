@@ -19,7 +19,7 @@ use nix::unistd::Pid;
 use rustls::client::{ClientConfig, EchStatus};
 use rustls::crypto::hpke::Hpke;
 use rustls::crypto::{
-    Credentials, CryptoProvider, Identity, SignatureScheme, Signer, SigningKey,
+    Credentials, CryptoProvider, HashAlgorithm, Identity, SignatureScheme, Signer, SigningKey,
     WebPkiSupportedAlgorithms,
 };
 use rustls::enums::{CertificateType, ProtocolVersion};
@@ -401,6 +401,28 @@ fn exec(
                     _ => panic!("unexpected peer identity {identity:?}"),
                 };
                 assert_eq!(actual, expected, "unexpected peer certificate type");
+            }
+
+            if let Some(expected) = &opts.expect_peer_rpk_sha256 {
+                let identity = &sess
+                    .peer_identity()
+                    .expect("no peer identity with -expect-peer-rpk-sha256")
+                    .identity;
+                let Identity::RawPublicKey(spki) = identity else {
+                    panic!("peer identity {identity:?} is not a raw public key");
+                };
+                let sha256 = opts
+                    .provider()
+                    .tls13_cipher_suites
+                    .iter()
+                    .map(|suite| suite.common.hash_provider)
+                    .find(|hash| hash.algorithm() == HashAlgorithm::SHA256)
+                    .expect("provider has no SHA-256");
+                assert_eq!(
+                    sha256.hash(spki.as_ref()).as_ref(),
+                    &expected[..],
+                    "unexpected peer raw public key"
+                );
             }
         }
 
