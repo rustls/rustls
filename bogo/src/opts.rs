@@ -16,6 +16,7 @@ use super::{
 
 #[derive(Debug)]
 pub(crate) struct Options {
+    pub(crate) accepted_peer_cert_types: Vec<CertificateType>,
     pub(crate) available_client_cert_types: Vec<CertificateType>,
     pub(crate) check_close_notify: bool,
     pub(crate) credentials: CredentialSet,
@@ -108,6 +109,7 @@ impl Options {
         };
 
         Self {
+            accepted_peer_cert_types: vec![],
             available_client_cert_types: vec![],
             check_close_notify: false,
             credentials: CredentialSet::default(),
@@ -236,6 +238,13 @@ impl Options {
         }
 
         names
+    }
+
+    pub(crate) fn accepted_peer_cert_types(&self) -> &'static [CertificateType] {
+        match self.accepted_peer_cert_types.is_empty() {
+            true => &[CertificateType::X509],
+            false => Vec::leak(self.accepted_peer_cert_types.clone()),
+        }
     }
 
     pub(crate) fn provider(&self) -> CryptoProvider {
@@ -684,6 +693,10 @@ impl Options {
                 {
                     self.wait_for_debugger = true;
                 }
+            }
+            "-accepted-peer-cert-types" => {
+                self.accepted_peer_cert_types
+                    .push(CertificateType(args.remove(0).parse::<u8>().unwrap()));
             }
             "-available-client-cert-types" => {
                 self.available_client_cert_types
