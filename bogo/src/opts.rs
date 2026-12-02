@@ -25,6 +25,7 @@ pub(crate) struct Options {
     pub(crate) enable_ech_grease: bool,
     pub(crate) expect_accept_early_data: bool,
     pub(crate) expect_curve_id: Option<NamedGroup>,
+    pub(crate) expect_peer_cert_type: Option<CertificateType>,
     pub(crate) expect_ech_accept: bool,
     pub(crate) expect_ech_name_override: Option<String>,
     pub(crate) expect_ech_retry_configs: Option<EchConfigListBytes<'static>>,
@@ -118,6 +119,7 @@ impl Options {
             enable_ech_grease: false,
             expect_accept_early_data: false,
             expect_curve_id: None,
+            expect_peer_cert_type: None,
             expect_ech_accept: false,
             expect_ech_name_override: None,
             expect_ech_retry_configs: None,
@@ -388,6 +390,10 @@ impl Options {
             },
             "-verify-prefs" => {
                 self.verify_prefs = Some(lookup_scheme(args.remove(0).parse::<u16>().unwrap()));
+            }
+            "-expect-peer-certificate-type" => {
+                self.expect_peer_cert_type =
+                    Some(CertificateType(args.remove(0).parse::<u8>().unwrap()));
             }
             "-expect-curve-id" => {
                 self.expect_curve_id =
