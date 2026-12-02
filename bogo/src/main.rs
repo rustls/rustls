@@ -896,6 +896,9 @@ fn handle_err(opts: &Options, err: Error) -> ! {
         Error::PeerIncompatible(PeerIncompatible::KeyShareExtensionRequired) => {
             quit(":MISSING_KEY_SHARE:")
         }
+        Error::PeerIncompatible(PeerIncompatible::IncorrectCertificateTypeExtension) => {
+            quit(":UNSUPPORTED_CERTIFICATE:")
+        }
         Error::PeerIncompatible(_) => quit(":INCOMPATIBLE:"),
         Error::PeerMisbehaved(
             PeerMisbehaved::MissingPskExtensionInSecondClientHello

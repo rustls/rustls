@@ -1407,7 +1407,8 @@ impl From<PeerIncompatible> for AlertDescription {
 
             PeerIncompatible::KeyShareExtensionRequired => Self::MissingExtension,
 
-            PeerIncompatible::UnknownCertificateType(_) => Self::UnsupportedCertificate,
+            PeerIncompatible::IncorrectCertificateTypeExtension
+            | PeerIncompatible::UnknownCertificateType(_) => Self::UnsupportedCertificate,
 
             _ => Self::HandshakeFailure,
         }
