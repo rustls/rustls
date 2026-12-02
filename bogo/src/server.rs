@@ -4,7 +4,7 @@ use rustls::client::danger::HandshakeSignatureValid;
 use rustls::crypto::{
     Credentials, CryptoProvider, Identity, SelectedCredential, SignatureScheme, VerifiedIdentity,
 };
-use rustls::enums::ApplicationProtocol;
+use rustls::enums::{ApplicationProtocol, CertificateType};
 use rustls::error::{CertificateError, PeerIncompatible};
 use rustls::server::danger::{ClientIdentity, ClientVerifier, SignatureVerificationInput};
 use rustls::server::{
@@ -31,6 +31,7 @@ pub(crate) fn config(
                 &opts.trusted_cert_file,
                 opts.require_any_client_cert,
                 opts.verify_fail,
+                opts.accepted_peer_cert_types(),
                 Arc::from(opts.root_hint_subjects.clone()),
                 &provider,
             ))
@@ -127,6 +128,7 @@ pub(crate) fn config(
 pub(crate) struct DummyClientAuth {
     mandatory: bool,
     fail: bool,
+    accepted_cert_types: &'static [CertificateType],
     root_hint_subjects: Arc<[DistinguishedName]>,
     parent: Arc<dyn ClientVerifier>,
 }
@@ -136,12 +138,14 @@ impl DummyClientAuth {
         trusted_cert_file: &str,
         mandatory: bool,
         fail: bool,
+        accepted_cert_types: &'static [CertificateType],
         root_hint_subjects: Arc<[DistinguishedName]>,
         provider: &CryptoProvider,
     ) -> Self {
         Self {
             mandatory,
             fail,
+            accepted_cert_types,
             root_hint_subjects,
             parent: Arc::new(
                 WebPkiClientVerifier::builder(load_root_certs(trusted_cert_file), provider)
@@ -193,6 +197,13 @@ impl ClientVerifier for DummyClientAuth {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.parent.supported_verify_schemes()
+    }
+
+    fn choose_certificate_type(&self, offered: &[CertificateType]) -> Option<CertificateType> {
+        self.accepted_cert_types
+            .iter()
+            .copied()
+            .find(|ty| offered.contains(ty))
     }
 }
 

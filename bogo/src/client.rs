@@ -78,6 +78,7 @@ pub(crate) fn config(
             opts.enable_ocsp_stapling,
             opts.expected_server_names(),
             opts.verify_fail && opts.verify_peer,
+            opts.accepted_peer_cert_types(),
             &provider,
         )));
 
@@ -164,6 +165,7 @@ struct DummyServerAuth {
     expect_server_names: Vec<ServerName<'static>>,
     server_name_index: AtomicUsize,
     fail: bool,
+    accepted_cert_types: &'static [CertificateType],
 }
 
 impl DummyServerAuth {
@@ -173,6 +175,7 @@ impl DummyServerAuth {
         enable_ocsp_stapling: bool,
         expect_server_names: Vec<ServerName<'static>>,
         fail: bool,
+        accepted_cert_types: &'static [CertificateType],
         provider: &CryptoProvider,
     ) -> Self {
         Self {
@@ -186,6 +189,7 @@ impl DummyServerAuth {
             expect_server_names,
             server_name_index: AtomicUsize::new(0),
             fail,
+            accepted_cert_types,
         }
     }
 }
@@ -232,6 +236,10 @@ impl ServerVerifier for DummyServerAuth {
 
     fn request_ocsp_response(&self) -> bool {
         self.enable_ocsp_stapling
+    }
+
+    fn supported_certificate_types(&self) -> &'static [CertificateType] {
+        self.accepted_cert_types
     }
 
     fn hash_config(&self, h: &mut dyn Hasher) {
