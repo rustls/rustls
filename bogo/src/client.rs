@@ -21,7 +21,7 @@ use super::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, Shri
 use super::opts::Options;
 use super::{
     ALL_HPKE_SUITES, CredentialChoice, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE, KeyLogMemo,
-    LoadedCredential, load_root_certs, quit,
+    LoadedCredential, certificate_types, load_root_certs, quit,
 };
 
 pub(crate) fn config(
@@ -80,7 +80,11 @@ pub(crate) fn config(
             &provider,
         )));
 
-    let mut cfg = match opts.credentials.configured() {
+    let mut cfg = match opts.credentials.configured()
+        || !opts
+            .available_client_cert_types
+            .is_empty()
+    {
         true => {
             let default = opts
                 .credentials
@@ -93,10 +97,18 @@ pub(crate) fn config(
                 .iter()
                 .map(|cred| LoadedCredential::new(cred, &provider))
                 .collect::<Vec<_>>();
+            let types = match opts
+                .available_client_cert_types
+                .is_empty()
+            {
+                true => certificate_types(additional.iter().chain(default.iter())),
+                false => Vec::leak(opts.available_client_cert_types.clone()),
+            };
 
             let resolver = MultipleClientCredentialResolver {
                 additional,
                 default,
+                types,
                 choice: choice.clone(),
             };
 
@@ -262,16 +274,23 @@ pub(crate) enum OcspValidation {
 struct MultipleClientCredentialResolver {
     additional: Vec<LoadedCredential>,
     default: Option<LoadedCredential>,
+    types: &'static [CertificateType],
     choice: Arc<CredentialChoice>,
 }
 
 impl client::ClientCredentialResolver for MultipleClientCredentialResolver {
     fn resolve(&self, request: &CredentialRequest<'_>) -> Option<SelectedCredential> {
+        let usable = |cert: &&LoadedCredential| cert.cert_type() == request.negotiated_type();
+
         // `sig_schemes` is in server preference order, so respect that.
         let sig_schemes = request.signature_schemes();
         let root_hint_subjects = request.root_hint_subjects();
         for sig_scheme in sig_schemes.iter().copied() {
             for (i, cert) in self.additional.iter().enumerate() {
+                if !usable(&cert) {
+                    continue;
+                }
+
                 // if the server sends any issuer hints, respect them
                 if cert.must_match_issuer && !cert.any_issuer_matches_hints(root_hint_subjects) {
                     continue;
@@ -284,30 +303,35 @@ impl client::ClientCredentialResolver for MultipleClientCredentialResolver {
             }
         }
 
-        if let Some(cert) = &self.default
+        if let Some(cert) = self.default.as_ref().filter(usable)
             && let Some(signer) = cert.certkey.signer(sig_schemes)
         {
             self.choice.set(-1);
             return Some(signer);
         }
 
-        let all_must_match_issuer = self
+        if self.additional.is_empty() && self.default.is_none() {
+            return None;
+        }
+
+        let mut candidates = self
             .additional
             .iter()
             .chain(self.default.iter())
-            .all(|item| item.must_match_issuer);
+            .filter(usable)
+            .peekable();
+        if candidates.peek().is_none() {
+            quit(":UNKNOWN_CERTIFICATE_TYPE:");
+        }
 
-        quit(match all_must_match_issuer {
+        quit(match candidates.all(|item| item.must_match_issuer) {
             true => ":NO_MATCHING_ISSUER:",
             false => ":NO_COMMON_SIGNATURE_ALGORITHMS:",
         })
     }
 
     fn supported_certificate_types(&self) -> &'static [CertificateType] {
-        match self.default.is_some() || !self.additional.is_empty() {
-            true => &[CertificateType::X509],
-            false => &[],
-        }
+        self.types
     }
 
     fn hash_config(&self, _: &mut dyn Hasher) {}
