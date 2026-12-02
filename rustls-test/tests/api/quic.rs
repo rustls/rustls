@@ -1624,21 +1624,13 @@ fn test_quic_acceptor_rejects_client_hello_spanning_spaces() {
 
 #[test]
 fn client_rejects_server_choosing_non_quic_suite() {
-    // we support [TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC, TLS13_AES_256_GCM_SHA384].  our
-    // offer is [TLS13_AES_256_GCM_SHA384].  The server chooses TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC
-    // which we should reject.
-    let provider = CryptoProvider {
-        tls13_cipher_suites: Cow::Owned(vec![
-            TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC,
-            provider::cipher_suite::TLS13_AES_256_GCM_SHA384,
-        ]),
-        kx_groups: Cow::Owned(vec![provider::kx_group::SECP256R1]),
-        ..provider::DEFAULT_PROVIDER
-    };
-    let mut client = Arc::new(make_client_config(KeyType::EcdsaP256, &provider))
-        .connect("hello.com".try_into().unwrap())
-        .build_quic(quic::Version::V2, vec![])
-        .unwrap();
+    let mut client = Arc::new(make_client_config(
+        KeyType::EcdsaP256,
+        &NO_QUIC_256_PROVIDER,
+    ))
+    .connect("hello.com".try_into().unwrap())
+    .build_quic(quic::Version::V2, vec![])
+    .unwrap();
     let _ = client.events();
     assert_eq!(
         client
@@ -1647,7 +1639,7 @@ fn client_rejects_server_choosing_non_quic_suite() {
                     ProtocolVersion::TLSv1_2,
                     &[0x12; 32],
                     &[0],
-                    CipherSuite::TLS13_AES_128_GCM_SHA256,
+                    CipherSuite::TLS13_AES_256_GCM_SHA384,
                     vec![
                         encoding::Extension::new_versions_server_tls13(),
                         encoding::Extension::new_dummy_key_share_server()
@@ -1662,16 +1654,11 @@ fn client_rejects_server_choosing_non_quic_suite() {
 
 #[test]
 fn server_rejects_client_choosing_non_quic_suite() {
-    let provider = CryptoProvider {
-        tls13_cipher_suites: Cow::Owned(vec![
-            provider::cipher_suite::TLS13_AES_128_GCM_SHA256,
-            TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC,
-        ]),
-        kx_groups: Cow::Owned(vec![provider::kx_group::SECP256R1]),
-        ..provider::DEFAULT_PROVIDER
-    };
     let mut server = Connection::new_quic(
-        Arc::new(make_server_config(KeyType::EcdsaP256, &provider)),
+        Arc::new(make_server_config(
+            KeyType::EcdsaP256,
+            &NO_QUIC_256_PROVIDER,
+        )),
         quic::Version::V2,
         vec![],
     )
@@ -1698,6 +1685,15 @@ fn server_rejects_client_choosing_non_quic_suite() {
         Some(PeerIncompatible::NoCipherSuitesInCommon.into())
     );
 }
+
+const NO_QUIC_256_PROVIDER: CryptoProvider = CryptoProvider {
+    tls13_cipher_suites: Cow::Borrowed(&[
+        provider::cipher_suite::TLS13_AES_128_GCM_SHA256,
+        TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC,
+    ]),
+    kx_groups: Cow::Borrowed(&[provider::kx_group::SECP256R1]),
+    ..provider::DEFAULT_PROVIDER
+};
 
 #[test]
 fn quic_client_rejects_ticket_with_invalid_max_early_data_size() {
@@ -1748,7 +1744,7 @@ fn quic_client_rejects_ticket_with_invalid_max_early_data_size() {
 #[test]
 fn quic_client_ignores_stored_session_with_non_quic_suite() {
     let tcp_provider = CryptoProvider {
-        tls13_cipher_suites: Cow::Owned(vec![TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC]),
+        tls13_cipher_suites: Cow::Owned(vec![TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC]),
         ..provider::DEFAULT_TLS13_PROVIDER
     };
 
@@ -1774,8 +1770,8 @@ fn quic_client_ignores_stored_session_with_non_quic_suite() {
     // just cannot be used for it.
     let quic_provider = CryptoProvider {
         tls13_cipher_suites: Cow::Owned(vec![
-            TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC,
-            provider::cipher_suite::TLS13_AES_256_GCM_SHA384,
+            provider::cipher_suite::TLS13_AES_128_GCM_SHA256,
+            TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC,
         ]),
         ..provider::DEFAULT_TLS13_PROVIDER
     };

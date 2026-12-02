@@ -15,7 +15,7 @@ use crate::conn::{
 use crate::crypto;
 use crate::crypto::cipher::{OutboundPlain, Payload};
 use crate::enums::ApplicationProtocol;
-use crate::error::{ApiMisuse, Error};
+use crate::error::Error;
 use crate::msgs::{ClientExtensionsInput, TransportParameters};
 use crate::quic::{self, Quic};
 use crate::sync::Arc;
@@ -90,20 +90,7 @@ impl ClientConnectionBuilder {
         version: quic::Version,
         params: Vec<u8>,
     ) -> Result<Connection<ClientSide, Quic>, Error> {
-        let suites = &self
-            .config
-            .provider()
-            .tls13_cipher_suites;
-        if suites.is_empty() {
-            return Err(ApiMisuse::QuicRequiresTls13Support.into());
-        }
-
-        if !suites
-            .iter()
-            .any(|scs| scs.quic.is_some())
-        {
-            return Err(ApiMisuse::NoQuicCompatibleCipherSuites.into());
-        }
+        self.config.check_quic()?;
 
         let exts = ClientExtensionsInput {
             transport_parameters: Some(match version {

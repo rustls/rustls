@@ -33,7 +33,7 @@ use crate::time_provider::TimeProvider;
 use crate::verify::ServerVerifier;
 #[cfg(feature = "webpki")]
 use crate::webpki::{self, WebPkiServerVerifier};
-use crate::{DistinguishedName, DynHasher, KeyLog, compress};
+use crate::{DistinguishedName, DynHasher, KeyLog, compress, quic};
 
 /// Common configuration for (typically) all connections made by a program.
 ///
@@ -245,6 +245,16 @@ impl ClientConfig {
     /// extra care.
     pub fn dangerous(&mut self) -> danger::DangerousClientConfig<'_> {
         danger::DangerousClientConfig { cfg: self }
+    }
+
+    /// Check that this configuration can be used for QUIC connections.
+    ///
+    /// QUIC requires TLS 1.3 with a QUIC-compatible `TLS13_AES_128_GCM_SHA256` cipher suite to
+    /// protect initial packets (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>).
+    ///
+    /// These are the same checks made when creating a QUIC client connection.
+    pub fn check_quic(&self) -> Result<quic::Suite, Error> {
+        self.provider().quic_initial()
     }
 
     /// Return the FIPS validation status for connections made with this configuration.
