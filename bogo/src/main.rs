@@ -899,6 +899,9 @@ fn handle_err(opts: &Options, err: Error) -> ! {
         Error::PeerIncompatible(PeerIncompatible::KeyShareExtensionRequired) => {
             quit(":MISSING_KEY_SHARE:")
         }
+        Error::PeerIncompatible(PeerIncompatible::ClientCertificateTypeExtensionRequired) => {
+            quit(":UNKNOWN_CERTIFICATE_TYPE:")
+        }
         Error::PeerIncompatible(PeerIncompatible::IncorrectCertificateTypeExtension) => {
             quit(":UNSUPPORTED_CERTIFICATE:")
         }
