@@ -4401,10 +4401,9 @@ fn negotiated_ciphersuite_server_ignoring_client_preference() {
 }
 
 fn expected_kx_for_version(version: &SupportedProtocolVersion) -> NamedGroup {
-    match (version.version, provider_is_aws_lc_rs(), provider_is_fips()) {
-        (ProtocolVersion::TLSv1_3, true, _) => NamedGroup::X25519MLKEM768,
-        (_, _, true) => NamedGroup::secp256r1,
-        (_, _, _) => NamedGroup::X25519,
+    match (version.version, provider_is_aws_lc_rs()) {
+        (ProtocolVersion::TLSv1_3, true) => NamedGroup::X25519MLKEM768,
+        _ => NamedGroup::secp384r1,
     }
 }
 
@@ -9549,16 +9548,18 @@ fn tls13_packed_handshake() {
 
     // regression test for https://github.com/rustls/rustls/issues/2040
     // (did not affect the buffered api)
-    let client_config = ClientConfig::builder_with_provider(unsafe_plaintext_crypto_provider(
-        provider::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .dangerous()
-    .with_custom_certificate_verifier(Arc::new(MockServerVerifier::rejects_certificate(
-        CertificateError::UnknownIssuer.into(),
-    )))
-    .with_no_client_auth();
+    let client_config =
+        ClientConfig::builder_with_provider(unsafe_plaintext_crypto_provider(CryptoProvider {
+            kx_groups: vec![provider::kx_group::X25519],
+            ..provider::default_provider()
+        }))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(MockServerVerifier::rejects_certificate(
+            CertificateError::UnknownIssuer.into(),
+        )))
+        .with_no_client_auth();
 
     let mut client =
         ClientConnection::new(Arc::new(client_config), server_name("localhost")).unwrap();
@@ -9621,7 +9622,7 @@ fn hybrid_kx_component_share_offered_but_server_chooses_something_else() {
         kt,
         ClientConfig::builder_with_provider(
             CryptoProvider {
-                kx_groups: vec![&FakeHybrid, provider::kx_group::SECP384R1],
+                kx_groups: vec![&FakeHybrid, provider::kx_group::SECP256R1],
                 ..provider::default_provider()
             }
             .into(),
