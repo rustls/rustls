@@ -39,7 +39,7 @@ use rustls_test::{
     server_name, transfer, transfer_altered, unsafe_plaintext_crypto_provider,
 };
 
-use super::{provider, provider_is_aws_lc_rs, provider_is_fips, provider_is_ring};
+use super::{provider, provider_is_fips, provider_is_ring};
 
 #[test]
 fn alpn() {
@@ -1328,10 +1328,9 @@ fn negotiated_ciphersuite_server_ignoring_client_preference() {
 }
 
 fn expected_kx_for_version(version: ProtocolVersion) -> NamedGroup {
-    match (version, provider_is_aws_lc_rs(), provider_is_fips()) {
-        (ProtocolVersion::TLSv1_3, true, _) => NamedGroup::X25519MLKEM768,
-        (_, _, true) => NamedGroup::secp256r1,
-        (_, _, _) => NamedGroup::X25519,
+    match (version, super::provider_is_aws_lc_rs()) {
+        (ProtocolVersion::TLSv1_3, true) => NamedGroup::X25519MLKEM768,
+        _ => NamedGroup::secp384r1,
     }
 }
 
@@ -1909,15 +1908,18 @@ fn tls13_packed_handshake() {
     // regression test for https://github.com/rustls/rustls/issues/2040
     // (did not affect the buffered api)
     let client_config = Arc::new(
-        ClientConfig::builder(unsafe_plaintext_crypto_provider(provider::DEFAULT_PROVIDER))
-            .dangerous()
-            // the recorded server flight staples an OCSP response
-            .with_custom_certificate_verifier(Arc::new(
-                MockServerVerifier::rejects_certificate(CertificateError::UnknownIssuer.into())
-                    .requesting_ocsp_response(),
-            ))
-            .with_no_client_auth()
-            .unwrap(),
+        ClientConfig::builder(unsafe_plaintext_crypto_provider(CryptoProvider {
+            kx_groups: Cow::Owned(vec![provider::kx_group::X25519]),
+            ..provider::DEFAULT_PROVIDER
+        }))
+        .dangerous()
+        // the recorded server flight staples an OCSP response
+        .with_custom_certificate_verifier(Arc::new(
+            MockServerVerifier::rejects_certificate(CertificateError::UnknownIssuer.into())
+                .requesting_ocsp_response(),
+        ))
+        .with_no_client_auth()
+        .unwrap(),
     );
 
     let mut client_output = Vec::new();

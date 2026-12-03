@@ -629,7 +629,7 @@ fn hybrid_kx_component_share_offered_but_server_chooses_something_else() {
     let kt = KeyType::default();
     let client_config = ClientConfig::builder(
         CryptoProvider {
-            kx_groups: Cow::Owned(vec![&FakeHybrid, provider::kx_group::SECP384R1]),
+            kx_groups: Cow::Owned(vec![&FakeHybrid, provider::kx_group::SECP256R1]),
             ..provider::DEFAULT_PROVIDER
         }
         .into(),

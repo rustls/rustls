@@ -207,14 +207,9 @@ fn resumption_combinations() {
 }
 
 fn expected_kx_for_version(version: ProtocolVersion) -> NamedGroup {
-    match (
-        version,
-        super::provider_is_aws_lc_rs(),
-        super::provider_is_fips(),
-    ) {
-        (ProtocolVersion::TLSv1_3, true, _) => NamedGroup::X25519MLKEM768,
-        (_, _, true) => NamedGroup::secp256r1,
-        (_, _, _) => NamedGroup::X25519,
+    match (version, super::provider_is_aws_lc_rs()) {
+        (ProtocolVersion::TLSv1_3, true) => NamedGroup::X25519MLKEM768,
+        _ => NamedGroup::secp384r1,
     }
 }
 
