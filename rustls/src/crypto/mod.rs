@@ -268,6 +268,7 @@ See the documentation of the CryptoProvider type for more information.
             not(feature = "aws_lc_rs"),
             not(feature = "custom-provider")
         ))]
+        #[allow(deprecated)]
         {
             return Some(ring::default_provider());
         }

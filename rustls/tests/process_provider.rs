@@ -29,6 +29,7 @@ fn test_process_provider() {
     }
 }
 
+#[cfg_attr(all(feature = "ring", not(feature = "aws_lc_rs")), expect(deprecated))]
 fn test_explicit_choice_required() {
     assert!(CryptoProvider::get_default().is_none());
     provider::default_provider()

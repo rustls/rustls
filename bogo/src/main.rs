@@ -387,6 +387,7 @@ impl SelectedProvider {
                 }
             }
 
+            #[expect(deprecated)]
             Self::Ring => ring::default_provider(),
         }
     }

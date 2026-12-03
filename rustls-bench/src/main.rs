@@ -982,6 +982,7 @@ impl Provider {
             #[cfg(feature = "post-quantum")]
             Self::PostQuantum => rustls_post_quantum::provider(),
             #[cfg(feature = "ring")]
+            #[expect(deprecated)]
             Self::Ring => rustls::crypto::ring::default_provider(),
             Self::_None => unreachable!(),
         }
