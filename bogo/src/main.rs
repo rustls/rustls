@@ -393,7 +393,14 @@ impl SelectedProvider {
             }
 
             #[expect(deprecated)]
-            Self::Ring => ring::default_provider(),
+            Self::Ring => CryptoProvider {
+                kx_groups: vec![
+                    ring::kx_group::X25519,
+                    ring::kx_group::SECP256R1,
+                    ring::kx_group::SECP384R1,
+                ],
+                ..ring::default_provider()
+            },
         }
     }
 
