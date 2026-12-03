@@ -8,8 +8,8 @@ use std::sync::Arc;
 use num_bigint::BigUint;
 use rustls::crypto::kx::ffdhe::{FFDHE2048, FFDHE3072, FFDHE4096, FfdheGroup};
 use rustls::crypto::kx::{
-    ActiveKeyExchange, KeyExchangeAlgorithm, NamedGroup, SharedSecret, StartedKeyExchange,
-    SupportedKxGroup,
+    ActiveKeyExchange, KeyExchangeAlgorithm, NamedGroup, SendKeyShare, SharedSecret,
+    StartedKeyExchange, SupportedKxGroup,
 };
 use rustls::crypto::{CipherSuite, CipherSuiteCommon, CryptoProvider};
 use rustls::enums::ProtocolVersion;
@@ -272,7 +272,8 @@ fn ffdhe_provider() -> CryptoProvider {
     }
 }
 
-static FFDHE_KX_GROUPS: &[&dyn SupportedKxGroup] = &[&FFDHE2048_KX_GROUP, &FFDHE3072_KX_GROUP];
+static FFDHE_KX_GROUPS: &[&dyn SupportedKxGroup] =
+    &[&SendKeyShare(&FFDHE2048_KX_GROUP), &FFDHE3072_KX_GROUP];
 
 const FFDHE2048_KX_GROUP: FfdheKxGroup = FfdheKxGroup(NamedGroup::FFDHE2048, FFDHE2048);
 const FFDHE3072_KX_GROUP: FfdheKxGroup = FfdheKxGroup(NamedGroup::FFDHE3072, FFDHE3072);

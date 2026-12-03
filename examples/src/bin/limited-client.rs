@@ -8,6 +8,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 
 use rustls::crypto::CryptoProvider;
+use rustls::crypto::kx::SendKeyShare;
 use rustls::{ClientConfig, RootCertStore, VecInput};
 use rustls_aws_lc_rs as provider;
 use rustls_util::Stream;
@@ -68,6 +69,6 @@ fn main() {
 const PROVIDER: CryptoProvider = CryptoProvider {
     tls12_cipher_suites: Cow::Borrowed(&[]),
     tls13_cipher_suites: Cow::Borrowed(&[provider::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256]),
-    kx_groups: Cow::Borrowed(&[provider::kx_group::X25519]),
+    kx_groups: Cow::Borrowed(&[&SendKeyShare(provider::kx_group::X25519)]),
     ..provider::DEFAULT_PROVIDER
 };

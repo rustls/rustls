@@ -1564,7 +1564,7 @@ fn hybrid_kx_component_share_offered_if_supported_separately() {
 #[test]
 fn hybrid_kx_component_share_not_offered_unless_supported_separately() {
     let provider = CryptoProvider {
-        kx_groups: Cow::Owned(vec![FAKE_HYBRID as _]),
+        kx_groups: Cow::Borrowed(&[&kx::SendKeyShare(FAKE_HYBRID)]),
         ..HYBRID_PROVIDER
     };
     let ch = client_hello_sent_for_config(
@@ -1589,7 +1589,7 @@ fn hybrid_kx_component_not_offered_after_hrr_but_server_chooses_it() {
     // The hybrid group is not the first preference, so the initial hello
     // carries only the classical group's share.
     let provider = CryptoProvider {
-        kx_groups: Cow::Owned(vec![FAKE_KX_GROUP, FAKE_HYBRID as _]),
+        kx_groups: Cow::Borrowed(&[&kx::SendKeyShare(FAKE_KX_GROUP), FAKE_HYBRID]),
         ..HYBRID_PROVIDER
     };
     let config = ClientConfig::builder(provider.into())
@@ -1683,7 +1683,10 @@ fn client_hello_in(flight: &[u8]) -> ClientHelloPayload {
 }
 
 const HYBRID_PROVIDER: CryptoProvider = CryptoProvider {
-    kx_groups: Cow::Borrowed(&[FAKE_HYBRID, FAKE_KX_GROUP]),
+    kx_groups: Cow::Borrowed(&[
+        &kx::SendKeyShare(FAKE_HYBRID),
+        &kx::SendKeyShare(FAKE_KX_GROUP),
+    ]),
     ..TEST_PROVIDER
 };
 

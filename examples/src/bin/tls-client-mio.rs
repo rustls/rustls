@@ -29,7 +29,7 @@ use std::{process, str};
 use clap::Parser;
 use mio::net::TcpStream;
 use rustls::client::Tls12Resumption;
-use rustls::crypto::kx::SupportedKxGroup;
+use rustls::crypto::kx::{SendKeyShare, SupportedKxGroup};
 use rustls::crypto::{CryptoProvider, Identity};
 use rustls::enums::{ApplicationProtocol, ProtocolVersion};
 use rustls::pki_types::pem::PemObject;
@@ -301,6 +301,11 @@ impl Args {
                 items
                     .iter()
                     .map(|kx| find_key_exchange(kx))
+                    .enumerate()
+                    .map(|(i, group)| match i {
+                        0 => Box::leak(Box::new(SendKeyShare(group))),
+                        _ => group,
+                    })
                     .collect::<Vec<&'static dyn SupportedKxGroup>>(),
             ),
         };

@@ -6,14 +6,17 @@ use ring::agreement;
 use ring::rand::SystemRandom;
 use rustls::crypto::GetRandomFailed;
 use rustls::crypto::kx::{
-    ActiveKeyExchange, NamedGroup, SharedSecret, StartedKeyExchange, SupportedKxGroup,
+    ActiveKeyExchange, NamedGroup, SendKeyShare, SharedSecret, StartedKeyExchange, SupportedKxGroup,
 };
 use rustls::error::{Error, PeerMisbehaved};
 
 /// A list of the default key exchange groups supported by this provider.
-pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = ALL_KX_GROUPS;
+pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] =
+    &[&SendKeyShare(SECP384R1), X25519, SECP256R1];
 
 /// A list of all the key exchange groups supported by this provider.
+///
+/// None of these are marked with [`SendKeyShare`].
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[SECP384R1, X25519, SECP256R1];
 
 /// A key-exchange group supported by *ring*.

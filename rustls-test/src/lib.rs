@@ -11,7 +11,7 @@ use rustls::client::{
 use rustls::crypto::cipher::{
     EncodableVersion, InboundOpaque, Payload, Record, RecordDecrypter, RecordEncrypter,
 };
-use rustls::crypto::kx::{NamedGroup, SupportedKxGroup};
+use rustls::crypto::kx::{NamedGroup, SendKeyShare, StartedKeyExchange, SupportedKxGroup};
 use rustls::crypto::{
     CipherSuite, Credentials, CryptoProvider, Identity, InconsistentKeys, SelectedCredential,
     SignatureScheme, SigningKey, SingleCredential, VerifiedIdentity, WebPkiSupportedAlgorithms,
@@ -788,11 +788,31 @@ pub fn make_client_config(kt: KeyType, provider: &CryptoProvider) -> ClientConfi
     ClientConfig::builder(provider.clone().into()).finish(kt)
 }
 
+/// Makes a client that sends a key share for the first of `kx_groups`, unless others are marked.
 pub fn make_client_config_with_kx_groups(
     kt: KeyType,
-    kx_groups: Vec<&'static dyn SupportedKxGroup>,
+    mut kx_groups: Vec<&'static dyn SupportedKxGroup>,
     provider: &CryptoProvider,
 ) -> ClientConfig {
+    if let Some(first) = kx_groups.first_mut() {
+        let name = first.name();
+        let started = first.start().unwrap();
+        let component = match &started {
+            StartedKeyExchange::Hybrid(hybrid) => Some(hybrid.component().0),
+            _ => None,
+        };
+        if !kx_groups
+            .iter()
+            .any(|group| group.send_key_share())
+        {
+            for group in &mut kx_groups {
+                if group.name() == name || Some(group.name()) == component {
+                    *group = Box::leak(Box::new(SendKeyShare(*group)));
+                }
+            }
+        }
+    }
+
     ClientConfig::builder(
         CryptoProvider {
             kx_groups: Cow::Owned(kx_groups),

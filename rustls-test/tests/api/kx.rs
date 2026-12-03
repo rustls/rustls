@@ -10,8 +10,8 @@ use std::sync::{Arc, OnceLock};
 use rustls::client::Resumption;
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::kx::{
-    ActiveKeyExchange, HybridKeyExchange, NamedGroup, SharedSecret, StartedKeyExchange,
-    SupportedKxGroup,
+    ActiveKeyExchange, HybridKeyExchange, NamedGroup, SendKeyShare, SharedSecret,
+    StartedKeyExchange, SupportedKxGroup,
 };
 use rustls::enums::{ContentType, ProtocolVersion};
 use rustls::error::{AlertDescription, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
@@ -629,7 +629,10 @@ fn hybrid_kx_component_share_offered_but_server_chooses_something_else() {
     let kt = KeyType::default();
     let client_config = ClientConfig::builder(
         CryptoProvider {
-            kx_groups: Cow::Owned(vec![&FakeHybrid, provider::kx_group::SECP256R1]),
+            kx_groups: Cow::Borrowed(&[
+                &SendKeyShare(&FakeHybrid),
+                &SendKeyShare(provider::kx_group::SECP256R1),
+            ]),
             ..provider::DEFAULT_PROVIDER
         }
         .into(),

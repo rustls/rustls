@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::{env, process};
 
 use base64::prelude::{BASE64_STANDARD, Engine};
-use rustls::crypto::kx::NamedGroup;
+use rustls::crypto::kx::{NamedGroup, SendKeyShare, StartedKeyExchange, SupportedKxGroup};
 use rustls::crypto::{CryptoProvider, SignatureScheme};
 use rustls::enums::ProtocolVersion;
 use rustls::pki_types::{EchConfigListBytes, ServerName};
@@ -257,6 +257,12 @@ impl Options {
                     .position(|group| *group == kxg.name())
             });
         }
+
+        send_first_key_share(
+            provider.kx_groups.to_mut(),
+            self.selected_provider
+                .marked_kx_groups(),
+        );
 
         match (self.tls12_supported(), self.tls13_supported()) {
             (true, true) => provider,
@@ -791,4 +797,29 @@ fn decode_hex(hex: &str) -> Vec<u8> {
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
         .inspect(|x| println!("item {x:?}"))
         .collect()
+}
+
+/// Sends a key share for the first group, plus its component if that is a hybrid.
+fn send_first_key_share(
+    groups: &mut [&'static dyn SupportedKxGroup],
+    marked: &'static [SendKeyShare],
+) {
+    let Some(first) = groups.first() else {
+        return;
+    };
+
+    let name = first.name();
+    let component = match first.start().unwrap() {
+        StartedKeyExchange::Hybrid(hybrid) => Some(hybrid.component().0),
+        _ => None,
+    };
+
+    for group in groups {
+        if group.name() == name || Some(group.name()) == component {
+            *group = marked
+                .iter()
+                .find(|marked| marked.name() == group.name())
+                .expect("group missing from `marked_kx_groups()`");
+        }
+    }
 }

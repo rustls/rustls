@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use rustls::client::Resumption;
+use rustls::crypto::kx::SendKeyShare;
 use rustls::crypto::{CipherSuite, CryptoProvider};
 use rustls::enums::{HandshakeType, ProtocolVersion};
 use rustls::error::{
@@ -1691,7 +1692,7 @@ const NO_QUIC_256_PROVIDER: CryptoProvider = CryptoProvider {
         provider::cipher_suite::TLS13_AES_128_GCM_SHA256,
         TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC,
     ]),
-    kx_groups: Cow::Borrowed(&[provider::kx_group::SECP256R1]),
+    kx_groups: Cow::Borrowed(&[&SendKeyShare(provider::kx_group::SECP256R1)]),
     ..provider::DEFAULT_PROVIDER
 };
 

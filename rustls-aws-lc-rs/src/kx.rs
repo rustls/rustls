@@ -7,8 +7,8 @@ use aws_lc_rs::{agreement, kem};
 use pki_types::FipsStatus;
 use rustls::crypto::GetRandomFailed;
 use rustls::crypto::kx::{
-    ActiveKeyExchange, CompletedKeyExchange, Hybrid, HybridLayout, NamedGroup, SharedSecret,
-    StartedKeyExchange, SupportedKxGroup,
+    ActiveKeyExchange, CompletedKeyExchange, Hybrid, HybridLayout, NamedGroup, SendKeyShare,
+    SharedSecret, StartedKeyExchange, SupportedKxGroup,
 };
 use rustls::error::{Error, PeerMisbehaved};
 
@@ -17,14 +17,16 @@ use rustls::error::{Error, PeerMisbehaved};
 /// This does not contain MLKEM768; by default MLKEM768 is only offered
 /// in hybrid with X25519.
 pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
-    X25519MLKEM768,
+    &SendKeyShare(X25519MLKEM768),
     SECP384R1,
     #[cfg(not(feature = "fips"))]
-    X25519,
+    &SendKeyShare(X25519),
     SECP256R1,
 ];
 
 /// A list of all the key exchange groups supported by this provider.
+///
+/// None of these are marked with [`SendKeyShare`].
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     X25519MLKEM768,
     SECP256R1MLKEM768,

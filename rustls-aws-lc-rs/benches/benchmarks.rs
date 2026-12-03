@@ -5,8 +5,8 @@ use std::sync::Arc;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::kx::{
-    ActiveKeyExchange, HybridKeyExchange, NamedGroup, SharedSecret, StartedKeyExchange,
-    SupportedKxGroup,
+    ActiveKeyExchange, HybridKeyExchange, NamedGroup, SendKeyShare, SharedSecret,
+    StartedKeyExchange, SupportedKxGroup,
 };
 use rustls::{ClientConfig, Error, RootCertStore};
 use rustls_aws_lc_rs::DEFAULT_PROVIDER;
@@ -133,9 +133,9 @@ fn do_client_hello(config: &Arc<ClientConfig>) -> usize {
 
 fn separate_provider() -> CryptoProvider {
     const KX_GROUPS: &[&'static dyn SupportedKxGroup] = &[
-        &SeparateX25519Mlkem768,
+        &SendKeyShare(&SeparateX25519Mlkem768),
         MLKEM768,
-        X25519,
+        &SendKeyShare(X25519),
         rustls_aws_lc_rs::kx_group::SECP256R1,
         rustls_aws_lc_rs::kx_group::SECP384R1,
     ];

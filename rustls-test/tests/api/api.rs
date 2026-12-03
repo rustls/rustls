@@ -13,7 +13,7 @@ use pki_types::{DnsName, FipsStatus, SubjectPublicKeyInfoDer, UnixTime};
 use provider::cipher_suite;
 use rustls::client::{EchConfig, EchGreaseConfig, EchMode, EchStatus, Resumption};
 use rustls::crypto::cipher::{EncodableVersion, Payload, Record};
-use rustls::crypto::kx::NamedGroup;
+use rustls::crypto::kx::{NamedGroup, SendKeyShare};
 use rustls::crypto::{
     CipherSuite, Credentials, CryptoProvider, Identity, InconsistentKeys, SelectedCredential,
     SignatureScheme, Signer, SigningKey,
@@ -1909,7 +1909,7 @@ fn tls13_packed_handshake() {
     // (did not affect the buffered api)
     let client_config = Arc::new(
         ClientConfig::builder(unsafe_plaintext_crypto_provider(CryptoProvider {
-            kx_groups: Cow::Owned(vec![provider::kx_group::X25519]),
+            kx_groups: Cow::Borrowed(&[&SendKeyShare(provider::kx_group::X25519)]),
             ..provider::DEFAULT_PROVIDER
         }))
         .dangerous()
@@ -2100,7 +2100,7 @@ fn client_connection_rejects_record_containing_subsequent_messages() {
     let (mut client, _, buf) = make_pair(
         KeyType::default(),
         &CryptoProvider {
-            kx_groups: Cow::Owned(vec![provider::kx_group::SECP256R1]),
+            kx_groups: Cow::Borrowed(&[&SendKeyShare(provider::kx_group::SECP256R1)]),
             ..provider::DEFAULT_PROVIDER
         },
     );

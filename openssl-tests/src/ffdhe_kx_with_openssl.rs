@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::{fs, str, thread};
 
 use openssl::ssl::{SslAcceptor, SslConnector, SslFiletype, SslMethod};
+use rustls::crypto::kx::SendKeyShare;
 use rustls::crypto::{CryptoProvider, Identity};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -228,7 +229,7 @@ fn load_private_key() -> PrivateKeyDer<'static> {
 const FFDHE_PROVIDER: CryptoProvider = CryptoProvider {
     tls12_cipher_suites: Cow::Borrowed(&[&ffdhe::TLS_DHE_RSA_WITH_AES_128_GCM_SHA256]),
     tls13_cipher_suites: Cow::Borrowed(&[provider::cipher_suite::TLS13_AES_128_GCM_SHA256]),
-    kx_groups: Cow::Borrowed(&[FFDHE2048_GROUP]),
+    kx_groups: Cow::Borrowed(&[&SendKeyShare(FFDHE2048_GROUP)]),
     ..provider::DEFAULT_PROVIDER
 };
 
