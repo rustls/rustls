@@ -239,6 +239,11 @@ impl Options {
             provider
                 .kx_groups
                 .retain(|kxg| groups.contains(&kxg.name()));
+            provider.kx_groups.sort_by_key(|kxg| {
+                groups
+                    .iter()
+                    .position(|group| *group == kxg.name())
+            });
         }
 
         if !matches!(self.selected_provider, SelectedProvider::Ring)
