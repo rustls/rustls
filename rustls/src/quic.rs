@@ -198,17 +198,7 @@ mod connection {
             params: Vec<u8>,
             alpn_protocols: Vec<Vec<u8>>,
         ) -> Result<Self, Error> {
-            if !config.supports_version(ProtocolVersion::TLSv1_3, Protocol::Quic) {
-                return Err(Error::General(
-                    "TLS 1.3 support is required for QUIC".into(),
-                ));
-            }
-
-            if !config.supports_protocol(Protocol::Quic) {
-                return Err(Error::General(
-                    "at least one ciphersuite must support QUIC".into(),
-                ));
-            }
+            config.check_quic()?;
 
             let exts = ClientExtensionsInput {
                 transport_parameters: Some(match quic_version {
