@@ -28,6 +28,7 @@ pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     X25519MLKEM768,
     SECP256R1MLKEM768,
+    SECP384R1MLKEM1024,
     SECP384R1,
     X25519,
     SECP256R1,
@@ -61,6 +62,21 @@ pub static SECP256R1MLKEM768: &dyn SupportedKxGroup = &Hybrid {
         classical_share_len: SECP256R1_LEN,
         post_quantum_client_share_len: MLKEM768_ENCAP_LEN,
         post_quantum_server_share_len: MLKEM768_CIPHERTEXT_LEN,
+        post_quantum_first: false,
+    },
+};
+
+/// This is the [SECP384R1MLKEM1024] key exchange.
+///
+/// [SECP384R1MLKEM1024]: <https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/>
+pub static SECP384R1MLKEM1024: &dyn SupportedKxGroup = &Hybrid {
+    classical: SECP384R1,
+    post_quantum: MLKEM1024,
+    name: NamedGroup::secp384r1MLKEM1024,
+    layout: HybridLayout {
+        classical_share_len: SECP384R1_LEN,
+        post_quantum_client_share_len: MLKEM1024_ENCAP_LEN,
+        post_quantum_server_share_len: MLKEM1024_CIPHERTEXT_LEN,
         post_quantum_first: false,
     },
 };
@@ -170,8 +186,11 @@ impl ActiveKeyExchange for Active {
 
 const X25519_LEN: usize = 32;
 const SECP256R1_LEN: usize = 65;
+const SECP384R1_LEN: usize = 97;
 const MLKEM768_CIPHERTEXT_LEN: usize = 1088;
 const MLKEM768_ENCAP_LEN: usize = 1184;
+const MLKEM1024_CIPHERTEXT_LEN: usize = 1568;
+const MLKEM1024_ENCAP_LEN: usize = 1568;
 
 /// A key-exchange group supported by *ring*.
 struct KxGroup {

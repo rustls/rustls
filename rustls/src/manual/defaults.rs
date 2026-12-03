@@ -27,7 +27,7 @@ X25519 alone was previously preferred by default by rustls, and tends to have
 higher quality implementations than other elliptic curves.
 ML-KEM-768 was standardized by NIST in [FIPS203].
 
-MLKEM768, MLKEM1024, and [SECP256R1MLKEM768][RFC10024] are available separately,
+MLKEM768, MLKEM1024, [SECP256R1MLKEM768][RFC10024] and [SECP384R1MLKEM1024][RFC10024] are available separately,
 but are not currently enabled by default out of conservatism/minimalism.
 
 [^1]: meaning: a construction that runs a classical and post-quantum
