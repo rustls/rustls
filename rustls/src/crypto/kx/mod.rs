@@ -530,13 +530,14 @@ pub struct CompletedKeyExchange {
 }
 
 enum_builder! {
-    /// The `NamedGroup` TLS protocol enum.  Values in this enum are taken
-    /// from the various RFCs covering TLS, and are listed by IANA.
+    /// A TLS key exchange group identifier from the [IANA TLS Supported Groups registry].
     ///
     /// This enum is used for recognizing key exchange groups advertised
     /// by a peer during a TLS handshake. It is **not** a list of groups that
     /// Rustls supports. The supported groups are determined via the
     /// [`CryptoProvider`][crate::crypto::CryptoProvider] interface.
+    ///
+    /// [IANA TLS Supported Groups registry]: https://www.iana.org/assignments/tls-parameters#tls-parameters-8
     pub struct NamedGroup(pub u16);
 
     enum NamedGroupName {
@@ -564,6 +565,10 @@ enum_builder! {
         MLKEM768 => 0x0201,
         /// <https://datatracker.ietf.org/doc/draft-ietf-tls-mlkem/>
         MLKEM1024 => 0x0202,
+        /// <https://datatracker.ietf.org/doc/draft-rosomakho-tls-ecdhe-mlkem512/>
+        secp256r1MLKEM512 => 0x11e9,
+        /// <https://datatracker.ietf.org/doc/draft-rosomakho-tls-ecdhe-mlkem512/>
+        MLKEM512X25519 => 0x11ea,
         /// <https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/>
         secp256r1MLKEM768 => 0x11eb,
         /// <https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/>
@@ -588,16 +593,18 @@ impl NamedGroup {
             ProtocolVersion::TLSv1_3 => true,
             _ => !matches!(
                 *self,
-                Self::MLKEM512
-                    | Self::MLKEM768
-                    | Self::MLKEM1024
-                    | Self::X25519MLKEM768
-                    | Self::secp256r1MLKEM768
-                    | Self::secp384r1MLKEM1024
-                    | Self::brainpoolP256r1tls13
+                Self::brainpoolP256r1tls13
                     | Self::brainpoolP384r1tls13
                     | Self::brainpoolP512r1tls13
                     | Self::curveSM2
+                    | Self::MLKEM512
+                    | Self::MLKEM768
+                    | Self::MLKEM1024
+                    | Self::secp256r1MLKEM512
+                    | Self::MLKEM512X25519
+                    | Self::secp256r1MLKEM768
+                    | Self::X25519MLKEM768
+                    | Self::secp384r1MLKEM1024
             ),
         }
     }
@@ -668,8 +675,8 @@ pub enum KeyExchangeAlgorithm {
 mod tests {
     use std::vec;
 
-    use super::{NamedGroup, SharedSecret};
-    use crate::msgs::test_enum16;
+    use super::{NamedGroup, ProtocolVersion, SharedSecret};
+    use crate::msgs::{Codec, test_enum16};
 
     #[test]
     fn test_shared_secret_strip_leading_zeros() {
@@ -692,5 +699,18 @@ mod tests {
     #[test]
     fn test_enums() {
         test_enum16::<NamedGroup>(NamedGroup::secp256r1, NamedGroup::FFDHE8192);
+    }
+
+    #[test]
+    fn mlkem512_hybrid_groups_require_tls13() {
+        for (wire, group) in [
+            ([0x11, 0xe9], NamedGroup::secp256r1MLKEM512),
+            ([0x11, 0xea], NamedGroup::MLKEM512X25519),
+        ] {
+            let decoded = NamedGroup::read_bytes(&wire).unwrap();
+            assert_eq!(decoded, group);
+            assert!(!decoded.usable_for_version(ProtocolVersion::TLSv1_2));
+            assert!(decoded.usable_for_version(ProtocolVersion::TLSv1_3));
+        }
     }
 }
