@@ -647,7 +647,10 @@ impl SelectedProvider {
                 // this includes rustls-post-quantum, which just returns an altered
                 // version of `aws_lc_rs::default_provider()`
                 CryptoProvider {
-                    kx_groups: Cow::Borrowed(rustls_aws_lc_rs::ALL_KX_GROUPS),
+                    kx_groups: AWS_LC_RS_KX_GROUPS
+                        .iter()
+                        .map(|group| group.0)
+                        .collect(),
                     tls12_cipher_suites: Cow::Borrowed(rustls_aws_lc_rs::ALL_TLS12_CIPHER_SUITES),
                     tls13_cipher_suites: Cow::Borrowed(rustls_aws_lc_rs::ALL_TLS13_CIPHER_SUITES),
                     signature_verification_algorithms: SUPPORTED_SIG_ALGS,

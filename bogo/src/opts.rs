@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::{env, process};
 
 use base64::prelude::{BASE64_STANDARD, Engine};
-use rustls::crypto::kx::{NamedGroup, SendKeyShare, StartedKeyExchange, SupportedKxGroup};
+use rustls::crypto::kx::{NamedGroup, SendKeyShare, SupportedKxGroup};
 use rustls::crypto::{CryptoProvider, SignatureScheme};
 use rustls::enums::ProtocolVersion;
 use rustls::pki_types::{EchConfigListBytes, ServerName};
@@ -258,7 +258,7 @@ impl Options {
             });
         }
 
-        send_first_key_share(
+        send_preferred_key_shares(
             provider.kx_groups.to_mut(),
             self.selected_provider
                 .marked_kx_groups(),
@@ -799,27 +799,47 @@ fn decode_hex(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Sends a key share for the first group, plus its component if that is a hybrid.
-fn send_first_key_share(
+/// Sends key shares for the first post-quantum group and the first classical group.
+///
+/// This matches the default behaviour of BoringSSL, which the bogo tests expect.
+fn send_preferred_key_shares(
     groups: &mut [&'static dyn SupportedKxGroup],
     marked: &'static [SendKeyShare],
 ) {
-    let Some(first) = groups.first() else {
-        return;
+    let is_post_quantum = |name: &NamedGroup| {
+        matches!(
+            *name,
+            NamedGroup::MLKEM512
+                | NamedGroup::MLKEM768
+                | NamedGroup::MLKEM1024
+                | NamedGroup::X25519MLKEM768
+                | NamedGroup::secp256r1MLKEM768
+                | NamedGroup::secp384r1MLKEM1024
+        )
     };
 
-    let name = first.name();
-    let component = match first.start().unwrap() {
-        StartedKeyExchange::Hybrid(hybrid) => Some(hybrid.component().0),
-        _ => None,
-    };
+    let names = groups
+        .iter()
+        .map(|group| group.name())
+        .collect::<Vec<_>>();
+    let chosen = [
+        names
+            .iter()
+            .find(|name| is_post_quantum(name)),
+        names
+            .iter()
+            .find(|name| !is_post_quantum(name)),
+    ];
 
     for group in groups {
-        if group.name() == name || Some(group.name()) == component {
-            *group = marked
-                .iter()
-                .find(|marked| marked.name() == group.name())
-                .expect("group missing from `marked_kx_groups()`");
-        }
+        let name = group.name();
+        let marked = marked
+            .iter()
+            .find(|marked| marked.name() == name)
+            .expect("group missing from `marked_kx_groups()`");
+        *group = match chosen.contains(&Some(&name)) {
+            true => marked,
+            false => marked.0,
+        };
     }
 }
