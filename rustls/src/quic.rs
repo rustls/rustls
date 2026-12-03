@@ -283,7 +283,7 @@ mod connection {
             quic_version: Version,
             params: Vec<u8>,
         ) -> Result<Self, Error> {
-            config.check_quic()?;
+            config.quic_initial_suite()?;
 
             let exts = ServerExtensionsInput {
                 transport_parameters: Some(match quic_version {

@@ -6079,17 +6079,24 @@ mod test_quic {
     fn test_quic_server_config_check() {
         let kt = KeyType::Ed25519;
         let provider = provider::default_provider();
+        let server_config =
+            make_server_config_with_versions(kt, &[&rustls::version::TLS13], &provider);
         assert_eq!(
-            make_server_config_with_versions(kt, &[&rustls::version::TLS13], &provider)
-                .check_quic(),
-            Ok(())
+            server_config
+                .quic_initial_suite()
+                .unwrap()
+                .suite
+                .common
+                .suite,
+            CipherSuite::TLS13_AES_128_GCM_SHA256
         );
 
         #[cfg(feature = "tls12")]
         assert_eq!(
             make_server_config_with_versions(kt, &[&rustls::version::TLS12], &provider)
-                .check_quic(),
-            Err(Error::General(
+                .quic_initial_suite()
+                .err(),
+            Some(Error::General(
                 "TLS 1.3 support is required for QUIC".into()
             ))
         );
@@ -6099,8 +6106,10 @@ mod test_quic {
             ..provider::default_provider()
         };
         assert_eq!(
-            make_server_config(kt, &no_quic_provider).check_quic(),
-            Err(Error::General(
+            make_server_config(kt, &no_quic_provider)
+                .quic_initial_suite()
+                .err(),
+            Some(Error::General(
                 "a QUIC-compatible TLS13_AES_128_GCM_SHA256 is required for initial packets".into()
             ))
         );
@@ -6110,8 +6119,10 @@ mod test_quic {
             ..provider::default_provider()
         };
         assert_eq!(
-            make_server_config(kt, &aes_256_provider).check_quic(),
-            Err(Error::General(
+            make_server_config(kt, &aes_256_provider)
+                .quic_initial_suite()
+                .err(),
+            Some(Error::General(
                 "a QUIC-compatible TLS13_AES_128_GCM_SHA256 is required for initial packets".into()
             ))
         );
@@ -6119,8 +6130,8 @@ mod test_quic {
         let mut server_config = make_server_config(kt, &provider);
         server_config.max_early_data_size = 5;
         assert_eq!(
-            server_config.check_quic(),
-            Err(Error::General(
+            server_config.quic_initial_suite().err(),
+            Some(Error::General(
                 "QUIC sessions must set a max early data of 0 or 2^32-1".into()
             ))
         );
