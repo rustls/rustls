@@ -936,7 +936,7 @@ fn emit_client_hello_for_retry(
                 psks.push((&**key_schedule, PskKind::Resumption));
             }
             for psk in &external_psks {
-                psks.push((psk.key_schedule(), PskKind::Imported));
+                psks.push((psk.key_schedule(), psk.kind()));
             }
             tls13::fill_in_psk_binders(&psks, &transcript_buffer, &mut chp);
             resuming

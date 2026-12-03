@@ -198,8 +198,9 @@ pub struct ClientConfig {
 
     /// External pre-shared keys to offer in TLS1.3 handshakes.
     ///
-    /// Each is imported according to [RFC 9258], and offered for every hash
-    /// function of the TLS1.3 cipher suites in the [`CryptoProvider`].  If the
+    /// An imported PSK is imported according to [RFC 9258], and offered for every
+    /// hash function of the TLS1.3 cipher suites in the [`CryptoProvider`].  A plain
+    /// PSK is offered for its own hash function only.  If the
     /// server selects one, both peers authenticate with it instead of with
     /// certificates.  Otherwise, the server's certificate is verified as usual.
     ///

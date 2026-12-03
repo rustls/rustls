@@ -1,6 +1,7 @@
 //! Key schedule maintenance for TLS1.3
 
 use alloc::boxed::Box;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Deref;
 
@@ -147,6 +148,7 @@ impl KeyScheduleEarly {
             .ks
             .derive_for_empty_hash(match kind {
                 PskKind::Resumption => SecretKind::ResumptionPskBinderKey,
+                PskKind::External => SecretKind::ExternalPskBinderKey,
                 PskKind::Imported => SecretKind::ImportedPskBinderKey,
             });
         self.ks
@@ -186,25 +188,35 @@ impl KeyScheduleEarly {
 pub(crate) enum PskKind {
     /// Established by a `NewSessionTicket` in a previous connection.
     Resumption,
+    /// A plain external PSK, used without importing it.
+    External,
     /// An external PSK, imported according to RFC 9258.
     Imported,
 }
 
-/// An external PSK, imported for use with TLS1.3 and one hash function.
+/// An external PSK, ready to be offered or accepted with the cipher suites of one
+/// hash function.
 ///
-/// See [RFC 9258 section 4](https://www.rfc-editor.org/info/rfc9258#section-4).
-pub(crate) struct ImportedPsk {
-    /// The encoded `ImportedIdentity`, which is offered as the PSK identity.
+/// A plain PSK is used as-is.  An imported PSK is imported as described in
+/// [RFC 9258 section 4](https://www.rfc-editor.org/info/rfc9258#section-4).
+pub(crate) struct OfferablePsk {
+    /// The PSK identity, as offered in the `pre_shared_key` extension: for an
+    /// imported PSK, the encoded `ImportedIdentity`.
     pub(crate) identity: Vec<u8>,
-    /// The imported PSK, `ipskx`.
-    pub(crate) secret: OkmBlock,
+    /// The TLS1.3 PSK, which is input to the key schedule: for an imported PSK,
+    /// the imported PSK `ipskx`.
+    pub(crate) secret: Zeroizing<Vec<u8>>,
+    /// Determines the label used to derive the binder key.
+    pub(crate) kind: PskKind,
 }
 
-impl ImportedPsk {
-    /// Imports `psk` for use with cipher suites that have the same hash function as `target`.
+impl OfferablePsk {
+    /// Prepares `psk` for use with cipher suites that have the same hash function as `target`.
     ///
-    /// Returns `None` if there is no KDF identifier for the hash function of `target`,
-    /// or if no TLS1.3 cipher suite in `provider` has the hash function of `psk`.
+    /// Returns `None` if `psk` cannot be used with `target`.  A plain PSK needs `target`
+    /// to have its own hash function.  An imported PSK needs a KDF identifier for the
+    /// hash function of `target`, and a TLS1.3 cipher suite in `provider` with the hash
+    /// function of `psk`.
     pub(crate) fn new(
         psk: &ExternalPsk,
         target: &Tls13CipherSuite,
@@ -212,6 +224,14 @@ impl ImportedPsk {
     ) -> Option<Self> {
         let target_hash = target.common.hash_provider;
         let identity = Self::identity(psk, target_hash.algorithm())?;
+
+        if !psk.is_imported() {
+            return Some(Self {
+                identity,
+                secret: Zeroizing::new(psk.key().to_vec()),
+                kind: PskKind::External,
+            });
+        }
 
         // The import uses the hash function associated with `psk`, which may differ
         // from that of `target`.
@@ -226,8 +246,7 @@ impl ImportedPsk {
             .extract_from_secret(None, psk.key());
 
         // ipskx = HKDF-Expand-Label(epskx, "derived psk", Hash(ImportedIdentity), L)
-        let mut ipskx = Zeroizing::new([0u8; OkmBlock::MAX_LEN]);
-        let ipskx = &mut ipskx[..target_hash.output_len()];
+        let mut ipskx = Zeroizing::new(vec![0u8; target_hash.output_len()]);
         hkdf_expand_label_slice(
             epskx.as_ref(),
             Label::fixed(b"derived psk"),
@@ -236,20 +255,28 @@ impl ImportedPsk {
                 .hash_provider
                 .hash(&identity)
                 .as_ref(),
-            ipskx,
+            &mut ipskx,
         )
         .ok()?;
 
         Some(Self {
             identity,
-            secret: OkmBlock::new(ipskx),
+            secret: ipskx,
+            kind: PskKind::Imported,
         })
     }
 
-    /// The encoded `ImportedIdentity` of `psk` imported for `target_hash`.
+    /// The identity offered for `psk` with cipher suites of `target_hash`: for an
+    /// imported PSK, its encoded `ImportedIdentity`.
     ///
-    /// Returns `None` if there is no KDF identifier for `target_hash`.
+    /// Returns `None` if `psk` cannot be offered for `target_hash`: if it is a plain
+    /// PSK with another hash function, or an imported PSK and there is no KDF
+    /// identifier for `target_hash`.
     pub(crate) fn identity(psk: &ExternalPsk, target_hash: HashAlgorithm) -> Option<Vec<u8>> {
+        if !psk.is_imported() {
+            return (target_hash == psk.hash()).then(|| psk.identity().to_vec());
+        }
+
         let target_kdf = match target_hash {
             HashAlgorithm::SHA256 => KdfIdentifier::HKDF_SHA256,
             HashAlgorithm::SHA384 => KdfIdentifier::HKDF_SHA384,
@@ -280,7 +307,7 @@ impl ImportedPsk {
 ///          v
 /// PSK -> HKDF-Extract = Early Secret
 ///          |
-///          +-----> Derive-Secret(., "ext binder" | "res binder", "")
+///          +-----> Derive-Secret(., "ext binder" | "res binder" | "imp binder", "")
 ///          |                     = binder_key
 ///          |
 ///          +-----> Derive-Secret(., "c e traffic", ClientHello)
@@ -980,6 +1007,7 @@ impl KeySchedule {
     /// where `kind` is `Label`.
     ///
     /// Useful only for the following `SecretKind`s:
+    /// - `SecretKind::ExternalPskBinderKey`
     /// - `SecretKind::ImportedPskBinderKey`
     /// - `SecretKind::ResumptionPskBinderKey`
     /// - `SecretKind::DerivedSecret`
@@ -1249,6 +1277,7 @@ pub(crate) fn server_ech_hrr_confirmation_secret(
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SecretKind {
     ResumptionPskBinderKey,
+    ExternalPskBinderKey,
     ImportedPskBinderKey,
     ClientEarlyTrafficSecret,
     EarlyExporterMasterSecret,
@@ -1268,6 +1297,8 @@ impl SecretKind {
         use self::SecretKind::*;
         match self {
             ResumptionPskBinderKey => Label::fixed(b"res binder"),
+            ExternalPskBinderKey => Label::fixed(b"ext binder"),
+            // https://www.rfc-editor.org/info/rfc9258#section-4.2
             ImportedPskBinderKey => Label::fixed(b"imp binder"),
             ClientEarlyTrafficSecret => Label::fixed(b"c e traffic"),
             EarlyExporterMasterSecret => Label::fixed(b"e exp master"),
@@ -1364,7 +1395,8 @@ mod tests {
             .unwrap()
             .with_context(b"context1".to_vec())
             .unwrap();
-        let imported = ImportedPsk::new(&psk, TLS13_TEST_SUITE, &TEST_PROVIDER).unwrap();
+        let imported = OfferablePsk::new(&psk, TLS13_TEST_SUITE, &TEST_PROVIDER).unwrap();
+        assert_eq!(imported.kind, PskKind::Imported);
 
         // ImportedIdentity { "psk1", "context1", TLS1.3, HKDF_SHA256 }
         assert_eq!(
@@ -1372,7 +1404,7 @@ mod tests {
             b"\x00\x04psk1\x00\x08context1\x03\x04\x00\x01"
         );
         assert_eq!(
-            imported.secret.as_ref(),
+            imported.secret.as_slice(),
             &[
                 0x77, 0xcf, 0xa0, 0x40, 0xc1, 0xe1, 0xca, 0x63, 0xf0, 0xcd, 0x98, 0x9d, 0xbe, 0xfb,
                 0x28, 0xf5, 0x12, 0x96, 0x25, 0xb0, 0x8c, 0xe4, 0xf2, 0x58, 0xbb, 0x82, 0x5a, 0x9b,
@@ -1386,7 +1418,29 @@ mod tests {
         let psk = ExternalPsk::new(b"psk1".to_vec(), b"ABCD".repeat(8))
             .unwrap()
             .with_hash(HashAlgorithm::SHA384);
-        assert!(ImportedPsk::new(&psk, TLS13_TEST_SUITE, &TEST_PROVIDER).is_none());
+        assert!(OfferablePsk::new(&psk, TLS13_TEST_SUITE, &TEST_PROVIDER).is_none());
+    }
+
+    #[test]
+    fn plain_psk_used_as_is() {
+        let psk = ExternalPsk::new_plain(b"psk1".to_vec(), b"ABCD".repeat(8)).unwrap();
+        let plain = OfferablePsk::new(&psk, TLS13_TEST_SUITE, &TEST_PROVIDER).unwrap();
+        assert_eq!(plain.kind, PskKind::External);
+        assert_eq!(plain.identity, b"psk1");
+        assert_eq!(plain.secret.as_slice(), b"ABCD".repeat(8));
+    }
+
+    #[test]
+    fn plain_psk_needs_target_hash() {
+        let psk = ExternalPsk::new_plain(b"psk1".to_vec(), b"ABCD".repeat(8))
+            .unwrap()
+            .with_hash(HashAlgorithm::SHA384);
+        assert!(OfferablePsk::new(&psk, TLS13_TEST_SUITE, &TEST_PROVIDER).is_none());
+        assert!(OfferablePsk::identity(&psk, HashAlgorithm::SHA256).is_none());
+        assert_eq!(
+            OfferablePsk::identity(&psk, HashAlgorithm::SHA384).unwrap(),
+            b"psk1"
+        );
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::conn::{ConnectionRandoms, Input, State, VerifySidePeerIdentity};
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::{KeyExchangeAlgorithm, NamedGroup, SupportedKxGroup};
 use crate::crypto::{
-    CipherSuite, CryptoProvider, ExternalPsk, HashAlgorithm, SelectedCredential, SignatureScheme,
+    CipherSuite, CryptoProvider, ExternalPsk, SelectedCredential, SignatureScheme,
 };
 use crate::enums::{ApplicationProtocol, CertificateType, HandshakeType, ProtocolVersion};
 use crate::error::{ApiMisuse, Error, PeerIncompatible, PeerMisbehaved};
@@ -32,7 +32,7 @@ use crate::suites::{PartiallyExtractedSecrets, Suite};
 use crate::sync::Arc;
 use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
-use crate::tls13::key_schedule::{ImportedPsk, KeyScheduleTrafficSend};
+use crate::tls13::key_schedule::{KeyScheduleTrafficSend, OfferablePsk};
 use crate::tracing::{debug, trace};
 
 pub(crate) enum ServerState {
@@ -668,8 +668,13 @@ impl ExpectClientHello {
                 &input.client_hello.cipher_suites,
             )?;
 
-            let hash = suite.common().hash_provider.algorithm();
-            if let Some(psk) = self.find_external_psk(input.client_hello, hash) {
+            if let Some((suite, skxg, psk)) = self.find_external_psk(
+                input.client_hello,
+                (suite, skxg),
+                suites,
+                client_groups,
+                client_shares,
+            ) {
                 self.sni = sni;
                 debug!("decided upon suite {suite:?} with external PSK {psk:?}");
                 output.output(OutputEvent::CipherSuite(suite.into()));
@@ -728,14 +733,27 @@ impl ExpectClientHello {
             )
     }
 
-    /// Finds the first of our external PSKs that the client offered for `hash`.
+    /// Finds the first of our external PSKs that the client offered, and the suite and
+    /// key exchange group to use it with.
+    ///
+    /// `chosen` is the suite and group chosen without regard to PSKs.  An imported PSK
+    /// is looked for with that suite's hash function, as is a plain PSK with the same
+    /// one.  A plain PSK with another hash function is looked for with the suite and
+    /// group chosen from `suites` of its hash function, if any.
     ///
     /// External PSKs are only used with the `psk_dhe_ke` mode.
-    fn find_external_psk(
+    fn find_external_psk<T: Suite + 'static>(
         &self,
         hello: &ClientHelloPayload,
-        hash: HashAlgorithm,
-    ) -> Option<Arc<ExternalPsk>> {
+        chosen: (&'static T, &'static dyn SupportedKxGroup),
+        suites: &[&'static T],
+        client_groups: &[NamedGroup],
+        client_shares: &[KeyShareEntry],
+    ) -> Option<(&'static T, &'static dyn SupportedKxGroup, Arc<ExternalPsk>)>
+    where
+        SupportedCipherSuite: From<&'static T>,
+        dyn CipherSuiteSelector: VersionSuiteSelector<T>,
+    {
         let offer = hello.preshared_key_offer.as_ref()?;
         if !hello
             .preshared_key_modes
@@ -744,18 +762,42 @@ impl ExpectClientHello {
             return None;
         }
 
-        self.config
-            .external_psks
-            .iter()
-            .find(|psk| {
-                ImportedPsk::identity(psk, hash).is_some_and(|identity| {
-                    offer
-                        .identities
+        let hash_of = |suite: &T| suite.common().hash_provider.algorithm();
+        for psk in &self.config.external_psks {
+            let (suite, skxg) = match psk.is_imported() || hash_of(chosen.0) == psk.hash() {
+                true => chosen,
+                false => {
+                    let suites = suites
                         .iter()
-                        .any(|offered| offered.identity.bytes() == identity)
-                })
-            })
-            .cloned()
+                        .copied()
+                        .filter(|suite| hash_of(suite) == psk.hash())
+                        .collect::<Vec<_>>();
+                    match self.choose_suite_and_kx_group(
+                        &suites,
+                        None,
+                        client_groups,
+                        client_shares,
+                        &hello.cipher_suites,
+                    ) {
+                        Ok(chosen) => chosen,
+                        Err(_) => continue,
+                    }
+                }
+            };
+
+            let Some(identity) = OfferablePsk::identity(psk, hash_of(suite)) else {
+                continue;
+            };
+            if offer
+                .identities
+                .iter()
+                .any(|offered| offered.identity.bytes() == identity)
+            {
+                return Some((suite, skxg, psk.clone()));
+            }
+        }
+
+        None
     }
 
     fn choose_suite_and_kx_group<T: Suite + 'static>(

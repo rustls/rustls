@@ -20,7 +20,6 @@ use crate::conn::{
 };
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::NamedGroup;
-use crate::crypto::tls13::OkmBlock;
 use crate::crypto::{ExternalPsk, Identity, rand};
 use crate::enums::{
     ApplicationProtocol, CertificateType, ContentType, HandshakeType, ProtocolVersion,
@@ -74,8 +73,9 @@ mod client_hello {
     };
     use crate::tls13::Tls13ProtocolSuite;
     use crate::tls13::key_schedule::{
-        EarlyTrafficDecrypter, ImportedPsk, KeyScheduleEarlyServer, KeyScheduleHandshake,
-        KeySchedulePreHandshake, PskKind, ServerHandshakeSecrets, ServerTrafficSecrets,
+        EarlyTrafficDecrypter, KeyScheduleEarlyServer, KeyScheduleHandshake,
+        KeySchedulePreHandshake, OfferablePsk, PskKind, ServerHandshakeSecrets,
+        ServerTrafficSecrets,
     };
     use crate::verify::DigitallySignedStruct;
 
@@ -354,7 +354,7 @@ mod client_hello {
             };
 
             let psk_offer = validate_psk_offer(hello.preshared_key_offer, self.psk_modes)?;
-            let (mut resuming, imported_psk) = match (&self.auth, psk_offer) {
+            let (mut resuming, external_psk_secret) = match (&self.auth, psk_offer) {
                 (ServerAuthentication::ExternalPsk(psk), psk_offer) => {
                     let accepted = accept_external_psk(
                         psk,
@@ -389,7 +389,7 @@ mod client_hello {
                 debug!("Client unwilling to resume, PSK_DHE_KE not offered");
                 send_tickets = 0;
                 resuming = None;
-            } else if imported_psk.is_some() {
+            } else if external_psk_secret.is_some() {
                 debug!("Not sending tickets after authenticating with an external PSK");
                 send_tickets = 0;
             } else {
@@ -418,7 +418,7 @@ mod client_hello {
                 output,
                 &self.session_id,
                 (chosen_share, self.kx_group),
-                match (&resuming, &imported_psk) {
+                match (&resuming, &external_psk_secret) {
                     (Some(psk), _) => Some((psk.index, psk.session.secret.bytes())),
                     (None, Some((index, secret))) => Some((*index, secret.as_ref())),
                     (None, None) => None,
@@ -707,7 +707,7 @@ mod client_hello {
     /// Finds `psk` among the identities of `psk_offer`, and checks its binder.
     ///
     /// `psk` was chosen from the first `ClientHello`, and must also be offered in a
-    /// retried one.  Returns the index of its identity, and the imported PSK.
+    /// retried one.  Returns the index of its identity, and the TLS1.3 PSK.
     fn accept_external_psk(
         psk: &ExternalPsk,
         psk_offer: Option<&PresharedKeyOffer>,
@@ -715,16 +715,16 @@ mod client_hello {
         transcript: &HandshakeHash,
         suite: Tls13ProtocolSuite,
         config: &ServerConfig,
-    ) -> Result<(usize, OkmBlock), Error> {
-        let Some(imported) = ImportedPsk::new(psk, suite.suite(), &config.provider) else {
-            return Err(Error::Unreachable("chosen external PSK cannot be imported"));
+    ) -> Result<(usize, Zeroizing<Vec<u8>>), Error> {
+        let Some(offerable) = OfferablePsk::new(psk, suite.suite(), &config.provider) else {
+            return Err(Error::Unreachable("chosen external PSK cannot be used"));
         };
 
         let Some((psk_offer, index)) = psk_offer.and_then(|offer| {
             offer
                 .identities
                 .iter()
-                .position(|offered| offered.identity.bytes() == imported.identity)
+                .position(|offered| offered.identity.bytes() == offerable.identity)
                 .map(|index| (offer, index))
         }) else {
             return Err(PeerMisbehaved::MissingExternalPskInSecondClientHello.into());
@@ -732,15 +732,15 @@ mod client_hello {
 
         if !check_binder(
             transcript,
-            &KeyScheduleEarlyServer::new(suite, imported.secret.as_ref())?,
-            PskKind::Imported,
+            &KeyScheduleEarlyServer::new(suite, &offerable.secret)?,
+            offerable.kind,
             client_hello,
             psk_offer.binders[index].as_ref(),
         ) {
             return Err(PeerMisbehaved::IncorrectBinder.into());
         }
 
-        Ok((index, imported.secret))
+        Ok((index, offerable.secret))
     }
 
     fn check_binder(
