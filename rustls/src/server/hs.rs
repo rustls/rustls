@@ -535,7 +535,7 @@ impl ChooseConfig {
         ClientHello::new(client_hello, None, server_name, None)
     }
 
-    fn set_resumption_data(&mut self, resumption_data: &[u8]) -> Result<(), Error> {
+    pub(crate) fn set_resumption_data(&mut self, resumption_data: &[u8]) -> Result<(), Error> {
         self.resumption_data = resumption_data.to_vec();
         Ok(())
     }

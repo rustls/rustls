@@ -140,6 +140,16 @@ impl<T: Transport> Accepted<T> {
         ch
     }
 
+    /// Set the application data to embed in future resumption tickets before choosing a config.
+    ///
+    /// See [`Connection::set_resumption_data()`] for the size limit and confidentiality
+    /// considerations.
+    pub fn set_resumption_data(&mut self, data: &[u8]) -> Result<(), Error> {
+        super::check_resumption_data(data)?;
+        self.choose_config
+            .set_resumption_data(data)
+    }
+
     pub(crate) fn partial_choose_config(
         self,
         config: Arc<ServerConfig>,
