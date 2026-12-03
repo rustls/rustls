@@ -68,7 +68,7 @@ x509-parser = { workspace = true }
 name = "benchmarks"
 path = "benches/benchmarks.rs"
 harness = false
-required-features = ["ring"]
+required-features = ["aws_lc_rs"]
 
 [[example]]
 name = "test_ca"
