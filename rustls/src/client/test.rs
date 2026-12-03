@@ -1711,6 +1711,33 @@ fn kx_hint_overrides_marked_key_shares() {
     }
 }
 
+#[test]
+fn kx_groups_must_be_unique() {
+    for kx_groups in [
+        vec![FAKE_KX_GROUP as _, FAKE_KX_GROUP],
+        vec![&kx::SendKeyShare(FAKE_KX_GROUP) as _, FAKE_KX_GROUP],
+        vec![
+            &kx::SendKeyShare(FAKE_KX_GROUP) as _,
+            FAKE_HYBRID,
+            &kx::SendKeyShare(FAKE_KX_GROUP),
+        ],
+    ] {
+        let provider = CryptoProvider {
+            kx_groups: Cow::Owned(kx_groups),
+            ..HYBRID_PROVIDER
+        };
+        assert_eq!(
+            ClientConfig::builder(provider.into())
+                .with_root_certificates(roots())
+                .with_no_client_auth()
+                .unwrap_err(),
+            Error::General(
+                "0xfe01 appears more than once in `CryptoProvider`'s `kx_groups` field".into()
+            )
+        );
+    }
+}
+
 fn key_shares_sent(
     groups: Vec<&'static dyn SupportedKxGroup>,
     hint: Option<NamedGroup>,
