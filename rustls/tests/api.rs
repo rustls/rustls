@@ -6101,7 +6101,7 @@ mod test_quic {
         assert_eq!(
             make_server_config(kt, &no_quic_provider).check_quic(),
             Err(Error::General(
-                "at least one ciphersuite must support QUIC".into()
+                "a QUIC-compatible TLS13_AES_128_GCM_SHA256 is required for initial packets".into()
             ))
         );
 
