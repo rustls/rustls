@@ -5,6 +5,7 @@
 use core::hash::Hasher;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -12,8 +13,10 @@ use rustls::client::{
     ClientCredentialResolver, CredentialRequest, Resumption, TicketRequest, Tls12Resumption,
 };
 use rustls::crypto::cipher::{EncodableVersion, Payload, Record};
-use rustls::crypto::kx::NamedGroup;
-use rustls::crypto::{CertificateIdentity, Identity, SelectedCredential, TicketProducer};
+use rustls::crypto::kx::{NamedGroup, SendKeyShare};
+use rustls::crypto::{
+    CertificateIdentity, CryptoProvider, Identity, SelectedCredential, TicketProducer,
+};
 use rustls::enums::{CertificateType, ContentType, HandshakeType, ProtocolVersion};
 use rustls::error::{ApiMisuse, CertificateError, Error, PeerMisbehaved};
 use rustls::pki_types::UnixTime;
@@ -342,7 +345,10 @@ fn test_tls13_client_resumption_does_not_reuse_tickets() {
 #[test]
 fn tls13_stateful_resumption() {
     let kt = KeyType::default();
-    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let provider = CryptoProvider {
+        kx_groups: Cow::Borrowed(&[&SendKeyShare(provider::kx_group::SECP384R1)]),
+        ..provider::DEFAULT_TLS13_PROVIDER
+    };
     let client_config = make_client_config(kt, &provider);
     let client_config = Arc::new(client_config);
 

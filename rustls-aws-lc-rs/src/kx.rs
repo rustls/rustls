@@ -18,9 +18,9 @@ use rustls::error::{Error, PeerMisbehaved};
 /// in hybrid with X25519.
 pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     &SendKeyShare(X25519MLKEM768),
-    SECP384R1,
+    &SendKeyShare(SECP384R1),
     #[cfg(not(feature = "fips"))]
-    &SendKeyShare(X25519),
+    X25519,
     SECP256R1,
 ];
 
