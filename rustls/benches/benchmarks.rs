@@ -1,11 +1,11 @@
-#![cfg(feature = "ring")]
+#![cfg(feature = "aws_lc_rs")]
 #![allow(clippy::disallowed_types)]
 
 use std::sync::Arc;
 
 use bencher::{Bencher, benchmark_group, benchmark_main};
 use rustls::ServerConnection;
-use rustls::crypto::ring as provider;
+use rustls::crypto::aws_lc_rs as provider;
 use rustls_test::{KeyType, TestNonBlockIo, make_server_config};
 
 fn bench_ewouldblock(c: &mut Bencher) {

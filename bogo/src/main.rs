@@ -2409,7 +2409,7 @@ impl compress::CertCompressor for RandomAlgorithm {
         let random_byte = {
             let mut bytes = [0];
             // nb. provider is irrelevant for this use
-            ring::default_provider()
+            aws_lc_rs::default_provider()
                 .secure_random
                 .fill(&mut bytes)
                 .unwrap();
