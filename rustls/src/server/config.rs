@@ -297,23 +297,11 @@ impl ServerConfig {
     ///
     /// These are the same checks made when creating a QUIC server connection.
     pub fn check_quic(&self) -> Result<quic::Suite, Error> {
-        let suites = &self.provider.tls13_cipher_suites;
-        if suites.is_empty() {
-            return Err(ApiMisuse::QuicRequiresTls13Support.into());
-        }
-
         if self.max_early_data_size != 0 && self.max_early_data_size != 0xffff_ffff {
             return Err(ApiMisuse::QuicRestrictsMaxEarlyDataSize.into());
         }
 
-        suites
-            .iter()
-            .find_map(|&scs| match scs.common.suite {
-                CipherSuite::TLS13_AES_128_GCM_SHA256 => Some(quic::Suite::try_from(scs)),
-                _ => None,
-            })
-            .transpose()?
-            .ok_or_else(|| ApiMisuse::NoQuicInitialCipherSuite.into())
+        self.provider.quic_initial()
     }
 
     /// Return the FIPS validation status for connections made with this configuration.

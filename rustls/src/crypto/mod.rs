@@ -19,7 +19,7 @@ use crate::sync::Arc;
 pub use crate::webpki::{verify_tls12_signature, verify_tls13_signature};
 #[cfg(doc)]
 use crate::{ClientConfig, ConfigBuilder, ServerConfig, client, crypto, server};
-use crate::{SupportedCipherSuite, Tls12CipherSuite, Tls13CipherSuite};
+use crate::{SupportedCipherSuite, Tls12CipherSuite, Tls13CipherSuite, quic};
 
 /// TLS message encryption/decryption interfaces.
 pub mod cipher;
@@ -278,6 +278,29 @@ impl CryptoProvider {
                     .copied()
                     .map(SupportedCipherSuite::Tls12),
             )
+    }
+
+    /// Check that this configuration can be used for QUIC connections.
+    ///
+    /// QUIC requires TLS 1.3 with a QUIC-compatible `TLS13_AES_128_GCM_SHA256` cipher suite to
+    /// protect initial packets (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>).
+    /// [`ServerConfig::max_early_data_size`] must be either 0 or 2^32-1.
+    ///
+    /// These are the same checks made when creating a QUIC server connection.
+    pub(crate) fn quic_initial(&self) -> Result<quic::Suite, Error> {
+        let suites = &self.tls13_cipher_suites;
+        if suites.is_empty() {
+            return Err(ApiMisuse::QuicRequiresTls13Support.into());
+        }
+
+        suites
+            .iter()
+            .find_map(|&scs| match scs.common.suite {
+                CipherSuite::TLS13_AES_128_GCM_SHA256 => Some(quic::Suite::try_from(scs)),
+                _ => None,
+            })
+            .transpose()?
+            .ok_or_else(|| ApiMisuse::NoQuicInitialCipherSuite.into())
     }
 
     /// We support a given TLS version if at least one ciphersuite for the version
