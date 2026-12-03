@@ -6138,6 +6138,59 @@ mod test_quic {
     }
 
     #[test]
+    fn test_quic_client_config_check() {
+        let kt = KeyType::Ed25519;
+        let provider = provider::default_provider();
+        let client_config =
+            make_client_config_with_versions(kt, &[&rustls::version::TLS13], &provider);
+        assert_eq!(
+            client_config
+                .check_quic()
+                .unwrap()
+                .suite
+                .common
+                .suite,
+            CipherSuite::TLS13_AES_128_GCM_SHA256
+        );
+
+        #[cfg(feature = "tls12")]
+        assert_eq!(
+            make_client_config_with_versions(kt, &[&rustls::version::TLS12], &provider)
+                .check_quic()
+                .err(),
+            Some(Error::General(
+                "TLS 1.3 support is required for QUIC".into()
+            ))
+        );
+
+        let no_quic_provider = CryptoProvider {
+            cipher_suites: vec![TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC],
+            ..provider::default_provider()
+        };
+        assert_eq!(
+            make_client_config(kt, &no_quic_provider)
+                .check_quic()
+                .err(),
+            Some(Error::General(
+                "a QUIC-compatible TLS13_AES_128_GCM_SHA256 is required for initial packets".into()
+            ))
+        );
+
+        let aes_256_provider = CryptoProvider {
+            cipher_suites: vec![provider::cipher_suite::TLS13_AES_256_GCM_SHA384],
+            ..provider::default_provider()
+        };
+        assert_eq!(
+            make_client_config(kt, &aes_256_provider)
+                .check_quic()
+                .err(),
+            Some(Error::General(
+                "a QUIC-compatible TLS13_AES_128_GCM_SHA256 is required for initial packets".into()
+            ))
+        );
+    }
+
+    #[test]
     fn test_quic_client_rejects_ticket_with_invalid_max_early_data_size() {
         let provider = provider::default_provider();
         let client_config = Arc::new(make_client_config_with_versions(
@@ -6317,13 +6370,13 @@ mod test_quic {
 
     #[test]
     fn client_rejects_server_choosing_non_quic_suite() {
-        // we support [TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC, TLS13_AES_256_GCM_SHA384].  our
-        // offer is [TLS13_AES_256_GCM_SHA384].  The server chooses TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC
+        // we support [TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC].  our
+        // offer is [TLS13_AES_128_GCM_SHA256].  The server chooses TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC
         // which we should reject.
         let provider = CryptoProvider {
             cipher_suites: vec![
-                TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC,
-                provider::cipher_suite::TLS13_AES_256_GCM_SHA384,
+                provider::cipher_suite::TLS13_AES_128_GCM_SHA256,
+                TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC,
             ],
             kx_groups: vec![provider::kx_group::SECP256R1],
             ..provider::default_provider()
@@ -6342,7 +6395,7 @@ mod test_quic {
                         ProtocolVersion::TLSv1_2,
                         &[0x12; 32],
                         &[0],
-                        CipherSuite::TLS13_AES_128_GCM_SHA256,
+                        CipherSuite::TLS13_AES_256_GCM_SHA384,
                         vec![
                             encoding::Extension::new_versions_server_tls13(),
                             encoding::Extension::new_dummy_key_share_server()
@@ -6379,6 +6432,32 @@ mod test_quic {
     /// nb. `Option::unwrap` is not const until rust 1.83.
     const TLS13_AES_128_GCM_SHA256_INNER: &Tls13CipherSuite =
         match provider::cipher_suite::TLS13_AES_128_GCM_SHA256.tls13() {
+            Some(inner) => inner,
+            None => unreachable!(),
+        };
+
+    /// TLS13_AES_256_GCM_SHA384 which doesn't support QUIC.
+    const TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC: SupportedCipherSuite =
+        SupportedCipherSuite::Tls13(&Tls13CipherSuite {
+            common: CipherSuiteCommon {
+                suite: TLS13_AES_256_GCM_SHA384_INNER
+                    .common
+                    .suite,
+                hash_provider: TLS13_AES_256_GCM_SHA384_INNER
+                    .common
+                    .hash_provider,
+                confidentiality_limit: TLS13_AES_256_GCM_SHA384_INNER
+                    .common
+                    .confidentiality_limit,
+            },
+            hkdf_provider: TLS13_AES_256_GCM_SHA384_INNER.hkdf_provider,
+            aead_alg: TLS13_AES_256_GCM_SHA384_INNER.aead_alg,
+            quic: None,
+        });
+
+    /// nb. `Option::unwrap` is not const until rust 1.83.
+    const TLS13_AES_256_GCM_SHA384_INNER: &Tls13CipherSuite =
+        match provider::cipher_suite::TLS13_AES_256_GCM_SHA384.tls13() {
             Some(inner) => inner,
             None => unreachable!(),
         };
