@@ -83,7 +83,7 @@ impl fmt::Debug for KxGroup {
 }
 
 /// Ephemeral ECDH on curve25519 (see RFC 7748)
-pub static X25519: &dyn SupportedKxGroup = &KxGroup {
+pub const X25519: &dyn SupportedKxGroup = &KxGroup {
     name: NamedGroup::X25519,
     agreement_algorithm: &agreement::X25519,
 
@@ -98,7 +98,7 @@ pub static X25519: &dyn SupportedKxGroup = &KxGroup {
 };
 
 /// Ephemeral ECDH on secp256r1 (aka NIST-P256)
-pub static SECP256R1: &dyn SupportedKxGroup = &KxGroup {
+pub const SECP256R1: &dyn SupportedKxGroup = &KxGroup {
     name: NamedGroup::secp256r1,
     agreement_algorithm: &agreement::ECDH_P256,
     fips_allowed: true,
@@ -106,7 +106,7 @@ pub static SECP256R1: &dyn SupportedKxGroup = &KxGroup {
 };
 
 /// Ephemeral ECDH on secp384r1 (aka NIST-P384)
-pub static SECP384R1: &dyn SupportedKxGroup = &KxGroup {
+pub const SECP384R1: &dyn SupportedKxGroup = &KxGroup {
     name: NamedGroup::secp384r1,
     agreement_algorithm: &agreement::ECDH_P384,
     fips_allowed: true,
