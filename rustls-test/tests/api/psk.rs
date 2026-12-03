@@ -1,4 +1,4 @@
-//! Tests for external PSKs, imported per RFC 9258.
+//! Tests for external PSKs: imported per RFC 9258, and plain.
 
 #![allow(clippy::disallowed_types, clippy::duplicate_mod)]
 
@@ -248,6 +248,178 @@ fn external_psk_only_server() {
 }
 
 #[test]
+fn plain_psk_authenticates_both_peers() {
+    let tls13 = provider::DEFAULT_TLS13_PROVIDER;
+    for &preferred in tls13.tls13_cipher_suites.iter() {
+        // Prefer `preferred`, but keep the others so a PSK for either hash can be used.
+        let mut suites = vec![SupportedCipherSuite::Tls13(preferred)];
+        suites.extend(
+            tls13
+                .tls13_cipher_suites
+                .iter()
+                .filter(|other| other.common.suite != preferred.common.suite)
+                .map(|&other| SupportedCipherSuite::Tls13(other)),
+        );
+        let provider = provider_with_suites(&tls13, &suites);
+
+        for hash in [HashAlgorithm::SHA256, HashAlgorithm::SHA384] {
+            println!("testing preferred {preferred:?} with a plain PSK for {hash:?}");
+            let psk = Arc::new(plain_psk(b"key").with_hash(hash));
+            let (client_config, server_config) = configs(&provider, &psk, &psk);
+            let (mut client, mut server, mut buf) =
+                make_pair_for_configs(client_config, server_config);
+            buf.handshake(&mut client, &mut server);
+
+            assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+
+            // The suite must have the PSK's hash, even if the server prefers another.
+            let Some(SupportedCipherSuite::Tls13(negotiated)) = client.negotiated_cipher_suite()
+            else {
+                panic!("TLS1.3 not negotiated");
+            };
+            assert_eq!(
+                negotiated
+                    .common
+                    .hash_provider
+                    .algorithm(),
+                hash
+            );
+            if preferred
+                .common
+                .hash_provider
+                .algorithm()
+                == hash
+            {
+                assert_eq!(negotiated.common.suite, preferred.common.suite);
+            }
+
+            for (peer_identity, external_psk) in [
+                (client.peer_identity(), client.external_psk()),
+                (server.peer_identity(), server.external_psk()),
+            ] {
+                assert!(peer_identity.is_none());
+                let external_psk = external_psk.unwrap();
+                assert_eq!(external_psk.identity(), psk.identity());
+                assert!(!external_psk.is_imported());
+            }
+        }
+    }
+}
+
+#[test]
+fn plain_psk_offered_with_its_identity() {
+    let psk = Arc::new(plain_psk(b"key"));
+    let (client_config, _) = configs(&provider::DEFAULT_TLS13_PROVIDER, &psk, &psk);
+    let mut client_hello = Vec::new();
+    Arc::new(client_config)
+        .connect(server_name("localhost"))
+        .build(&mut client_hello)
+        .unwrap();
+
+    // The identity is offered as-is, followed by an obfuscated_ticket_age of zero,
+    // rather than as an encoded `ImportedIdentity`.
+    let identity = [
+        &[0, psk.identity().len() as u8],
+        psk.identity(),
+        &[0, 0, 0, 0],
+    ]
+    .concat();
+    assert!(
+        client_hello
+            .windows(identity.len())
+            .any(|window| window == identity)
+    );
+}
+
+#[test]
+fn plain_psk_with_hello_retry_request() {
+    let psk = Arc::new(plain_psk(b"key"));
+    let (mut client_config, mut server_config) =
+        configs(&provider::DEFAULT_TLS13_PROVIDER, &psk, &psk);
+    client_config = with_kx_groups(
+        client_config,
+        &[provider::kx_group::X25519, provider::kx_group::SECP256R1],
+    );
+    server_config.kx_selector = &OnlySecp256r1;
+
+    let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
+    buf.handshake(&mut client, &mut server);
+
+    assert_eq!(
+        client.handshake_kind(),
+        Some(HandshakeKind::FullWithHelloRetryRequest)
+    );
+    assert!(
+        !server
+            .external_psk()
+            .unwrap()
+            .is_imported()
+    );
+    assert!(
+        !client
+            .external_psk()
+            .unwrap()
+            .is_imported()
+    );
+}
+
+#[test]
+fn plain_psk_with_wrong_key_fails() {
+    let client_psk = Arc::new(plain_psk(b"key"));
+    let server_psk = Arc::new(plain_psk(b"wrong key"));
+    let (client_config, server_config) =
+        configs(&provider::DEFAULT_TLS13_PROVIDER, &client_psk, &server_psk);
+    let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
+
+    assert_eq!(
+        buf.handshake_until_error(&mut client, &mut server),
+        Err(ErrorFromPeer::Server(
+            PeerMisbehaved::IncorrectBinder.into()
+        ))
+    );
+}
+
+#[test]
+fn plain_psk_does_not_match_imported_psk() {
+    let plain = Arc::new(plain_psk(b"key"));
+    let imported = Arc::new(external_psk(b"key"));
+    for (client_psk, server_psk) in [(&plain, &imported), (&imported, &plain)] {
+        let (client_config, server_config) =
+            configs(&provider::DEFAULT_TLS13_PROVIDER, client_psk, server_psk);
+        let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
+        buf.handshake(&mut client, &mut server);
+
+        assert!(client.external_psk().is_none());
+        assert!(server.external_psk().is_none());
+        assert!(client.peer_identity().is_some());
+    }
+}
+
+#[test]
+fn plain_psk_for_unoffered_hash_is_not_used() {
+    // The client only offers SHA-256 suites, so cannot use a SHA-384 PSK.
+    let tls13 = provider::DEFAULT_TLS13_PROVIDER;
+    let sha256_suites = tls13
+        .tls13_cipher_suites
+        .iter()
+        .filter(|suite| suite.common.hash_provider.algorithm() == HashAlgorithm::SHA256)
+        .map(|&suite| SupportedCipherSuite::Tls13(suite))
+        .collect::<Vec<_>>();
+    let client_provider = provider_with_suites(&tls13, &sha256_suites);
+
+    let psk = Arc::new(plain_psk(b"key").with_hash(HashAlgorithm::SHA384));
+    let mut client_config = make_client_config(KeyType::Rsa2048, &client_provider);
+    client_config.external_psks = vec![psk.clone()];
+    let mut server_config = make_server_config(KeyType::Rsa2048, &tls13);
+    server_config.external_psks = vec![psk];
+
+    let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
+    buf.handshake(&mut client, &mut server);
+    assert!(client.external_psk().is_none());
+    assert!(server.external_psk().is_none());
+}
+
+#[test]
 fn external_psks_not_supported_with_ech() {
     let suite = ALL_SUPPORTED_SUITES[0];
     let (public_key, _) = suite.generate_key_pair().unwrap();
@@ -283,6 +455,10 @@ fn configs(
 
 fn external_psk(key: &[u8]) -> ExternalPsk {
     ExternalPsk::new(b"psk identity".to_vec(), key.to_vec()).unwrap()
+}
+
+fn plain_psk(key: &[u8]) -> ExternalPsk {
+    ExternalPsk::new_plain(b"psk identity".to_vec(), key.to_vec()).unwrap()
 }
 
 fn with_kx_groups(

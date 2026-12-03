@@ -246,9 +246,12 @@ pub struct ServerConfig {
 
     /// External pre-shared keys to accept in TLS1.3 handshakes.
     ///
-    /// These are matched against the PSKs offered by a client, imported according to
-    /// [RFC 9258] for the hash function of the selected cipher suite.  If one is offered,
-    /// the first in this list is used, and both peers authenticate with it: no certificate
+    /// These are matched against the PSKs offered by a client.  An imported PSK is
+    /// imported according to [RFC 9258] for the hash function of the selected cipher
+    /// suite.  A plain PSK is only used with cipher suites of its own hash function: if
+    /// the selected suite has another one, the most preferred suite with its hash function
+    /// is used instead.  If one is offered, the first in this list is used, and both peers
+    /// authenticate with it: no certificate
     /// is sent, and none is requested from the client, even if the [`ClientVerifier`]
     /// requires one.  Otherwise, the handshake continues with a certificate from
     /// [`ServerConfig::cert_resolver`].

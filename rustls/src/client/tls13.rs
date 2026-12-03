@@ -50,9 +50,9 @@ use crate::sealed::Sealed;
 use crate::suites::{ConnectionTrafficSecrets, PartiallyExtractedSecrets, Suite};
 use crate::sync::Arc;
 use crate::tls13::key_schedule::{
-    ClientHandshakeSecrets, ClientTrafficSecrets, EarlyTrafficEncrypter, ImportedPsk,
-    KeyScheduleEarly, KeyScheduleEarlyClient, KeyScheduleHandshake, KeySchedulePreHandshake,
-    KeyScheduleResumption, KeyScheduleTrafficReceive, KeyScheduleTrafficSend, PskKind,
+    ClientHandshakeSecrets, ClientTrafficSecrets, EarlyTrafficEncrypter, KeyScheduleEarly,
+    KeyScheduleEarlyClient, KeyScheduleHandshake, KeySchedulePreHandshake, KeyScheduleResumption,
+    KeyScheduleTrafficReceive, KeyScheduleTrafficSend, OfferablePsk, PskKind,
 };
 use crate::tls13::{
     Tls13CipherSuite, Tls13ProtocolSuite, construct_client_verify_message,
@@ -496,24 +496,29 @@ pub(super) fn prepare_resumption(
     early_data_enabled
 }
 
-/// An external PSK offered in a `ClientHello`, imported for one hash function.
+/// An external PSK offered in a `ClientHello` for one hash function.
 pub(super) struct OfferedExternalPsk {
     psk: Arc<ExternalPsk>,
     key_schedule: KeyScheduleEarlyClient,
+    kind: PskKind,
 }
 
 impl OfferedExternalPsk {
     pub(super) fn key_schedule(&self) -> &KeyScheduleEarly {
         &self.key_schedule
     }
+
+    pub(super) fn kind(&self) -> PskKind {
+        self.kind
+    }
 }
 
-/// Imports the configured external PSKs and offers them in `exts`, after any
-/// resumption PSK.
+/// Offers the configured external PSKs in `exts`, after any resumption PSK.
 ///
 /// `suite` is `Some` if we're retrying in response to a HelloRetryRequest, which
-/// selected it: then the PSKs are only imported for its hash function.  Otherwise
-/// they are imported for the hash function of each TLS1.3 cipher suite we offer.
+/// selected it: then the PSKs are only offered for its hash function.  Otherwise
+/// imported PSKs are offered for the hash function of each TLS1.3 cipher suite we
+/// offer, and plain PSKs for their own hash function, if we offer a suite with it.
 pub(super) fn prepare_external_psks(
     config: &ClientConfig,
     suite: Option<&'static Tls13CipherSuite>,
@@ -545,8 +550,8 @@ pub(super) fn prepare_external_psks(
     let mut offered = Vec::new();
     for psk in &config.external_psks {
         for &target in &targets {
-            let Some(imported) = ImportedPsk::new(psk, target, config.provider()) else {
-                debug!("Cannot import {psk:?} for {target:?}");
+            let Some(offerable) = OfferablePsk::new(psk, target, config.provider()) else {
+                debug!("Cannot offer {psk:?} for {target:?}");
                 continue;
             };
 
@@ -557,7 +562,7 @@ pub(super) fn prepare_external_psks(
 
             // "For identities established externally, an obfuscated_ticket_age of 0 SHOULD be used"
             // <https://www.rfc-editor.org/info/rfc9846#section-4.2.11>
-            let identity = PresharedKeyIdentity::new(imported.identity, 0);
+            let identity = PresharedKeyIdentity::new(offerable.identity, 0);
 
             // Include an empty binder. It gets filled in later because it depends on
             // the message it's contained in.
@@ -574,7 +579,8 @@ pub(super) fn prepare_external_psks(
 
             offered.push(OfferedExternalPsk {
                 psk: psk.clone(),
-                key_schedule: KeyScheduleEarlyClient::new(suite, imported.secret.as_ref())?,
+                key_schedule: KeyScheduleEarlyClient::new(suite, &offerable.secret)?,
+                kind: offerable.kind,
             });
         }
     }
