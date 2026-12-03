@@ -178,7 +178,7 @@ pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = ALL_KX_GROUPS;
 
 /// A list of all the key exchange groups supported by this provider.
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] =
-    &[kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
+    &[kx_group::SECP384R1, kx_group::X25519, kx_group::SECP256R1];
 
 #[cfg(feature = "std")]
 pub use ticketer::Ticketer;

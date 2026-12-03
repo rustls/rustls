@@ -4408,8 +4408,7 @@ fn expected_kx_for_version(version: &SupportedProtocolVersion) -> NamedGroup {
         cfg!(feature = "prefer-post-quantum"),
     ) {
         (ProtocolVersion::TLSv1_3, true, _, true) => NamedGroup::X25519MLKEM768,
-        (_, _, true, _) => NamedGroup::secp256r1,
-        (_, _, _, _) => NamedGroup::X25519,
+        (_, _, _, _) => NamedGroup::secp384r1,
     }
 }
 
@@ -9464,7 +9463,10 @@ fn tls13_packed_handshake() {
     // regression test for https://github.com/rustls/rustls/issues/2040
     // (did not affect the buffered api)
     let client_config = ClientConfig::builder_with_provider(unsafe_plaintext_crypto_provider(
-        provider::default_provider(),
+        CryptoProvider {
+            kx_groups: vec![provider::kx_group::X25519],
+            ..provider::default_provider()
+        },
     ))
     .with_safe_default_protocol_versions()
     .unwrap()
@@ -9535,7 +9537,7 @@ fn hybrid_kx_component_share_offered_but_server_chooses_something_else() {
         kt,
         ClientConfig::builder_with_provider(
             CryptoProvider {
-                kx_groups: vec![&FakeHybrid, provider::kx_group::SECP384R1],
+                kx_groups: vec![&FakeHybrid, provider::kx_group::X25519],
                 ..provider::default_provider()
             }
             .into(),
@@ -9582,7 +9584,7 @@ impl ActiveKeyExchange for FakeHybridActive {
     }
 
     fn hybrid_component(&self) -> Option<(NamedGroup, &[u8])> {
-        Some((provider::kx_group::SECP384R1.name(), b"classical"))
+        Some((provider::kx_group::X25519.name(), b"classical"))
     }
 
     fn pub_key(&self) -> &[u8] {
