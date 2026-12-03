@@ -31,3 +31,7 @@ pub mod _05_defaults;
 /// This section provides guidance on using rustls with FIPS-approved cryptography.
 #[path = "fips.rs"]
 pub mod _06_fips;
+
+/// This section is a porting guide from rustls 0.23 to this version.
+#[path = "porting.rs"]
+pub mod _07_porting_guide;
