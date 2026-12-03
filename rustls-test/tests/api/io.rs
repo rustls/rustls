@@ -2185,14 +2185,24 @@ fn test_full_server_handshake() {
 
         // server first flight and config choice
         let mut server_output = vec![];
-        let ServerHandshake::Accepted(accepted) = receive
+        let ServerHandshake::Accepted(mut accepted) = receive
             .process(&mut acceptor_input, &mut server_output)
             .unwrap()
         else {
             panic!("unexpected state");
         };
+        let ticket_data = b"application data";
+        accepted
+            .set_resumption_data(ticket_data)
+            .unwrap();
+        assert_eq!(
+            accepted
+                .set_resumption_data(&[0; 1 << 15])
+                .unwrap_err(),
+            ApiMisuse::ResumptionDataTooLarge.into()
+        );
         let mut server = accepted
-            .choose_config(server_config, &mut server_output)
+            .choose_config(server_config.clone(), &mut server_output)
             .unwrap();
         assert!(!server_output.is_empty());
 
@@ -2242,6 +2252,16 @@ fn test_full_server_handshake() {
 
         assert!(matches!(server, ServerHandshake::Complete(_)));
         assert!(!client.is_handshaking());
+        assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+
+        let (mut client, mut server, mut buf) =
+            make_pair_for_arc_configs(&client_config, &server_config);
+        buf.handshake(&mut client, &mut server);
+        assert_eq!(server.handshake_kind(), Some(HandshakeKind::Resumed));
+        assert_eq!(
+            server.side().received_resumption_data(),
+            Some(ticket_data.as_slice())
+        );
     }
 }
 
