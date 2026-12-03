@@ -255,6 +255,7 @@ enum_builder! {
         MLKEM1024 => 0x0202,
         secp256r1MLKEM768 => 0x11eb,
         X25519MLKEM768 => 0x11ec,
+        secp384r1MLKEM1024 => 0x11ed,
     }
 }
 
@@ -266,7 +267,8 @@ impl NamedGroup {
         use NamedGroup::*;
         match self {
             // Groups that include a post-quantum key exchange component are ranked lowest.
-            MLKEM512 | MLKEM768 | MLKEM1024 | secp256r1MLKEM768 | X25519MLKEM768 => 0,
+            MLKEM512 | MLKEM768 | MLKEM1024 | secp256r1MLKEM768 | X25519MLKEM768
+            | secp384r1MLKEM1024 => 0,
             // Next, rank groups that don't include weakened elliptic curves.
             secp384r1 | secp521r1 | X448 => 1,
             // All other groups are ranked lowest.
