@@ -276,6 +276,63 @@ pub trait SupportedKxGroup: Send + Sync + Debug {
     fn fips(&self) -> FipsStatus {
         FipsStatus::Unvalidated
     }
+
+    /// Whether a TLS1.3 client sends a key share for this group by default.
+    ///
+    /// Prefer wrapping an existing group in [`SendKeyShare`] to implementing this.
+    /// Implementations that wrap another `SupportedKxGroup` should delegate this, so
+    /// that the choice made for the inner group is not lost.
+    ///
+    /// See [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups] for how this is used.
+    fn send_key_share(&self) -> bool {
+        false
+    }
+}
+
+/// Marks a [`SupportedKxGroup`] as one that TLS1.3 clients send a key share for by default.
+///
+/// Any number of groups in [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups]
+/// may be marked in this way. Sending more key shares makes a `HelloRetryRequest` less likely,
+/// at the cost of a larger `ClientHello` and more computation. Post-quantum key shares are
+/// especially large: sending more than one is rarely worthwhile.
+///
+/// This has no effect on servers, or on TLS1.2.
+///
+/// If the wrapped group is a `const`, this can be used directly in a list of groups:
+///
+/// ```ignore
+/// static KX_GROUPS: &[&dyn SupportedKxGroup] = &[&SendKeyShare(X25519MLKEM768), SECP256R1];
+///
+/// let kx_groups = Cow::Borrowed(&[&SendKeyShare(X25519MLKEM768), SECP256R1]);
+/// ```
+#[expect(clippy::exhaustive_structs)]
+#[derive(Clone, Copy, Debug)]
+pub struct SendKeyShare(pub &'static dyn SupportedKxGroup);
+
+impl SupportedKxGroup for SendKeyShare {
+    fn start(&self) -> Result<StartedKeyExchange, Error> {
+        self.0.start()
+    }
+
+    fn start_and_complete(&self, peer_pub_key: &[u8]) -> Result<CompletedKeyExchange, Error> {
+        self.0.start_and_complete(peer_pub_key)
+    }
+
+    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
+        self.0.ffdhe_group()
+    }
+
+    fn name(&self) -> NamedGroup {
+        self.0.name()
+    }
+
+    fn fips(&self) -> FipsStatus {
+        self.0.fips()
+    }
+
+    fn send_key_share(&self) -> bool {
+        true
+    }
 }
 
 /// Return value from [`SupportedKxGroup::start()`].
