@@ -720,7 +720,7 @@ fn emit_client_hello_for_retry(
 
     if let Some(key_shares) = &key_shares {
         debug_assert!(supported_versions.tls13);
-        exts.key_shares = Some(key_shares.entries());
+        exts.key_shares = Some(key_shares.entries(&config.provider().kx_groups));
     }
 
     if let Some(cookie) = retryreq.and_then(|hrr| hrr.cookie.as_ref()) {

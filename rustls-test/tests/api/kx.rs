@@ -15,12 +15,15 @@ use rustls::crypto::kx::{
 };
 use rustls::enums::{ContentType, ProtocolVersion};
 use rustls::error::{AlertDescription, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
-use rustls::server::{KeyExchangeSelector, OfferedKxGroup, PreferClientOrder, PreferServerOrder};
+use rustls::server::{
+    KeyExchangeSelector, OfferedKxGroup, PreferClientOrder, PreferServerOrder, Tls13Tickets,
+};
 use rustls::{ClientConfig, HandshakeKind, ServerConfig, VecInput};
 use rustls_test::{
     ClientConfigExt, ClientStorage, ClientStorageOp, ErrorFromPeer, KeyType, MultiTest,
     OtherSession, ServerConfigExt, encoding, make_client_config_with_kx_groups, make_pair,
-    make_pair_for_configs, make_server_config, make_server_config_with_kx_groups, transfer,
+    make_pair_for_arc_configs, make_pair_for_configs, make_server_config,
+    make_server_config_with_kx_groups, transfer,
 };
 
 use super::provider;
@@ -622,6 +625,74 @@ fn test_server_rejects_clients_without_any_kx_group_overlap() {
             Error::AlertReceived(AlertDescription::HandshakeFailure),
         );
     }
+}
+
+#[test]
+fn marked_key_shares_avoid_hello_retry_request() {
+    static CLIENT_GROUPS: &[&dyn SupportedKxGroup] = &[
+        &SendKeyShare(provider::kx_group::X25519),
+        provider::kx_group::SECP256R1,
+        &SendKeyShare(provider::kx_group::SECP384R1),
+    ];
+
+    for (server_group, first_kind) in [
+        (provider::kx_group::X25519, HandshakeKind::Full),
+        (
+            provider::kx_group::SECP256R1,
+            HandshakeKind::FullWithHelloRetryRequest,
+        ),
+        (provider::kx_group::SECP384R1, HandshakeKind::Full),
+    ] {
+        let mut client_config = make_client_config_with_kx_groups(
+            KeyType::default(),
+            CLIENT_GROUPS.to_vec(),
+            &provider::DEFAULT_PROVIDER,
+        );
+        client_config.resumption = Resumption::in_memory_sessions(8);
+        let mut server_config = make_server_config_with_kx_groups(
+            KeyType::default(),
+            vec![server_group],
+            &provider::DEFAULT_PROVIDER,
+        );
+        server_config.send_tls13_tickets = Tls13Tickets { default: 0, max: 0 };
+        let client_config = Arc::new(client_config);
+        let server_config = Arc::new(server_config);
+
+        for expected_kind in [first_kind, HandshakeKind::Full] {
+            let (mut client, mut server, mut buf) =
+                make_pair_for_arc_configs(&client_config, &server_config);
+            buf.handshake_until_error(&mut client, &mut server)
+                .unwrap();
+            assert_eq!(client.handshake_kind(), Some(expected_kind));
+            assert_eq!(
+                client
+                    .negotiated_key_exchange_group()
+                    .map(|group| group.name()),
+                Some(server_group.name())
+            );
+        }
+    }
+}
+
+#[test]
+fn unmarked_groups_require_hello_retry_request() {
+    let client_config = ClientConfig::builder(
+        CryptoProvider {
+            kx_groups: Cow::Owned(vec![provider::kx_group::SECP384R1]),
+            ..provider::DEFAULT_PROVIDER
+        }
+        .into(),
+    )
+    .finish(KeyType::default());
+    let server_config = make_server_config(KeyType::default(), &provider::DEFAULT_PROVIDER);
+
+    let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
+    buf.handshake_until_error(&mut client, &mut server)
+        .unwrap();
+    assert_eq!(
+        client.handshake_kind(),
+        Some(HandshakeKind::FullWithHelloRetryRequest)
+    );
 }
 
 #[test]

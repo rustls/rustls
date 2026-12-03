@@ -333,7 +333,7 @@ pub(super) fn initial_key_shares(
     config: &ClientConfig,
     session_key: &ClientSessionKey<'_>,
 ) -> Result<OfferedKeyShares, Error> {
-    let group = config
+    let hint = config
         .resumption
         .store
         .kx_hint(session_key)
@@ -341,18 +341,12 @@ pub(super) fn initial_key_shares(
             config
                 .provider()
                 .find_kx_group(group_name, ProtocolVersion::TLSv1_3)
-        })
-        .unwrap_or_else(|| {
-            config
-                .provider()
-                .kx_groups
-                .iter()
-                .copied()
-                .next()
-                .expect("No kx groups configured")
         });
 
-    OfferedKeyShares::with_component(group, &config.provider().kx_groups)
+    match hint {
+        Some(group) => OfferedKeyShares::single(group),
+        None => OfferedKeyShares::defaults(&config.provider().kx_groups),
+    }
 }
 
 /// The key exchanges started for a `ClientHello`.
@@ -363,20 +357,32 @@ impl OfferedKeyShares {
         Ok(Self(vec![OfferedKeyShare::new(group)?]))
     }
 
-    /// Starts `group`, also offering its hybrid component if that is in `supported`.
-    fn with_component(
-        group: &'static dyn SupportedKxGroup,
-        supported: &[&'static dyn SupportedKxGroup],
-    ) -> Result<Self, Error> {
-        let mut offer = OfferedKeyShare::new(group)?;
-        offer.component = offer
-            .share
-            .as_hybrid_checked(supported, ProtocolVersion::TLSv1_3)
-            .map(|(_, component)| component);
-        Ok(Self(vec![offer]))
+    fn defaults(supported: &[&'static dyn SupportedKxGroup]) -> Result<Self, Error> {
+        let mut shares = Vec::<OfferedKeyShare>::new();
+
+        for &group in supported
+            .iter()
+            .filter(|group| group.send_key_share())
+        {
+            match shares
+                .iter_mut()
+                .find(|offer| offer.share.component_group() == Some(group.name()))
+            {
+                Some(hybrid) => hybrid.component = Some(group),
+                None => shares.push(OfferedKeyShare::new(group)?),
+            }
+        }
+
+        Ok(Self(shares))
     }
 
-    pub(super) fn entries(&self) -> Vec<KeyShareEntry> {
+    /// Returns the key shares in the order of `supported`.
+    ///
+    /// RFC 9846 section 4.3.8 requires this to match the order of `supported_groups`.
+    pub(super) fn entries(
+        &self,
+        supported: &[&'static dyn SupportedKxGroup],
+    ) -> Vec<KeyShareEntry> {
         let mut entries = Vec::new();
         for offer in &self.0 {
             entries.push(KeyShareEntry::new(
@@ -388,6 +394,12 @@ impl OfferedKeyShares {
                 entries.push(KeyShareEntry::new(group, share));
             }
         }
+
+        entries.sort_by_key(|entry| {
+            supported
+                .iter()
+                .position(|group| group.name() == entry.group)
+        });
         entries
     }
 

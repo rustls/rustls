@@ -350,8 +350,11 @@ pub trait ClientSessionStore: fmt::Debug + Send + Sync {
 
     /// Value most recently passed to `set_kx_hint` for the given `key`.
     ///
-    /// If `None` is returned, the caller chooses the first configured group, and an extra round
-    /// trip might happen if that choice is unsatisfactory to the server.
+    /// If the returned group is supported, a key share is sent for only that group.
+    ///
+    /// Otherwise, the caller chooses the default key shares described by
+    /// [`CryptoProvider::kx_groups`], and an extra round trip might happen if that choice is
+    /// unsatisfactory to the server.
     fn kx_hint(&self, key: &ClientSessionKey<'_>) -> Option<NamedGroup>;
 
     /// Remember a TLS1.2 session, allowing resumption of this connection in the future.

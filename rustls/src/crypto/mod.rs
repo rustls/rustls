@@ -156,8 +156,15 @@ pub struct CryptoProvider {
     /// List of supported key exchange groups, in preference order -- the
     /// first element is the highest priority.
     ///
-    /// The first element in this list is the _default key share algorithm_,
-    /// and in TLS1.3 a key share for it is sent in the client hello.
+    /// In TLS1.3, a client sends key shares in its client hello for all elements marked
+    /// with [`SendKeyShare`][kx::SendKeyShare].  If there are no such elements, no key shares
+    /// are sent: this is valid, but the server must reply with a `HelloRetryRequest`, which costs
+    /// a round trip and means any early data is rejected.
+    ///
+    /// This default is overridden by [`ClientSessionStore::kx_hint()`]: if that returns
+    /// a group in this list, a key share is sent for only that group.
+    ///
+    /// [`ClientSessionStore::kx_hint()`]: crate::client::ClientSessionStore::kx_hint
     ///
     /// The `SupportedKxGroup` type carries both configuration and implementation.
     pub kx_groups: Cow<'static, [&'static dyn SupportedKxGroup]>,

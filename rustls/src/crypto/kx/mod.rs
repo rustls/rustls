@@ -356,37 +356,12 @@ impl StartedKeyExchange {
         }
     }
 
-    /// Accesses the [`HybridKeyExchange`], and checks it was also usable separately.
-    ///
-    /// Returns:
-    ///
-    /// - the [`HybridKeyExchange`]
-    /// - the stand-alone `SupportedKxGroup` for the hybrid's component group.
-    ///
-    /// This returns `None` for:
-    ///
-    /// - non-hybrid groups,
-    /// - if the hybrid component group is not present in `supported`
-    /// - if the hybrid component group is not usable with `version`
-    pub(crate) fn as_hybrid_checked(
-        &self,
-        supported: &[&'static dyn SupportedKxGroup],
-        version: ProtocolVersion,
-    ) -> Option<(&dyn HybridKeyExchange, &'static dyn SupportedKxGroup)> {
-        let Self::Hybrid(hybrid) = self else {
-            return None;
-        };
-
-        let component_group = hybrid.component().0;
-        if !component_group.usable_for_version(version) {
-            return None;
+    /// Returns the component group name, if this is a [`HybridKeyExchange`].
+    pub(crate) fn component_group(&self) -> Option<NamedGroup> {
+        match self {
+            Self::Single(_) => None,
+            Self::Hybrid(h) => Some(h.component().0),
         }
-
-        supported
-            .iter()
-            .find(|g| g.name() == component_group)
-            .copied()
-            .map(|g| (hybrid.as_ref(), g))
     }
 }
 
@@ -496,11 +471,10 @@ pub trait ActiveKeyExchange: Send + Sync {
 /// It only enables an optimization; described below.
 ///
 /// # Background
-/// Rustls always sends a presumptive key share in its `ClientHello`, using
-/// (absent any other information) the first item in
+/// Rustls sends presumptive key shares in its `ClientHello`, chosen as described in
 /// [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups].
-/// If the server accepts the client's selection, it can complete the handshake
-/// using that key share.  If not, the server sends a `HelloRetryRequest` instructing
+/// If the server accepts one of these, it can complete the handshake using that key share.
+/// If not, the server sends a `HelloRetryRequest` instructing
 /// the client to send a different key share instead.
 ///
 /// This request costs an extra round trip, and wastes the key exchange computation
@@ -521,20 +495,21 @@ pub trait ActiveKeyExchange: Send + Sync {
 ///    This optimization is permitted and described in
 ///    <https://www.ietf.org/archive/id/draft-ietf-tls-hybrid-design-11.html#section-3.2>
 ///
-/// Both of these only happen if the hybrid algorithm is the one chosen for the
-/// client's initial key share (usually the first item in
-/// [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups]), and the classical
-/// algorithm also appears separately in that list.
+/// Both of these only happen if the hybrid and classical algorithms are both marked with
+/// [`SendKeyShare`] in [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups], and the
+/// hybrid one appears first.
+///
+/// Neither happens if the key share is selected by
+/// [`ClientSessionStore::kx_hint()`][crate::client::ClientSessionStore::kx_hint].
 ///
 /// # How it works
 /// This is only used by rustls for TLS1.3 clients.  When constructing a `ClientHello`,
-/// rustls calls [`SupportedKxGroup::start()`] for the chosen group, then follows these steps:
+/// rustls calls [`SupportedKxGroup::start()`] for each chosen group, then follows these steps:
 ///
 /// 1. If that returns [`StartedKeyExchange::Single`], nothing further happens.
 /// 2. If it returns [`StartedKeyExchange::Hybrid`], rustls calls
-///    [`HybridKeyExchange::component()`].  If the returned [`NamedGroup`] is not usable
-///    with TLS1.3, or does not appear in
-///    [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups], nothing further happens.
+///    [`HybridKeyExchange::component()`].  If the returned [`NamedGroup`] does not satisfy
+///    the conditions above, nothing further happens.
 /// 3. Otherwise, the returned key share is added to the `ClientHello`, after the hybrid entry.
 ///    This is skipped if the `ClientHello` is a reply to a `HelloRetryRequest` that
 ///    named a specific group.
