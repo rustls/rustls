@@ -654,7 +654,14 @@ impl SelectedProvider {
                 }
             }
 
-            Self::Ring => rustls_ring::DEFAULT_PROVIDER,
+            Self::Ring => CryptoProvider {
+                kx_groups: Cow::Owned(vec![
+                    rustls_ring::kx_group::X25519,
+                    rustls_ring::kx_group::SECP256R1,
+                    rustls_ring::kx_group::SECP384R1,
+                ]),
+                ..rustls_ring::DEFAULT_PROVIDER
+            },
         }
     }
 
