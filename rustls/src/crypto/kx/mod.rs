@@ -530,14 +530,13 @@ pub struct CompletedKeyExchange {
 }
 
 enum_builder! {
-    /// A TLS key exchange group identifier from the [IANA TLS Supported Groups registry].
+    /// The `NamedGroup` TLS protocol enum.  Values in this enum are taken
+    /// from the various RFCs covering TLS, and are listed by IANA.
     ///
     /// This enum is used for recognizing key exchange groups advertised
     /// by a peer during a TLS handshake. It is **not** a list of groups that
     /// Rustls supports. The supported groups are determined via the
     /// [`CryptoProvider`][crate::crypto::CryptoProvider] interface.
-    ///
-    /// [IANA TLS Supported Groups registry]: https://www.iana.org/assignments/tls-parameters#tls-parameters-8
     pub struct NamedGroup(pub u16);
 
     enum NamedGroupName {
@@ -593,18 +592,18 @@ impl NamedGroup {
             ProtocolVersion::TLSv1_3 => true,
             _ => !matches!(
                 *self,
-                Self::brainpoolP256r1tls13
-                    | Self::brainpoolP384r1tls13
-                    | Self::brainpoolP512r1tls13
-                    | Self::curveSM2
-                    | Self::MLKEM512
+                Self::MLKEM512
                     | Self::MLKEM768
                     | Self::MLKEM1024
                     | Self::secp256r1MLKEM512
                     | Self::MLKEM512X25519
-                    | Self::secp256r1MLKEM768
                     | Self::X25519MLKEM768
+                    | Self::secp256r1MLKEM768
                     | Self::secp384r1MLKEM1024
+                    | Self::brainpoolP256r1tls13
+                    | Self::brainpoolP384r1tls13
+                    | Self::brainpoolP512r1tls13
+                    | Self::curveSM2
             ),
         }
     }
