@@ -2,6 +2,7 @@
 mod macros;
 
 #[cfg(feature = "ring")]
+#[expect(deprecated)]
 #[path = "."]
 mod tests_with_ring {
     provider_ring!();

@@ -315,6 +315,7 @@ fn all_benchmarks_params() -> Vec<BenchmarkParams> {
     let mut all = Vec::new();
 
     for (provider, suites, ticketer, provider_name, warm_up) in [
+        #[expect(deprecated)]
         (
             derandomize(ring::default_provider()),
             ring::ALL_CIPHER_SUITES,

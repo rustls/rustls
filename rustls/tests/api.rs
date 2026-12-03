@@ -7949,6 +7949,7 @@ fn test_debug_server_name_from_string() {
 }
 
 #[cfg(all(feature = "ring", feature = "aws_lc_rs"))]
+#[expect(deprecated)]
 #[test]
 fn test_explicit_provider_selection() {
     let client_config = finish_client_config(
