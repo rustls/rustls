@@ -249,10 +249,13 @@ impl Options {
         }
 
         if let Some(groups) = &self.groups {
-            provider
-                .kx_groups
-                .to_mut()
-                .retain(|kxg| groups.contains(&kxg.name()));
+            let kx_groups = provider.kx_groups.to_mut();
+            kx_groups.retain(|kxg| groups.contains(&kxg.name()));
+            kx_groups.sort_by_key(|kxg| {
+                groups
+                    .iter()
+                    .position(|group| *group == kxg.name())
+            });
         }
 
         match (self.tls12_supported(), self.tls13_supported()) {
