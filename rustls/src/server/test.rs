@@ -26,7 +26,7 @@ use crate::crypto::{
     SignatureScheme, SingleCredential, TEST_PROVIDER, TLS13_TEST_SUITE, tls12, tls12_only,
 };
 use crate::enums::{ApplicationProtocol, CertificateType, ContentType, ProtocolVersion};
-use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
+use crate::error::{ApiMisuse, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::msgs::{
     ClientExtensions, ClientHelloPayload, Codec, Compression, EncryptedExtensions, HEADER_SIZE,
     HandshakeMessagePayload, HandshakePayload, KeyShareEntry, Message, MessagePayload,
@@ -933,6 +933,12 @@ fn test_resolver_sees_x509_server_cert_type_in_tls12() {
         Some(vec![CertificateType::RawPublicKey]),
     );
     assert_eq!(seen, vec![CertificateType::X509]);
+}
+
+#[test]
+fn test_resolver_returning_unoffered_cert_type_is_api_misuse() {
+    let (_, result) = resolve_with_offered_server_cert_types(TEST_PROVIDER.clone(), None);
+    assert_eq!(result, Err(ApiMisuse::UnofferedCertificateType.into()));
 }
 
 fn resolve_with_offered_server_cert_types(
