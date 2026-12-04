@@ -145,11 +145,14 @@ impl ClientVerifierBuilder {
         self
     }
 
-    /// Enforce the CRL nextUpdate field (i.e. expiration)
+    /// Enforce the CRL validity period.
     ///
     /// If CRLs are provided with [`with_crls`][Self::with_crls] and the verification time is
-    /// beyond the time in the CRL nextUpdate field, it is expired and treated as an error condition.
-    /// Overrides the default behavior where expired CRLs are not treated as an error condition.
+    /// before the time in the CRL `thisUpdate` field, or beyond the time in the CRL `nextUpdate`
+    /// field, it is treated as an error condition.
+    ///
+    /// Overrides the default behavior where CRLs outside their validity period are not treated
+    /// as an error condition.
     ///
     /// If no CRLs are provided then this setting has no effect as revocation status checks
     /// are not performed.

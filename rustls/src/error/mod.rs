@@ -408,6 +408,20 @@ pub enum CertificateError {
         next_update: UnixTime,
     },
 
+    /// The certificate's revocation status could not be determined, because the CRL is not yet valid.
+    NotValidYetRevocationList,
+
+    /// The certificate's revocation status could not be determined, because the CRL is not yet valid.
+    ///
+    /// This variant is semantically the same as `NotValidYetRevocationList`, but includes
+    /// extra data to improve error reports.
+    NotValidYetRevocationListContext {
+        /// The validation time.
+        time: UnixTime,
+        /// The `thisUpdate` time of the CRL.
+        this_update: UnixTime,
+    },
+
     /// A certificate is not correctly signed by the key of its alleged
     /// issuer.
     BadSignature,
@@ -587,6 +601,17 @@ impl PartialEq<Self> for CertificateError {
                     next_update: right_next_update,
                 },
             ) => (left_time, left_next_update) == (right_time, right_next_update),
+            (NotValidYetRevocationList, NotValidYetRevocationList) => true,
+            (
+                NotValidYetRevocationListContext {
+                    time: left_time,
+                    this_update: left_this_update,
+                },
+                NotValidYetRevocationListContext {
+                    time: right_time,
+                    this_update: right_this_update,
+                },
+            ) => (left_time, left_this_update) == (right_time, right_this_update),
             _ => false,
         }
     }
@@ -614,7 +639,9 @@ impl From<&CertificateError> for AlertDescription {
             | IssuerKeyUsageMissingCertSign
             | UnknownRevocationStatus
             | ExpiredRevocationList
-            | ExpiredRevocationListContext { .. } => Self::UnknownCa,
+            | ExpiredRevocationListContext { .. }
+            | NotValidYetRevocationList
+            | NotValidYetRevocationListContext { .. } => Self::UnknownCa,
             InvalidOcspResponse => Self::BadCertificateStatusResponse,
             BadSignature
             | UnsupportedSignatureAlgorithm { .. }
@@ -703,6 +730,19 @@ impl fmt::Display for CertificateError {
                 next_update.as_secs(),
                 time.as_secs()
                     .saturating_sub(next_update.as_secs())
+            ),
+
+            Self::NotValidYetRevocationListContext { time, this_update } => write!(
+                f,
+                "certificate revocation list not valid yet: \
+                 verification time {} (UNIX), \
+                 but CRL is not valid before {} \
+                 ({} seconds in future)",
+                time.as_secs(),
+                this_update.as_secs(),
+                this_update
+                    .as_secs()
+                    .saturating_sub(time.as_secs())
             ),
 
             Self::InvalidPurposeContext {

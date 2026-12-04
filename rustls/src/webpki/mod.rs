@@ -74,6 +74,9 @@ fn pki_error(error: webpki::Error) -> Error {
         CrlExpired { time, next_update } => {
             CertificateError::ExpiredRevocationListContext { time, next_update }.into()
         }
+        CrlNotValidYet { time, this_update } => {
+            CertificateError::NotValidYetRevocationListContext { time, this_update }.into()
+        }
         IssuerNotCrlSigner => CertRevocationListError::IssuerInvalidForCrl.into(),
 
         InvalidSignatureForPublicKey => CertificateError::BadSignature.into(),
@@ -205,6 +208,26 @@ mod tests {
             Error::InvalidCertificate(CertificateError::ExpiredContext {
                 time,
                 not_after: boundary,
+            }),
+        );
+        assert_eq!(
+            pki_error(webpki::Error::CrlExpired {
+                time,
+                next_update: boundary,
+            }),
+            Error::InvalidCertificate(CertificateError::ExpiredRevocationListContext {
+                time,
+                next_update: boundary,
+            }),
+        );
+        assert_eq!(
+            pki_error(webpki::Error::CrlNotValidYet {
+                time: boundary,
+                this_update: time,
+            }),
+            Error::InvalidCertificate(CertificateError::NotValidYetRevocationListContext {
+                time: boundary,
+                this_update: time,
             }),
         );
         assert_eq!(
