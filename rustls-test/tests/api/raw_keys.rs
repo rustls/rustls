@@ -1,12 +1,15 @@
 #![allow(clippy::disallowed_types, clippy::duplicate_mod)]
 
+use core::hash::Hasher;
 use std::sync::Arc;
 
-use rustls::crypto::Identity;
+use rustls::ClientConfig;
+use rustls::client::{ClientCredentialResolver, CredentialRequest};
+use rustls::crypto::{Credentials, Identity, SelectedCredential};
 use rustls::enums::CertificateType;
-use rustls::error::{Error, PeerIncompatible};
+use rustls::error::{ApiMisuse, Error, PeerIncompatible};
 use rustls_test::{
-    ErrorFromPeer, KeyType, ServerCheckCertResolve, make_client_config,
+    ErrorFromPeer, KeyType, MockServerVerifier, ServerCheckCertResolve, make_client_config,
     make_client_config_with_raw_key_support, make_pair_for_configs, make_server_config,
     make_server_config_with_raw_key_support,
 };
@@ -132,4 +135,46 @@ fn only_server_supports_raw_keys() {
             }
         }
     }
+}
+
+#[test]
+fn client_resolver_returning_unnegotiated_type_is_api_misuse() {
+    let provider = provider::DEFAULT_PROVIDER;
+    for kt in KeyType::all_for_provider(&provider) {
+        let x509_credentials =
+            Credentials::from_der(kt.client_identity(), kt.client_key(), &provider).unwrap();
+        let client_config = ClientConfig::builder(provider.clone().into())
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(
+                MockServerVerifier::expects_raw_public_keys(&provider),
+            ))
+            .with_client_credential_resolver(Arc::new(X509ClaimingRawKeys(x509_credentials)))
+            .unwrap();
+        let server_config = make_server_config_with_raw_key_support(*kt, &provider);
+
+        let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
+        assert_eq!(
+            buf.handshake_until_error(&mut client, &mut server)
+                .err(),
+            Some(ErrorFromPeer::Client(
+                ApiMisuse::UnofferedCertificateType.into()
+            ))
+        );
+    }
+}
+
+#[derive(Debug)]
+struct X509ClaimingRawKeys(Credentials);
+
+impl ClientCredentialResolver for X509ClaimingRawKeys {
+    fn resolve(&self, request: &CredentialRequest<'_>) -> Option<SelectedCredential> {
+        self.0
+            .signer(request.signature_schemes())
+    }
+
+    fn supported_certificate_types(&self) -> &'static [CertificateType] {
+        &[CertificateType::RawPublicKey]
+    }
+
+    fn hash_config(&self, _: &mut dyn Hasher) {}
 }
