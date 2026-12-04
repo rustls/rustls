@@ -418,8 +418,12 @@ pub trait ClientCredentialResolver: fmt::Debug + Send + Sync + Any {
     /// Return `None` to continue the handshake without any client authentication.  The server
     /// may reject the handshake later if it requires authentication.
     ///
+    /// The returned identity must be of the type given by [`CredentialRequest::negotiated_type()`];
+    /// otherwise the handshake fails with [`ApiMisuse::UnofferedCertificateType`].
+    ///
     /// [RFC 5280 A.1]: https://www.rfc-editor.org/info/rfc5280#appendix-A.1
     ///
+    /// [`ApiMisuse::UnofferedCertificateType`]: crate::error::ApiMisuse::UnofferedCertificateType
     /// [`Credentials`]: crate::crypto::Credentials
     /// [`Credentials::signer()`]: crate::crypto::Credentials::signer
     /// [`Signer`]: crate::crypto::Signer
