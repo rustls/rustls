@@ -80,6 +80,26 @@ fn certificate_error_equality() {
             next_update: UnixTime::since_unix_epoch(Duration::from_secs(1234)),
         }
     );
+    assert_eq!(NotValidYetRevocationList, NotValidYetRevocationList);
+    let context = NotValidYetRevocationListContext {
+        time: UnixTime::since_unix_epoch(Duration::from_secs(123)),
+        this_update: UnixTime::since_unix_epoch(Duration::from_secs(1234)),
+    };
+    assert_eq!(context, context);
+    assert_ne!(
+        context,
+        NotValidYetRevocationListContext {
+            time: UnixTime::since_unix_epoch(Duration::from_secs(12)),
+            this_update: UnixTime::since_unix_epoch(Duration::from_secs(1234)),
+        }
+    );
+    assert_ne!(
+        context,
+        NotValidYetRevocationListContext {
+            time: UnixTime::since_unix_epoch(Duration::from_secs(123)),
+            this_update: UnixTime::since_unix_epoch(Duration::from_secs(12345)),
+        }
+    );
     assert_eq!(BadSignature, BadSignature);
     assert_eq!(
         KeyUsageMissingDigitalSignature,
@@ -247,6 +267,11 @@ fn smoke() {
         super::CertificateError::ExpiredRevocationListContext {
             time: UnixTime::since_unix_epoch(Duration::from_secs(320)),
             next_update: UnixTime::since_unix_epoch(Duration::from_secs(300)),
+        }
+        .into(),
+        super::CertificateError::NotValidYetRevocationListContext {
+            time: UnixTime::since_unix_epoch(Duration::from_secs(300)),
+            this_update: UnixTime::since_unix_epoch(Duration::from_secs(320)),
         }
         .into(),
         super::CertificateError::InvalidOcspResponse.into(),
@@ -525,6 +550,18 @@ fn alert_mapping() {
             CertificateError::ExpiredRevocationListContext {
                 time,
                 next_update: time,
+            }
+            .into(),
+            Ok(AlertDescription::UnknownCa),
+        ),
+        (
+            CertificateError::NotValidYetRevocationList.into(),
+            Ok(AlertDescription::UnknownCa),
+        ),
+        (
+            CertificateError::NotValidYetRevocationListContext {
+                time,
+                this_update: time,
             }
             .into(),
             Ok(AlertDescription::UnknownCa),
