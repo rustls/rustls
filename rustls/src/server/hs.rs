@@ -640,15 +640,22 @@ impl ExpectClientHello {
         T::filter_signature_schemes(&mut sig_schemes, &input.client_hello.cipher_suites, suites);
 
         // Choose a certificate.
+        let client_hello = ClientHello::new(
+            input.client_hello,
+            Some(&sig_schemes),
+            sni.as_ref().map(Cow::Borrowed),
+            Some(T::VERSION),
+        );
         let credentials = self
             .config
             .cert_resolver
-            .resolve(&ClientHello::new(
-                input.client_hello,
-                Some(&sig_schemes),
-                sni.as_ref().map(Cow::Borrowed),
-                Some(T::VERSION),
-            ))?;
+            .resolve(&client_hello)?;
+        if !client_hello
+            .server_cert_types()
+            .contains(&credentials.identity.certificate_type())
+        {
+            return Err(ApiMisuse::UnofferedCertificateType.into());
+        }
         self.sni = sni;
 
         let (suite, skxg) = self.choose_suite_and_kx_group(

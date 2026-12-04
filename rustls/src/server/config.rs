@@ -416,7 +416,8 @@ pub trait ServerCredentialResolver: Debug + Send + Sync {
     /// Choose a certificate chain and matching key given simplified ClientHello information.
     ///
     /// The type of the returned identity is the negotiated server certificate type, so it
-    /// must be one of [`ClientHello::server_cert_types()`].
+    /// must be one of [`ClientHello::server_cert_types()`]; otherwise the handshake fails
+    /// with [`ApiMisuse::UnofferedCertificateType`].
     ///
     /// The `SelectedCredential` returned from this method contains an identity and a
     /// one-time-use [`Signer`] wrapping the private key. This is usually obtained via a
@@ -431,6 +432,7 @@ pub trait ServerCredentialResolver: Debug + Send + Sync {
     /// * [`PeerIncompatible::IncorrectCertificateTypeExtension`]
     /// * [`Error::NoSuitableCertificate`]
     ///
+    /// [`ApiMisuse::UnofferedCertificateType`]: crate::error::ApiMisuse::UnofferedCertificateType
     /// [`Credentials`]: crate::crypto::Credentials
     /// [`Credentials::signer()`]: crate::crypto::Credentials::signer
     /// [`Signer`]: crate::crypto::Signer
