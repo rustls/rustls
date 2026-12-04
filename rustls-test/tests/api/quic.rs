@@ -1509,28 +1509,26 @@ fn test_fragmented_append() {
         .build_quic(quic::Version::V1, b"client params"[..].into())
         .unwrap();
 
-    // Construct a message that is too large to fit in a single QUIC packet.
-    // We want the partial pieces to be large enough to overflow the deframer's
-    // 4096 byte buffer if mishandled.
-    let mut out = vec![0; 4096];
-    let len_bytes = u32::to_be_bytes(9266_u32);
-    out[1..4].copy_from_slice(&len_bytes[1..]);
+    let fragment_len = 4096;
+    let body_len = 2 * fragment_len;
+    let mut message = encoding::handshake_framing(HandshakeType::MessageHash, vec![0; body_len]);
 
-    // Read the message - this will put us into a joining handshake message state, buffering
-    // 4096 bytes into the deframer buffer.
-    client
-        .read_hs(&mut SliceInput::new(&mut out), Space::Initial)
-        .unwrap();
+    // Present two fragments' worth of data, then all but the last byte.
+    for received in [fragment_len, body_len, message.len() - 1] {
+        let mut input = SliceInput::new(&mut message[..received]);
+        client
+            .read_hs(&mut input, Space::Initial)
+            .unwrap();
+        assert_eq!(input.into_used(), 0);
+    }
 
-    // Read the message again - once more it isn't a complete message, so we'll try to
-    // append another 4096 bytes into the deframer buffer.
-    //
-    // If the deframer mishandles writing into the used buffer space this will panic with
-    // an index out of range error:
-    //   range end index 8192 out of range for slice of length 4096
-    client
-        .read_hs(&mut SliceInput::new(&mut out), Space::Initial)
-        .unwrap();
+    // The deframer must see the complete message before rejecting its type.
+    assert_eq!(
+        client
+            .read_hs(&mut SliceInput::new(&mut message), Space::Initial)
+            .unwrap_err(),
+        Error::InvalidMessage(InvalidMessage::UnexpectedMessage("MessageHash")),
+    );
 }
 
 #[test]
