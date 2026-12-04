@@ -314,8 +314,10 @@ mod server {
             self.supported_algs.supported_schemes()
         }
 
-        fn supported_certificate_types(&self) -> &'static [CertificateType] {
-            &[CertificateType::RawPublicKey]
+        fn choose_certificate_type(&self, offered: &[CertificateType]) -> Option<CertificateType> {
+            offered
+                .contains(&CertificateType::RawPublicKey)
+                .then_some(CertificateType::RawPublicKey)
         }
     }
 }
