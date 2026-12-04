@@ -66,6 +66,24 @@ pub trait ServerVerifier: Debug + Send + Sync + Any {
     /// in `verify_tls12_signature` and `verify_tls13_signature` calls.
     ///
     /// This should be in priority order, with the most preferred first.
+    ///
+    /// This list is sent to the peer in the client hello's
+    /// `signature_algorithms` extension, so the peer may sign with any
+    /// scheme in it. Keeping it in agreement with what
+    /// `verify_tls12_signature` and `verify_tls13_signature` accept is
+    /// the implementor's responsibility: rustls does not check the two
+    /// against each other, and a scheme offered here but refused there
+    /// fails the handshake only after the peer has selected it and
+    /// signed.
+    ///
+    /// [`WebPkiServerVerifier`] returns
+    /// `WebPkiSupportedAlgorithms::supported_schemes()`, which is
+    /// correct there because the same value backs its signature
+    /// verification. A verifier that verifies signatures with its own
+    /// code should derive this list from whatever that code accepts, so
+    /// the two cannot disagree.
+    ///
+    /// [`WebPkiServerVerifier`]: crate::client::WebPkiServerVerifier
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme>;
 
     /// Return true if this verifier will process stapled OCSP responses.
@@ -217,6 +235,24 @@ pub trait ClientVerifier: Debug + Send + Sync {
     /// in `verify_tls12_signature` and `verify_tls13_signature` calls.
     ///
     /// This should be in priority order, with the most preferred first.
+    ///
+    /// This list is sent to the peer in the certificate request's
+    /// `signature_algorithms` extension, so the peer may sign with any
+    /// scheme in it. Keeping it in agreement with what
+    /// `verify_tls12_signature` and `verify_tls13_signature` accept is
+    /// the implementor's responsibility: rustls does not check the two
+    /// against each other, and a scheme offered here but refused there
+    /// fails the handshake only after the peer has selected it and
+    /// signed.
+    ///
+    /// [`WebPkiClientVerifier`] returns
+    /// `WebPkiSupportedAlgorithms::supported_schemes()`, which is
+    /// correct there because the same value backs its signature
+    /// verification. A verifier that verifies signatures with its own
+    /// code should derive this list from whatever that code accepts, so
+    /// the two cannot disagree.
+    ///
+    /// [`WebPkiClientVerifier`]: crate::server::WebPkiClientVerifier
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme>;
 
     /// Returns which [`CertificateType`]s this verifier supports.
