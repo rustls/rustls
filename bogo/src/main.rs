@@ -17,6 +17,7 @@ use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 use rustls::client::{ClientConfig, EchStatus};
 use rustls::crypto::hpke::Hpke;
+use rustls::crypto::kx::SendKeyShare;
 use rustls::crypto::{
     Credentials, CryptoProvider, Identity, SignatureScheme, WebPkiSupportedAlgorithms,
 };
@@ -646,7 +647,10 @@ impl SelectedProvider {
                 // this includes rustls-post-quantum, which just returns an altered
                 // version of `aws_lc_rs::default_provider()`
                 CryptoProvider {
-                    kx_groups: Cow::Borrowed(rustls_aws_lc_rs::ALL_KX_GROUPS),
+                    kx_groups: AWS_LC_RS_KX_GROUPS
+                        .iter()
+                        .map(|group| group.0)
+                        .collect(),
                     tls12_cipher_suites: Cow::Borrowed(rustls_aws_lc_rs::ALL_TLS12_CIPHER_SUITES),
                     tls13_cipher_suites: Cow::Borrowed(rustls_aws_lc_rs::ALL_TLS13_CIPHER_SUITES),
                     signature_verification_algorithms: SUPPORTED_SIG_ALGS,
@@ -665,6 +669,13 @@ impl SelectedProvider {
         }
     }
 
+    fn marked_kx_groups(&self) -> &'static [SendKeyShare] {
+        match self {
+            Self::AwsLcRs | Self::AwsLcRsFips => AWS_LC_RS_KX_GROUPS,
+            Self::Ring => RING_KX_GROUPS,
+        }
+    }
+
     fn supports_ech(&self) -> bool {
         match *self {
             Self::AwsLcRs | Self::AwsLcRsFips => true,
@@ -672,6 +683,23 @@ impl SelectedProvider {
         }
     }
 }
+
+static AWS_LC_RS_KX_GROUPS: &[SendKeyShare] = &[
+    SendKeyShare(rustls_aws_lc_rs::kx_group::X25519MLKEM768),
+    SendKeyShare(rustls_aws_lc_rs::kx_group::SECP256R1MLKEM768),
+    SendKeyShare(rustls_aws_lc_rs::kx_group::SECP384R1MLKEM1024),
+    SendKeyShare(rustls_aws_lc_rs::kx_group::X25519),
+    SendKeyShare(rustls_aws_lc_rs::kx_group::SECP256R1),
+    SendKeyShare(rustls_aws_lc_rs::kx_group::SECP384R1),
+    SendKeyShare(rustls_aws_lc_rs::kx_group::MLKEM768),
+    SendKeyShare(rustls_aws_lc_rs::kx_group::MLKEM1024),
+];
+
+static RING_KX_GROUPS: &[SendKeyShare] = &[
+    SendKeyShare(rustls_ring::kx_group::X25519),
+    SendKeyShare(rustls_ring::kx_group::SECP256R1),
+    SendKeyShare(rustls_ring::kx_group::SECP384R1),
+];
 
 // aws-lc-rs signature algorithms, with ML-DSA disabled
 pub(crate) static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms =

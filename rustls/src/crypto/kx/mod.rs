@@ -276,6 +276,63 @@ pub trait SupportedKxGroup: Send + Sync + Debug {
     fn fips(&self) -> FipsStatus {
         FipsStatus::Unvalidated
     }
+
+    /// Whether a TLS1.3 client sends a key share for this group by default.
+    ///
+    /// Prefer wrapping an existing group in [`SendKeyShare`] to implementing this.
+    /// Implementations that wrap another `SupportedKxGroup` should delegate this, so
+    /// that the choice made for the inner group is not lost.
+    ///
+    /// See [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups] for how this is used.
+    fn send_key_share(&self) -> bool {
+        false
+    }
+}
+
+/// Marks a [`SupportedKxGroup`] as one that TLS1.3 clients send a key share for by default.
+///
+/// Any number of groups in [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups]
+/// may be marked in this way. Sending more key shares makes a `HelloRetryRequest` less likely,
+/// at the cost of a larger `ClientHello` and more computation. Post-quantum key shares are
+/// especially large: sending more than one is rarely worthwhile.
+///
+/// This has no effect on servers, or on TLS1.2.
+///
+/// If the wrapped group is a `const`, this can be used directly in a list of groups:
+///
+/// ```ignore
+/// static KX_GROUPS: &[&dyn SupportedKxGroup] = &[&SendKeyShare(X25519MLKEM768), SECP256R1];
+///
+/// let kx_groups = Cow::Borrowed(&[&SendKeyShare(X25519MLKEM768), SECP256R1]);
+/// ```
+#[expect(clippy::exhaustive_structs)]
+#[derive(Clone, Copy, Debug)]
+pub struct SendKeyShare(pub &'static dyn SupportedKxGroup);
+
+impl SupportedKxGroup for SendKeyShare {
+    fn start(&self) -> Result<StartedKeyExchange, Error> {
+        self.0.start()
+    }
+
+    fn start_and_complete(&self, peer_pub_key: &[u8]) -> Result<CompletedKeyExchange, Error> {
+        self.0.start_and_complete(peer_pub_key)
+    }
+
+    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
+        self.0.ffdhe_group()
+    }
+
+    fn name(&self) -> NamedGroup {
+        self.0.name()
+    }
+
+    fn fips(&self) -> FipsStatus {
+        self.0.fips()
+    }
+
+    fn send_key_share(&self) -> bool {
+        true
+    }
 }
 
 /// Return value from [`SupportedKxGroup::start()`].
@@ -299,37 +356,12 @@ impl StartedKeyExchange {
         }
     }
 
-    /// Accesses the [`HybridKeyExchange`], and checks it was also usable separately.
-    ///
-    /// Returns:
-    ///
-    /// - the [`HybridKeyExchange`]
-    /// - the stand-alone `SupportedKxGroup` for the hybrid's component group.
-    ///
-    /// This returns `None` for:
-    ///
-    /// - non-hybrid groups,
-    /// - if the hybrid component group is not present in `supported`
-    /// - if the hybrid component group is not usable with `version`
-    pub(crate) fn as_hybrid_checked(
-        &self,
-        supported: &[&'static dyn SupportedKxGroup],
-        version: ProtocolVersion,
-    ) -> Option<(&dyn HybridKeyExchange, &'static dyn SupportedKxGroup)> {
-        let Self::Hybrid(hybrid) = self else {
-            return None;
-        };
-
-        let component_group = hybrid.component().0;
-        if !component_group.usable_for_version(version) {
-            return None;
+    /// Returns the component group name, if this is a [`HybridKeyExchange`].
+    pub(crate) fn component_group(&self) -> Option<NamedGroup> {
+        match self {
+            Self::Single(_) => None,
+            Self::Hybrid(h) => Some(h.component().0),
         }
-
-        supported
-            .iter()
-            .find(|g| g.name() == component_group)
-            .copied()
-            .map(|g| (hybrid.as_ref(), g))
     }
 }
 
@@ -439,11 +471,10 @@ pub trait ActiveKeyExchange: Send + Sync {
 /// It only enables an optimization; described below.
 ///
 /// # Background
-/// Rustls always sends a presumptive key share in its `ClientHello`, using
-/// (absent any other information) the first item in
+/// Rustls sends presumptive key shares in its `ClientHello`, chosen as described in
 /// [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups].
-/// If the server accepts the client's selection, it can complete the handshake
-/// using that key share.  If not, the server sends a `HelloRetryRequest` instructing
+/// If the server accepts one of these, it can complete the handshake using that key share.
+/// If not, the server sends a `HelloRetryRequest` instructing
 /// the client to send a different key share instead.
 ///
 /// This request costs an extra round trip, and wastes the key exchange computation
@@ -464,20 +495,22 @@ pub trait ActiveKeyExchange: Send + Sync {
 ///    This optimization is permitted and described in
 ///    <https://www.ietf.org/archive/id/draft-ietf-tls-hybrid-design-11.html#section-3.2>
 ///
-/// Both of these only happen if the hybrid algorithm is the one chosen for the
-/// client's initial key share (usually the first item in
-/// [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups]), and the classical
-/// algorithm also appears separately in that list.
+/// Both of these only happen if the hybrid and classical algorithms are both marked with
+/// [`SendKeyShare`] in [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups], and the
+/// hybrid one appears first.  If no groups are marked, they happen if the hybrid algorithm is
+/// first in that list and the classical algorithm appears in it.
+///
+/// Neither happens if the key share is selected by
+/// [`ClientSessionStore::kx_hint()`][crate::client::ClientSessionStore::kx_hint].
 ///
 /// # How it works
 /// This is only used by rustls for TLS1.3 clients.  When constructing a `ClientHello`,
-/// rustls calls [`SupportedKxGroup::start()`] for the chosen group, then follows these steps:
+/// rustls calls [`SupportedKxGroup::start()`] for each chosen group, then follows these steps:
 ///
 /// 1. If that returns [`StartedKeyExchange::Single`], nothing further happens.
 /// 2. If it returns [`StartedKeyExchange::Hybrid`], rustls calls
-///    [`HybridKeyExchange::component()`].  If the returned [`NamedGroup`] is not usable
-///    with TLS1.3, or does not appear in
-///    [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups], nothing further happens.
+///    [`HybridKeyExchange::component()`].  If the returned [`NamedGroup`] does not satisfy
+///    the conditions above, nothing further happens.
 /// 3. Otherwise, the returned key share is added to the `ClientHello`, after the hybrid entry.
 ///    This is skipped if the `ClientHello` is a reply to a `HelloRetryRequest` that
 ///    named a specific group.

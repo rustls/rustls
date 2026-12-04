@@ -13,7 +13,8 @@ use crate::crypto::cipher::{
     encode_record_header,
 };
 use crate::crypto::kx::{
-    KeyExchangeAlgorithm, NamedGroup, SharedSecret, StartedKeyExchange, SupportedKxGroup,
+    KeyExchangeAlgorithm, NamedGroup, SendKeyShare, SharedSecret, StartedKeyExchange,
+    SupportedKxGroup,
 };
 use crate::crypto::{
     self, CipherSuite, CipherSuiteCommon, GetRandomFailed, HashAlgorithm, SignatureScheme,
@@ -33,7 +34,7 @@ use crate::{ConnectionTrafficSecrets, Error, Tls12CipherSuite, Tls13CipherSuite}
 pub const TEST_PROVIDER: crypto::CryptoProvider = crypto::CryptoProvider {
     tls12_cipher_suites: Cow::Borrowed(&[TLS_TEST_SUITE]),
     tls13_cipher_suites: Cow::Borrowed(&[TLS13_TEST_SUITE]),
-    kx_groups: Cow::Borrowed(&[KEY_EXCHANGE_GROUP]),
+    kx_groups: Cow::Borrowed(&[&SendKeyShare(KEY_EXCHANGE_GROUP)]),
     signature_verification_algorithms: VERIFY_ALGORITHMS,
     secure_random: &Provider,
     key_provider: &Provider,

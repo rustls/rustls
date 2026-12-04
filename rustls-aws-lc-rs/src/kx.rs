@@ -7,8 +7,8 @@ use aws_lc_rs::{agreement, kem};
 use pki_types::FipsStatus;
 use rustls::crypto::GetRandomFailed;
 use rustls::crypto::kx::{
-    ActiveKeyExchange, CompletedKeyExchange, Hybrid, HybridLayout, NamedGroup, SharedSecret,
-    StartedKeyExchange, SupportedKxGroup,
+    ActiveKeyExchange, CompletedKeyExchange, Hybrid, HybridLayout, NamedGroup, SendKeyShare,
+    SharedSecret, StartedKeyExchange, SupportedKxGroup,
 };
 use rustls::error::{Error, PeerMisbehaved};
 
@@ -17,14 +17,16 @@ use rustls::error::{Error, PeerMisbehaved};
 /// This does not contain MLKEM768; by default MLKEM768 is only offered
 /// in hybrid with X25519.
 pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
-    X25519MLKEM768,
-    SECP384R1,
+    &SendKeyShare(X25519MLKEM768),
+    &SendKeyShare(SECP384R1),
     #[cfg(not(feature = "fips"))]
     X25519,
     SECP256R1,
 ];
 
 /// A list of all the key exchange groups supported by this provider.
+///
+/// None of these are marked with [`SendKeyShare`].
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     X25519MLKEM768,
     SECP256R1MLKEM768,
@@ -39,7 +41,7 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 /// This is the [X25519MLKEM768] key exchange.
 ///
 /// [X25519MLKEM768]: <https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/>
-pub static X25519MLKEM768: &dyn SupportedKxGroup = &Hybrid {
+pub const X25519MLKEM768: &dyn SupportedKxGroup = &Hybrid {
     classical: X25519,
     post_quantum: MLKEM768,
     name: NamedGroup::X25519MLKEM768,
@@ -54,7 +56,7 @@ pub static X25519MLKEM768: &dyn SupportedKxGroup = &Hybrid {
 /// This is the [SECP256R1MLKEM768] key exchange.
 ///
 /// [SECP256R1MLKEM768]: <https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/>
-pub static SECP256R1MLKEM768: &dyn SupportedKxGroup = &Hybrid {
+pub const SECP256R1MLKEM768: &dyn SupportedKxGroup = &Hybrid {
     classical: SECP256R1,
     post_quantum: MLKEM768,
     name: NamedGroup::secp256r1MLKEM768,
@@ -69,7 +71,7 @@ pub static SECP256R1MLKEM768: &dyn SupportedKxGroup = &Hybrid {
 /// This is the [SECP384R1MLKEM1024] key exchange.
 ///
 /// [SECP384R1MLKEM1024]: <https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/>
-pub static SECP384R1MLKEM1024: &dyn SupportedKxGroup = &Hybrid {
+pub const SECP384R1MLKEM1024: &dyn SupportedKxGroup = &Hybrid {
     classical: SECP384R1,
     post_quantum: MLKEM1024,
     name: NamedGroup::secp384r1MLKEM1024,
@@ -84,7 +86,7 @@ pub static SECP384R1MLKEM1024: &dyn SupportedKxGroup = &Hybrid {
 /// This is the [MLKEM] key encapsulation mechanism in NIST with security category 3.
 ///
 /// [MLKEM]: https://datatracker.ietf.org/doc/draft-ietf-tls-mlkem
-pub static MLKEM768: &dyn SupportedKxGroup = &MlKem {
+pub const MLKEM768: &dyn SupportedKxGroup = &MlKem {
     alg: &kem::ML_KEM_768,
     group: NamedGroup::MLKEM768,
 };
@@ -92,7 +94,7 @@ pub static MLKEM768: &dyn SupportedKxGroup = &MlKem {
 /// This is the [MLKEM] key encapsulation mechanism in NIST with security category 5.
 ///
 /// [MLKEM]: https://datatracker.ietf.org/doc/draft-ietf-tls-mlkem
-pub static MLKEM1024: &dyn SupportedKxGroup = &MlKem {
+pub const MLKEM1024: &dyn SupportedKxGroup = &MlKem {
     alg: &kem::ML_KEM_1024,
     group: NamedGroup::MLKEM1024,
 };
@@ -259,7 +261,7 @@ impl fmt::Debug for KxGroup {
 }
 
 /// Ephemeral ECDH on curve25519 (see RFC 7748)
-pub static X25519: &dyn SupportedKxGroup = &KxGroup {
+pub const X25519: &dyn SupportedKxGroup = &KxGroup {
     name: NamedGroup::X25519,
     agreement_algorithm: &agreement::X25519,
 
@@ -274,7 +276,7 @@ pub static X25519: &dyn SupportedKxGroup = &KxGroup {
 };
 
 /// Ephemeral ECDH on secp256r1 (aka NIST-P256)
-pub static SECP256R1: &dyn SupportedKxGroup = &KxGroup {
+pub const SECP256R1: &dyn SupportedKxGroup = &KxGroup {
     name: NamedGroup::secp256r1,
     agreement_algorithm: &agreement::ECDH_P256,
     fips_allowed: true,
@@ -282,7 +284,7 @@ pub static SECP256R1: &dyn SupportedKxGroup = &KxGroup {
 };
 
 /// Ephemeral ECDH on secp384r1 (aka NIST-P384)
-pub static SECP384R1: &dyn SupportedKxGroup = &KxGroup {
+pub const SECP384R1: &dyn SupportedKxGroup = &KxGroup {
     name: NamedGroup::secp384r1,
     agreement_algorithm: &agreement::ECDH_P384,
     fips_allowed: true,

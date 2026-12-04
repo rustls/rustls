@@ -1564,7 +1564,7 @@ fn hybrid_kx_component_share_offered_if_supported_separately() {
 #[test]
 fn hybrid_kx_component_share_not_offered_unless_supported_separately() {
     let provider = CryptoProvider {
-        kx_groups: Cow::Owned(vec![FAKE_HYBRID as _]),
+        kx_groups: Cow::Borrowed(&[&kx::SendKeyShare(FAKE_HYBRID)]),
         ..HYBRID_PROVIDER
     };
     let ch = client_hello_sent_for_config(
@@ -1589,7 +1589,7 @@ fn hybrid_kx_component_not_offered_after_hrr_but_server_chooses_it() {
     // The hybrid group is not the first preference, so the initial hello
     // carries only the classical group's share.
     let provider = CryptoProvider {
-        kx_groups: Cow::Owned(vec![FAKE_KX_GROUP, FAKE_HYBRID as _]),
+        kx_groups: Cow::Borrowed(&[&kx::SendKeyShare(FAKE_KX_GROUP), FAKE_HYBRID]),
         ..HYBRID_PROVIDER
     };
     let config = ClientConfig::builder(provider.into())
@@ -1657,6 +1657,124 @@ fn hybrid_kx_component_not_offered_after_hrr_but_server_chooses_it() {
     );
 }
 
+#[test]
+fn marked_key_shares_are_sent_in_preference_order() {
+    const OTHER: &dyn SupportedKxGroup = &FakeKeyExchangeGroup(NamedGroup(0xfe02));
+
+    for (groups, expected) in [
+        (vec![FAKE_HYBRID as _, OTHER], vec![0xfe00]),
+        (vec![FAKE_HYBRID as _, FAKE_KX_GROUP], vec![0xfe00, 0xfe01]),
+        (vec![FAKE_KX_GROUP, FAKE_HYBRID as _], vec![0xfe01]),
+        (
+            vec![FAKE_HYBRID as _, &kx::SendKeyShare(OTHER)],
+            vec![0xfe02],
+        ),
+        (
+            vec![&kx::SendKeyShare(FAKE_HYBRID) as _, FAKE_KX_GROUP],
+            vec![0xfe00],
+        ),
+        (
+            vec![
+                &kx::SendKeyShare(FAKE_HYBRID) as _,
+                &kx::SendKeyShare(OTHER),
+                &kx::SendKeyShare(FAKE_KX_GROUP),
+            ],
+            vec![0xfe00, 0xfe02, 0xfe01],
+        ),
+        (
+            vec![
+                &kx::SendKeyShare(FAKE_KX_GROUP) as _,
+                OTHER,
+                &kx::SendKeyShare(FAKE_HYBRID),
+            ],
+            vec![0xfe01, 0xfe00],
+        ),
+    ] {
+        assert_eq!(key_shares_sent(groups, None), expected);
+    }
+}
+
+#[test]
+fn kx_hint_overrides_marked_key_shares() {
+    let groups: Vec<&'static dyn SupportedKxGroup> = vec![
+        &kx::SendKeyShare(FAKE_KX_GROUP),
+        &kx::SendKeyShare(FAKE_HYBRID),
+    ];
+
+    for (hint, expected) in [
+        (0xfe00, vec![0xfe00]),
+        (0xfe01, vec![0xfe01]),
+        (0xfe03, vec![0xfe01, 0xfe00]),
+    ] {
+        assert_eq!(
+            key_shares_sent(groups.clone(), Some(NamedGroup(hint))),
+            expected
+        );
+    }
+}
+
+#[test]
+fn kx_groups_must_be_unique() {
+    for kx_groups in [
+        vec![FAKE_KX_GROUP as _, FAKE_KX_GROUP],
+        vec![&kx::SendKeyShare(FAKE_KX_GROUP) as _, FAKE_KX_GROUP],
+        vec![
+            &kx::SendKeyShare(FAKE_KX_GROUP) as _,
+            FAKE_HYBRID,
+            &kx::SendKeyShare(FAKE_KX_GROUP),
+        ],
+    ] {
+        let provider = CryptoProvider {
+            kx_groups: Cow::Owned(kx_groups),
+            ..HYBRID_PROVIDER
+        };
+        assert_eq!(
+            ClientConfig::builder(provider.into())
+                .with_root_certificates(roots())
+                .with_no_client_auth()
+                .unwrap_err(),
+            Error::General(
+                "0xfe01 appears more than once in `CryptoProvider`'s `kx_groups` field".into()
+            )
+        );
+    }
+}
+
+fn key_shares_sent(
+    groups: Vec<&'static dyn SupportedKxGroup>,
+    hint: Option<NamedGroup>,
+) -> Vec<u16> {
+    let provider = CryptoProvider {
+        kx_groups: Cow::Owned(groups),
+        ..HYBRID_PROVIDER
+    };
+    let config = ClientConfig::builder(provider.into())
+        .with_root_certificates(roots())
+        .with_no_client_auth()
+        .unwrap();
+
+    if let Some(hint) = hint {
+        let key = ClientSessionKey {
+            config_hash: config.config_hash(),
+            server_name: ServerName::try_from("localhost").unwrap(),
+        };
+        config
+            .resumption
+            .store
+            .set_kx_hint(key, hint);
+    }
+
+    client_hello_sent_for_config(config)
+        .unwrap()
+        .extensions
+        .key_shares
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|share| share.group.0)
+        .collect()
+}
+
 fn client_hello_sent_for_config(config: ClientConfig) -> Result<ClientHelloPayload, Error> {
     let mut bytes = Vec::new();
     Arc::new(config)
@@ -1683,7 +1801,10 @@ fn client_hello_in(flight: &[u8]) -> ClientHelloPayload {
 }
 
 const HYBRID_PROVIDER: CryptoProvider = CryptoProvider {
-    kx_groups: Cow::Borrowed(&[FAKE_HYBRID, FAKE_KX_GROUP]),
+    kx_groups: Cow::Borrowed(&[
+        &kx::SendKeyShare(FAKE_HYBRID),
+        &kx::SendKeyShare(FAKE_KX_GROUP),
+    ]),
     ..TEST_PROVIDER
 };
 

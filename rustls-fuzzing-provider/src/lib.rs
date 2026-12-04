@@ -10,7 +10,8 @@ use rustls::crypto::cipher::{
     encode_record_header,
 };
 use rustls::crypto::kx::{
-    KeyExchangeAlgorithm, NamedGroup, SharedSecret, StartedKeyExchange, SupportedKxGroup,
+    KeyExchangeAlgorithm, NamedGroup, SendKeyShare, SharedSecret, StartedKeyExchange,
+    SupportedKxGroup,
 };
 use rustls::crypto::{
     self, CipherSuite, CipherSuiteCommon, Credentials, GetRandomFailed, HashAlgorithm, Identity,
@@ -30,7 +31,7 @@ use rustls::{ConnectionTrafficSecrets, Error, RootCertStore, Tls12CipherSuite, T
 pub const PROVIDER: crypto::CryptoProvider = crypto::CryptoProvider {
     tls12_cipher_suites: Cow::Borrowed(&[TLS_FUZZING_SUITE]),
     tls13_cipher_suites: Cow::Borrowed(&[TLS13_FUZZING_SUITE]),
-    kx_groups: Cow::Borrowed(&[KEY_EXCHANGE_GROUP]),
+    kx_groups: Cow::Borrowed(&[&SendKeyShare(KEY_EXCHANGE_GROUP)]),
     signature_verification_algorithms: VERIFY_ALGORITHMS,
     secure_random: &Provider,
     key_provider: &Provider,

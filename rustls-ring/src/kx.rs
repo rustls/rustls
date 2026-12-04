@@ -6,14 +6,17 @@ use ring::agreement;
 use ring::rand::SystemRandom;
 use rustls::crypto::GetRandomFailed;
 use rustls::crypto::kx::{
-    ActiveKeyExchange, NamedGroup, SharedSecret, StartedKeyExchange, SupportedKxGroup,
+    ActiveKeyExchange, NamedGroup, SendKeyShare, SharedSecret, StartedKeyExchange, SupportedKxGroup,
 };
 use rustls::error::{Error, PeerMisbehaved};
 
 /// A list of the default key exchange groups supported by this provider.
-pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = ALL_KX_GROUPS;
+pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] =
+    &[&SendKeyShare(SECP384R1), X25519, SECP256R1];
 
 /// A list of all the key exchange groups supported by this provider.
+///
+/// None of these are marked with [`SendKeyShare`].
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[SECP384R1, X25519, SECP256R1];
 
 /// A key-exchange group supported by *ring*.
@@ -83,7 +86,7 @@ impl fmt::Debug for KxGroup {
 }
 
 /// Ephemeral ECDH on curve25519 (see RFC 7748)
-pub static X25519: &dyn SupportedKxGroup = &KxGroup {
+pub const X25519: &dyn SupportedKxGroup = &KxGroup {
     name: NamedGroup::X25519,
     agreement_algorithm: &agreement::X25519,
 
@@ -98,7 +101,7 @@ pub static X25519: &dyn SupportedKxGroup = &KxGroup {
 };
 
 /// Ephemeral ECDH on secp256r1 (aka NIST-P256)
-pub static SECP256R1: &dyn SupportedKxGroup = &KxGroup {
+pub const SECP256R1: &dyn SupportedKxGroup = &KxGroup {
     name: NamedGroup::secp256r1,
     agreement_algorithm: &agreement::ECDH_P256,
     fips_allowed: true,
@@ -106,7 +109,7 @@ pub static SECP256R1: &dyn SupportedKxGroup = &KxGroup {
 };
 
 /// Ephemeral ECDH on secp384r1 (aka NIST-P384)
-pub static SECP384R1: &dyn SupportedKxGroup = &KxGroup {
+pub const SECP384R1: &dyn SupportedKxGroup = &KxGroup {
     name: NamedGroup::secp384r1,
     agreement_algorithm: &agreement::ECDH_P384,
     fips_allowed: true,
