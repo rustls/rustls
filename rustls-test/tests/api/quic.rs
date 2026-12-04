@@ -292,7 +292,7 @@ fn test_quic_acceptor() {
             panic!("unexpected state after partial hello");
         };
 
-        let ServerHandshake::Accepted(accepted) = needs_input
+        let ServerHandshake::Accepted(mut accepted) = needs_input
             .process(
                 &mut SliceInput::new(&mut client_initial),
                 &mut vec![],
@@ -319,10 +319,16 @@ fn test_quic_acceptor() {
             vec![b"h3".as_slice()]
         );
 
+        let ticket_data = b"application data";
+        accepted
+            .set_resumption_data(ticket_data)
+            .unwrap();
         let mut server_flight = vec![];
-        let Ok(ServerHandshake::NeedsInput(server)) =
-            accepted.choose_config(server_config, server_params.into(), &mut server_flight)
-        else {
+        let Ok(ServerHandshake::NeedsInput(server)) = accepted.choose_config(
+            server_config.clone(),
+            server_params.into(),
+            &mut server_flight,
+        ) else {
             panic!("unexpected state");
         };
         assert_eq!(server.quic_transport_parameters(), Some(client_params));
@@ -391,12 +397,26 @@ fn test_quic_acceptor() {
         assert_eq!(server.fips(), server_fips);
         assert_eq!(server.quic_transport_parameters(), Some(client_params));
 
+        quic_insert(server_flight, &mut client).unwrap();
         quic_transfer(&mut server, &mut client).unwrap();
         quic_transfer(&mut client, &mut server).unwrap();
 
         assert!(!client.is_handshaking());
         assert!(!server.is_handshaking());
         assert_eq!(client.quic_transport_parameters(), Some(server_params));
+
+        let mut client = client_config
+            .connect(server_name("localhost"))
+            .build_quic(quic::Version::V1, client_params.into())
+            .unwrap();
+        let mut server =
+            Connection::new_quic(server_config, quic::Version::V1, server_params.into()).unwrap();
+        do_quic_handshake(&mut client, &mut server);
+        assert_eq!(server.handshake_kind(), Some(HandshakeKind::Resumed));
+        assert_eq!(
+            server.side().received_resumption_data(),
+            Some(ticket_data.as_slice())
+        );
     }
 }
 

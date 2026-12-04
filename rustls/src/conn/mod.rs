@@ -312,14 +312,19 @@ impl<T: Transport> Connection<ServerSide, T> {
     /// Integrity will be assured by rustls, but the data will be visible to the client. If secrecy
     /// from the client is desired, encrypt the data separately.
     pub fn set_resumption_data(&mut self, data: &[u8]) -> Result<(), Error> {
-        if data.len() >= (1 << 15) {
-            return Err(ApiMisuse::ResumptionDataTooLarge.into());
-        }
+        check_resumption_data(data)?;
         match &mut self.state {
             Ok(st) => st.set_resumption_data(data),
             Err(e) => Err(e.clone()),
         }
     }
+}
+
+fn check_resumption_data(data: &[u8]) -> Result<(), Error> {
+    if data.len() >= (1 << 15) {
+        return Err(ApiMisuse::ResumptionDataTooLarge.into());
+    }
+    Ok(())
 }
 
 impl<Side: SideData> Connection<Side, Tcp> {
