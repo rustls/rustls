@@ -1438,11 +1438,14 @@ impl ClientVerifier for MockClientVerifier {
         }
     }
 
-    fn supported_certificate_types(&self) -> &'static [CertificateType] {
-        match self.expect_raw_public_keys {
-            false => &[CertificateType::X509],
-            true => &[CertificateType::RawPublicKey],
-        }
+    fn choose_certificate_type(&self, offered: &[CertificateType]) -> Option<CertificateType> {
+        let wanted = match self.expect_raw_public_keys {
+            false => CertificateType::X509,
+            true => CertificateType::RawPublicKey,
+        };
+        offered
+            .contains(&wanted)
+            .then_some(wanted)
     }
 }
 
@@ -1715,9 +1718,7 @@ impl ServerCredentialResolver for ServerCheckCertResolve {
         if let Some(expected_server_cert) = &self.expected_server_cert_types {
             assert_eq!(
                 expected_server_cert,
-                client_hello
-                    .server_cert_types()
-                    .expect("Server cert types not present"),
+                client_hello.server_cert_types(),
                 "unexpected server cert"
             );
         }

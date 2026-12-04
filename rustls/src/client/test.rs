@@ -28,8 +28,9 @@ use crate::enums::{
 };
 use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::msgs::{
-    CertificateChain, ChangeCipherSpecPayload, ClientHelloPayload, Codec, Compression, ECCurveType,
-    EcParameters, EncryptedExtensions, ExtensionType, HandshakeMessagePayload, HandshakePayload,
+    CertificateChain, CertificateRequestExtensions, CertificateRequestPayloadTls13,
+    ChangeCipherSpecPayload, ClientHelloPayload, Codec, Compression, ECCurveType, EcParameters,
+    EncryptedExtensions, ExtensionType, HandshakeMessagePayload, HandshakePayload,
     HelloRetryRequest, HelloRetryRequestExtensions, KeyShareEntry, LengthPrefixedBuffer,
     ListLength, MaybeEmpty, Message, MessagePayload, NewSessionTicketExtensions,
     NewSessionTicketPayloadTls13, Random, Reader, ServerEcdhParams, ServerExtensions,
@@ -992,13 +993,34 @@ fn test_client_requiring_rpk_rejects_server_that_only_offers_x509_id() {
 }
 
 #[test]
-fn test_client_requiring_rpk_rejects_server_that_only_demands_x509_by_omission() {
+fn test_client_requiring_rpk_accepts_server_that_omits_client_type_without_certificate_request() {
     client_requiring_rpk_receives_server_ee(
-        Err(PeerIncompatible::IncorrectCertificateTypeExtension.into()),
+        Ok(()),
         EncryptedExtensions {
             server_certificate_type: Some(CertificateType::RawPublicKey),
             ..EncryptedExtensions::default()
         },
+        &TEST_PROVIDER,
+    );
+}
+
+#[test]
+fn test_client_requiring_rpk_rejects_server_that_only_demands_x509_by_omission() {
+    client_requiring_rpk_receives_encrypted(
+        Err(PeerIncompatible::ClientCertificateTypeExtensionRequired.into()),
+        vec![
+            HandshakePayload::EncryptedExtensions(Box::new(EncryptedExtensions {
+                server_certificate_type: Some(CertificateType::RawPublicKey),
+                ..EncryptedExtensions::default()
+            })),
+            HandshakePayload::CertificateRequestTls13(CertificateRequestPayloadTls13 {
+                context: SizedPayload::from(Vec::new()),
+                extensions: CertificateRequestExtensions {
+                    signature_algorithms: Some(vec![SignatureScheme::ECDSA_NISTP256_SHA256]),
+                    ..CertificateRequestExtensions::default()
+                },
+            }),
+        ],
         &TEST_PROVIDER,
     );
 }
@@ -1033,6 +1055,23 @@ fn test_client_requiring_rpk_accepts_rpk_server() {
 fn client_requiring_rpk_receives_server_ee(
     expected: Result<(), Error>,
     encrypted_extensions: EncryptedExtensions<'_>,
+    provider: &CryptoProvider,
+) {
+    client_requiring_rpk_receives_encrypted(
+        expected,
+        vec![HandshakePayload::EncryptedExtensions(Box::new(
+            encrypted_extensions,
+        ))],
+        provider,
+    );
+}
+
+/// Feeds `ServerHello` and then each of `encrypted` to a client requiring RPKs.
+///
+/// Every message but the last must be accepted; the last must give `expected`.
+fn client_requiring_rpk_receives_encrypted(
+    expected: Result<(), Error>,
+    encrypted: Vec<HandshakePayload<'_>>,
     provider: &CryptoProvider,
 ) {
     let provider = Arc::new(CryptoProvider {
@@ -1086,26 +1125,26 @@ fn client_requiring_rpk_receives_server_ee(
         .unwrap();
     process(&mut input, &mut conn).unwrap();
 
-    let ee = Message {
-        version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
-        payload: MessagePayload::handshake(HandshakeMessagePayload(
-            HandshakePayload::EncryptedExtensions(Box::new(encrypted_extensions)),
-        )),
-    };
-
     let mut encrypter = fake_server_crypto.server_handshake_encrypter();
-    let ee = Record::<Payload<'_>>::from(ee);
-    let ee = ee.borrow_outbound();
-    let mut enc_ee = Vec::new();
-    encrypter
-        .encrypt(ee, 0, &mut enc_ee)
-        .unwrap();
+    let count = encrypted.len();
+    for (seq, payload) in encrypted.into_iter().enumerate() {
+        let msg = Message {
+            version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
+            payload: MessagePayload::handshake(HandshakeMessagePayload(payload)),
+        };
+        let msg = Record::<Payload<'_>>::from(msg);
+        let mut enc = Vec::new();
+        encrypter
+            .encrypt(msg.borrow_outbound(), seq as u64, &mut enc)
+            .unwrap();
+        input.read(&mut enc.as_slice()).unwrap();
 
-    input
-        .read(&mut enc_ee.as_slice())
-        .unwrap();
-
-    assert_eq!(process(&mut input, &mut conn), expected);
+        let result = process(&mut input, &mut conn);
+        match seq + 1 == count {
+            true => assert_eq!(result, expected),
+            false => result.unwrap(),
+        }
+    }
 }
 
 #[test]

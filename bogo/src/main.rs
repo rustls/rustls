@@ -884,6 +884,9 @@ fn handle_err(opts: &Options, err: Error) -> ! {
         Error::InvalidMessage(InvalidMessage::IllegalEmptyCertificateAuthoritiesExtension) => {
             quit(":ERROR_PARSING_EXTENSION:")
         }
+        Error::InvalidMessage(InvalidMessage::IllegalX509OnlyCertificateTypesExtension) => {
+            quit(":DECODE_ERROR:")
+        }
         Error::DecryptError => quit(":DECRYPTION_FAILED_OR_BAD_RECORD_MAC:"),
         Error::NoApplicationProtocol => quit(":NO_APPLICATION_PROTOCOL:"),
         Error::PeerIncompatible(
@@ -906,6 +909,12 @@ fn handle_err(opts: &Options, err: Error) -> ! {
         }
         Error::PeerIncompatible(PeerIncompatible::KeyShareExtensionRequired) => {
             quit(":MISSING_KEY_SHARE:")
+        }
+        Error::PeerIncompatible(PeerIncompatible::ClientCertificateTypeExtensionRequired) => {
+            quit(":UNKNOWN_CERTIFICATE_TYPE:")
+        }
+        Error::PeerIncompatible(PeerIncompatible::IncorrectCertificateTypeExtension) => {
+            quit(":UNSUPPORTED_CERTIFICATE:")
         }
         Error::PeerIncompatible(_) => quit(":INCOMPATIBLE:"),
         Error::PeerMisbehaved(

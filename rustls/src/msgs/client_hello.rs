@@ -425,6 +425,12 @@ impl<'a> Codec<'a> for ClientExtensions<'a> {
             return Err(InvalidMessage::IllegalEmptyCertificateAuthoritiesExtension);
         }
 
+        for types in [&out.client_certificate_types, &out.server_certificate_types] {
+            if let Some([CertificateType::X509]) = types.as_deref() {
+                return Err(InvalidMessage::IllegalX509OnlyCertificateTypesExtension);
+            }
+        }
+
         Ok(out)
     }
 }

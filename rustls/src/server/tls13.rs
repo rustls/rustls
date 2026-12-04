@@ -108,8 +108,13 @@ mod client_hello {
                         .find(|compressor| offered.contains(&compressor.algorithm()))
                         .copied());
 
-            let extensions =
-                Tls13Extensions::new(input.client_hello, st.extra_exts, output, &st.config)?;
+            let extensions = Tls13Extensions::new(
+                input.client_hello,
+                st.extra_exts,
+                output,
+                &st.config,
+                credential.identity.certificate_type(),
+            )?;
 
             let first = FirstClientHello {
                 suite,

@@ -415,6 +415,10 @@ pub trait StoresServerSessions: Debug + Send + Sync {
 pub trait ServerCredentialResolver: Debug + Send + Sync {
     /// Choose a certificate chain and matching key given simplified ClientHello information.
     ///
+    /// The type of the returned identity is the negotiated server certificate type, so it
+    /// must be one of [`ClientHello::server_cert_types()`]; otherwise the handshake fails
+    /// with [`ApiMisuse::UnofferedCertificateType`].
+    ///
     /// The `SelectedCredential` returned from this method contains an identity and a
     /// one-time-use [`Signer`] wrapping the private key. This is usually obtained via a
     /// [`Credentials`], on which an implementation can call [`Credentials::signer()`].
@@ -425,24 +429,17 @@ pub trait ServerCredentialResolver: Debug + Send + Sync {
     ///
     /// * [`PeerIncompatible::NoSignatureSchemesInCommon`]
     /// * [`PeerIncompatible::NoServerNameProvided`]
+    /// * [`PeerIncompatible::IncorrectCertificateTypeExtension`]
     /// * [`Error::NoSuitableCertificate`]
     ///
+    /// [`ApiMisuse::UnofferedCertificateType`]: crate::error::ApiMisuse::UnofferedCertificateType
     /// [`Credentials`]: crate::crypto::Credentials
     /// [`Credentials::signer()`]: crate::crypto::Credentials::signer
     /// [`Signer`]: crate::crypto::Signer
     /// [`PeerIncompatible::NoSignatureSchemesInCommon`]: crate::error::PeerIncompatible::NoSignatureSchemesInCommon
     /// [`PeerIncompatible::NoServerNameProvided`]: crate::error::PeerIncompatible::NoServerNameProvided
+    /// [`PeerIncompatible::IncorrectCertificateTypeExtension`]: crate::error::PeerIncompatible::IncorrectCertificateTypeExtension
     fn resolve(&self, client_hello: &ClientHello<'_>) -> Result<SelectedCredential, Error>;
-
-    /// Returns which [`CertificateType`]s this resolver supports.
-    ///
-    /// Returning an empty slice will result in an error. The default implementation signals
-    /// support for X.509 certificates. Implementations should return the same value every time.
-    ///
-    /// See [RFC 7250](https://www.rfc-editor.org/info/rfc7250) for more information.
-    fn supported_certificate_types(&self) -> &'static [CertificateType] {
-        &[CertificateType::X509]
-    }
 }
 
 /// A struct representing the received Client Hello
@@ -451,7 +448,7 @@ pub struct ClientHello<'a> {
     pub(super) server_name: Option<Cow<'a, DnsName<'a>>>,
     pub(super) signature_schemes: &'a [SignatureScheme],
     pub(super) alpn: Option<&'a Vec<ApplicationProtocol<'a>>>,
-    pub(super) server_cert_types: Option<&'a [CertificateType]>,
+    pub(super) server_cert_types: &'a [CertificateType],
     pub(super) client_cert_types: Option<&'a [CertificateType]>,
     pub(super) cipher_suites: &'a [CipherSuite],
     /// The [certificate_authorities] extension, if it was sent by the client.
@@ -468,7 +465,7 @@ impl<'a> ClientHello<'a> {
             server_name: None,
             signature_schemes: &[],
             alpn: None,
-            server_cert_types: None,
+            server_cert_types: &[CertificateType::X509],
             client_cert_types: None,
             cipher_suites: &[],
             certificate_authorities: None,
@@ -482,6 +479,16 @@ impl<'a> ClientHello<'a> {
         server_name: Option<Cow<'a, DnsName<'a>>>,
         version: Option<ProtocolVersion>,
     ) -> Self {
+        let server_cert_types = match (
+            version,
+            payload
+                .server_certificate_types
+                .as_deref(),
+        ) {
+            (Some(ProtocolVersion::TLSv1_2), _) | (_, None) => &[CertificateType::X509],
+            (_, Some(offered)) => offered,
+        };
+
         Self {
             server_name,
             signature_schemes: signature_schemes.unwrap_or_else(|| {
@@ -491,9 +498,7 @@ impl<'a> ClientHello<'a> {
                     .unwrap_or_default()
             }),
             alpn: payload.protocols.as_ref(),
-            server_cert_types: payload
-                .server_certificate_types
-                .as_deref(),
+            server_cert_types,
             client_cert_types: payload
                 .client_certificate_types
                 .as_deref(),
@@ -553,10 +558,14 @@ impl<'a> ClientHello<'a> {
         self.cipher_suites
     }
 
-    /// Get the server certificate types offered in the ClientHello.
+    /// Get the server certificate types acceptable to the client, in its order of preference.
     ///
-    /// Returns `None` if the client did not include a certificate type extension.
-    pub fn server_cert_types(&self) -> Option<&'a [CertificateType]> {
+    /// This is [`CertificateType::X509`] alone if the client did not send a
+    /// `server_certificate_type` extension, or if TLS 1.2 is in use. A
+    /// [`ServerCredentialResolver`] must return an identity of one of these types.
+    ///
+    /// See [RFC 7250](https://www.rfc-editor.org/info/rfc7250) for more information.
+    pub fn server_cert_types(&self) -> &'a [CertificateType] {
         self.server_cert_types
     }
 

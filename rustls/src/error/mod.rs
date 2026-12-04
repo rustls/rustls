@@ -173,6 +173,7 @@ impl TryFrom<&Error> for AlertDescription {
             Error::InvalidCertificate(e) => Self::from(e),
             Error::InvalidMessage(e) => Self::from(*e),
             Error::NoApplicationProtocol => Self::NoApplicationProtocol,
+            Error::NoSuitableCertificate => Self::HandshakeFailure,
             Error::PeerMisbehaved(e) => Self::from(*e),
             Error::PeerIncompatible(e) => Self::from(*e),
             Error::PeerSentOversizedRecord => Self::RecordOverflow,
@@ -1193,6 +1194,11 @@ pub enum InvalidMessage {
     UnknownCertificateExtension,
     /// A peer sent an empty TLS1.3 `certificate_authorities` extension
     IllegalEmptyCertificateAuthoritiesExtension,
+    /// A client sent a `client_certificate_type` or `server_certificate_type` extension
+    /// containing only X.509, which [RFC 7250 section 4.1] requires it to omit.
+    ///
+    /// [RFC 7250 section 4.1]: https://www.rfc-editor.org/info/rfc7250#section-4.1
+    IllegalX509OnlyCertificateTypesExtension,
 }
 
 impl From<InvalidMessage> for AlertDescription {
@@ -1202,6 +1208,7 @@ impl From<InvalidMessage> for AlertDescription {
             InvalidMessage::DuplicateExtension(_) => Self::IllegalParameter,
             InvalidMessage::MisplacedExtension(_) => Self::IllegalParameter,
             InvalidMessage::UnsupportedCompression => Self::IllegalParameter,
+            InvalidMessage::IllegalX509OnlyCertificateTypesExtension => Self::IllegalParameter,
             InvalidMessage::UnknownHelloRetryRequestExtension => Self::UnsupportedExtension,
             InvalidMessage::CertificatePayloadTooLarge => Self::BadCertificate,
             _ => Self::DecodeError,
@@ -1368,6 +1375,7 @@ impl From<PeerMisbehaved> for AlertDescription {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PeerIncompatible {
+    ClientCertificateTypeExtensionRequired,
     EcPointsExtensionRequired,
     ExtendedMainSecretExtensionRequired,
     IncorrectCertificateTypeExtension,
@@ -1391,7 +1399,6 @@ pub enum PeerIncompatible {
     Tls13RequiredForQuic,
     UncompressedEcPointsRequired,
     UnknownCertificateType(u8),
-    UnsolicitedCertificateTypeExtension,
 }
 
 impl From<PeerIncompatible> for AlertDescription {
@@ -1407,7 +1414,8 @@ impl From<PeerIncompatible> for AlertDescription {
 
             PeerIncompatible::KeyShareExtensionRequired => Self::MissingExtension,
 
-            PeerIncompatible::UnknownCertificateType(_) => Self::UnsupportedCertificate,
+            PeerIncompatible::IncorrectCertificateTypeExtension
+            | PeerIncompatible::UnknownCertificateType(_) => Self::UnsupportedCertificate,
 
             _ => Self::HandshakeFailure,
         }
@@ -1732,6 +1740,20 @@ pub enum ApiMisuse {
 
     /// A verifier or resolver implementation signalled that it does not support any certificate types.
     NoSupportedCertificateTypes,
+
+    /// A certificate type was chosen that the peer did not offer.
+    ///
+    /// A [`ServerCredentialResolver`][] must return an identity of a type in
+    /// [`ClientHello::server_cert_types()`][], and [`ClientVerifier::choose_certificate_type()`][]
+    /// must return one of the types it is given. A [`ClientCredentialResolver`][] must return
+    /// an identity of the type given by [`CredentialRequest::negotiated_type()`][].
+    ///
+    /// [`ClientCredentialResolver`]: crate::client::ClientCredentialResolver
+    /// [`CredentialRequest::negotiated_type()`]: crate::client::CredentialRequest::negotiated_type()
+    /// [`ServerCredentialResolver`]: crate::server::ServerCredentialResolver
+    /// [`ClientHello::server_cert_types()`]: crate::server::ClientHello::server_cert_types()
+    /// [`ClientVerifier::choose_certificate_type()`]: crate::server::danger::ClientVerifier::choose_certificate_type()
+    UnofferedCertificateType,
 
     /// [`Nonce::to_array()`][] called with incorrect array size.
     ///

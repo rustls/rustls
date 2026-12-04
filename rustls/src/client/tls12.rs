@@ -677,7 +677,7 @@ impl ExpectCertificateRequest {
             &signature_schemes,
             NO_CONTEXT,
             no_compression,
-        );
+        )?;
 
         Ok(Box::new(ExpectServerDone {
             hs: self.hs,

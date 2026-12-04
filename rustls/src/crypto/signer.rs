@@ -72,15 +72,23 @@ impl ClientCredentialResolver for SingleCredential {
 
 impl ServerCredentialResolver for SingleCredential {
     fn resolve(&self, client_hello: &ClientHello<'_>) -> Result<SelectedCredential, Error> {
+        if !client_hello
+            .server_cert_types()
+            .contains(
+                &self
+                    .credentials
+                    .identity
+                    .certificate_type(),
+            )
+        {
+            return Err(PeerIncompatible::IncorrectCertificateTypeExtension.into());
+        }
+
         self.credentials
             .signer(client_hello.signature_schemes())
             .ok_or(Error::PeerIncompatible(
                 PeerIncompatible::NoSignatureSchemesInCommon,
             ))
-    }
-
-    fn supported_certificate_types(&self) -> &'static [CertificateType] {
-        self.types
     }
 }
 
@@ -282,6 +290,13 @@ impl<'a> Identity<'a> {
             Self::RawPublicKey(spki) => IdentityCertificateIterator::RawPublicKey(iter::once(
                 CertificateDer::from(spki.as_ref()),
             )),
+        }
+    }
+
+    pub(crate) fn certificate_type(&self) -> CertificateType {
+        match self {
+            Self::X509(_) => CertificateType::X509,
+            Self::RawPublicKey(_) => CertificateType::RawPublicKey,
         }
     }
 

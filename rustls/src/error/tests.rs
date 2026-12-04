@@ -458,7 +458,10 @@ fn alert_mapping() {
         (Error::HandshakeNotComplete, Err(())),
         (Error::FailedToGetCurrentTime, Err(())),
         (Error::FailedToGetRandomBytes, Err(())),
-        (Error::NoSuitableCertificate, Err(())),
+        (
+            Error::NoSuitableCertificate,
+            Ok(AlertDescription::HandshakeFailure),
+        ),
         (Error::UnsupportedNameType, Err(())),
         (Error::BadMaxFragmentSize, Err(())),
         (
@@ -631,6 +634,10 @@ fn alert_mapping() {
             Ok(AlertDescription::IllegalParameter),
         ),
         (
+            InvalidMessage::IllegalX509OnlyCertificateTypesExtension.into(),
+            Ok(AlertDescription::IllegalParameter),
+        ),
+        (
             InvalidMessage::UnknownHelloRetryRequestExtension.into(),
             Ok(AlertDescription::UnsupportedExtension),
         ),
@@ -757,6 +764,10 @@ fn alert_mapping() {
         (
             PeerIncompatible::KeyShareExtensionRequired.into(),
             Ok(AlertDescription::MissingExtension),
+        ),
+        (
+            PeerIncompatible::IncorrectCertificateTypeExtension.into(),
+            Ok(AlertDescription::UnsupportedCertificate),
         ),
         (
             PeerIncompatible::UnknownCertificateType(0).into(),
