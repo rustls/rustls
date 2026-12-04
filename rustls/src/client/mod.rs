@@ -495,7 +495,7 @@ impl ClientAuthDetails {
         signature_schemes: &[SignatureScheme],
         auth_context_tls13: Option<Vec<u8>>,
         compressor: Option<&'static dyn compress::CertCompressor>,
-    ) -> Self {
+    ) -> Result<Self, Error> {
         let server_hello = CredentialRequest {
             negotiated_type,
             root_hint_subjects: root_hint_subjects.unwrap_or_default(),
@@ -503,16 +503,20 @@ impl ClientAuthDetails {
         };
 
         if let Some(credentials) = resolver.resolve(&server_hello) {
+            if credentials.identity.certificate_type() != negotiated_type {
+                return Err(ApiMisuse::UnofferedCertificateType.into());
+            }
+
             debug!("Attempting client auth");
-            return Self::Verify {
+            return Ok(Self::Verify {
                 credentials,
                 auth_context_tls13,
                 compressor,
-            };
+            });
         }
 
         debug!("Client auth requested but no cert/sigscheme available");
-        Self::Empty { auth_context_tls13 }
+        Ok(Self::Empty { auth_context_tls13 })
     }
 }
 

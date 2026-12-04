@@ -1014,7 +1014,7 @@ impl ExpectCertificateRequest {
             &compat_sigschemes,
             Some(certreq.context.to_vec()),
             compat_compressor,
-        );
+        )?;
 
         Ok(if self.offered_cert_compression {
             Box::new(ExpectCertificateOrCompressedCertificate {
