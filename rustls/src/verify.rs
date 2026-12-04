@@ -219,14 +219,24 @@ pub trait ClientVerifier: Debug + Send + Sync {
     /// This should be in priority order, with the most preferred first.
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme>;
 
-    /// Returns which [`CertificateType`]s this verifier supports.
+    /// Chooses the type of certificate the client should send, from those it offers.
     ///
-    /// Returning an empty slice will result in an error. The default implementation signals
-    /// support for X.509 certificates. Implementations should return the same value every time.
+    /// `offered` is the client's `client_certificate_type` extension, in its order of
+    /// preference, or [`CertificateType::X509`] alone if it did not send one. The chosen
+    /// type must be one of these; otherwise the handshake fails with
+    /// [`ApiMisuse::UnofferedCertificateType`]. Returning `None` fails the handshake with
+    /// [`PeerIncompatible::IncorrectCertificateTypeExtension`].
+    ///
+    /// The default implementation chooses X.509 if it is offered.
     ///
     /// See [RFC 7250](https://www.rfc-editor.org/info/rfc7250) for more information.
-    fn supported_certificate_types(&self) -> &'static [CertificateType] {
-        &[CertificateType::X509]
+    ///
+    /// [`ApiMisuse::UnofferedCertificateType`]: crate::error::ApiMisuse::UnofferedCertificateType
+    /// [`PeerIncompatible::IncorrectCertificateTypeExtension`]: crate::error::PeerIncompatible::IncorrectCertificateTypeExtension
+    fn choose_certificate_type(&self, offered: &[CertificateType]) -> Option<CertificateType> {
+        offered
+            .contains(&CertificateType::X509)
+            .then_some(CertificateType::X509)
     }
 }
 

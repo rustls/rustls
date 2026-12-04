@@ -224,14 +224,17 @@ impl Tls13Extensions {
     ) -> Result<Self, Error> {
         let common = CommonExtensions::new(hello, extra_exts, config)?;
 
-        let expected_client_type = select_cert_type(
-            hello
-                .client_certificate_types
-                .as_deref(),
-            config
-                .verifier
-                .supported_certificate_types(),
-        )?;
+        let offered_client_types = hello
+            .client_certificate_types
+            .as_deref()
+            .unwrap_or(&[CertificateType::X509]);
+        let expected_client_type = config
+            .verifier
+            .choose_certificate_type(offered_client_types)
+            .ok_or(PeerIncompatible::IncorrectCertificateTypeExtension)?;
+        if !offered_client_types.contains(&expected_client_type) {
+            return Err(ApiMisuse::UnofferedCertificateType.into());
+        }
 
         if let Some(quic) = output.quic() {
             // RFC9001: "When using ALPN, endpoints MUST immediately close a connection
@@ -405,45 +408,6 @@ struct CommonResponse {
     server_name_ack: Option<()>,
     selected_protocol: Option<SingleProtocolName>,
     transport_parameters: Option<Payload<'static>>,
-}
-
-fn select_cert_type(
-    client: Option<&[CertificateType]>,
-    server: &[CertificateType],
-) -> Result<CertificateType, Error> {
-    if server.is_empty() {
-        return Err(ApiMisuse::NoSupportedCertificateTypes.into());
-    }
-
-    // https://www.rfc-editor.org/info/rfc7250#section-4.1
-    // If the client has no remaining certificate types to send in
-    // the client hello, other than the default X.509 type, it MUST omit the
-    // client_certificate_type extension in the client hello.
-
-    // If the client has no remaining certificate types to send in
-    // the client hello, other than the default X.509 certificate type, it
-    // MUST omit the entire server_certificate_type extension from the
-    // client hello.
-    let client = match client {
-        Some([]) => {
-            return Err(PeerIncompatible::IncorrectCertificateTypeExtension.into());
-        }
-        Some(c) => c,
-        None => {
-            return match server.contains(&CertificateType::X509) {
-                true => Ok(CertificateType::X509),
-                false => Err(PeerIncompatible::IncorrectCertificateTypeExtension.into()),
-            };
-        }
-    };
-
-    for &ct in client {
-        if server.contains(&ct) {
-            return Ok(ct);
-        }
-    }
-
-    Err(PeerIncompatible::IncorrectCertificateTypeExtension.into())
 }
 
 pub(super) struct CertificateTypes {

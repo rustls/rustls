@@ -798,8 +798,10 @@ impl ClientVerifier for RpkClientVerifier {
         vec![SignatureScheme::ECDSA_NISTP256_SHA256]
     }
 
-    fn supported_certificate_types(&self) -> &'static [CertificateType] {
-        &[CertificateType::RawPublicKey]
+    fn choose_certificate_type(&self, offered: &[CertificateType]) -> Option<CertificateType> {
+        offered
+            .contains(&CertificateType::RawPublicKey)
+            .then_some(CertificateType::RawPublicKey)
     }
 }
 
@@ -988,6 +990,123 @@ impl ServerCredentialResolver for RecordingResolver {
         self.credentials
             .signer(client_hello.signature_schemes())
             .ok_or_else(|| PeerIncompatible::NoSignatureSchemesInCommon.into())
+    }
+}
+
+#[test]
+fn test_verifier_sees_offered_client_cert_types() {
+    let (seen, result) = choose_client_cert_type(
+        Some(vec![CertificateType::RawPublicKey, CertificateType::X509]),
+        Some(CertificateType::X509),
+    );
+    assert_eq!(
+        seen,
+        vec![CertificateType::RawPublicKey, CertificateType::X509]
+    );
+    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn test_verifier_sees_x509_client_cert_type_without_extension() {
+    let (seen, result) = choose_client_cert_type(None, Some(CertificateType::X509));
+    assert_eq!(seen, vec![CertificateType::X509]);
+    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn test_verifier_choosing_no_client_cert_type_is_incompatible() {
+    let (_, result) = choose_client_cert_type(Some(vec![CertificateType::RawPublicKey]), None);
+    assert_eq!(
+        result,
+        Err(PeerIncompatible::IncorrectCertificateTypeExtension.into())
+    );
+}
+
+#[test]
+fn test_verifier_choosing_unoffered_client_cert_type_is_api_misuse() {
+    let (_, result) = choose_client_cert_type(None, Some(CertificateType::RawPublicKey));
+    assert_eq!(result, Err(ApiMisuse::UnofferedCertificateType.into()));
+}
+
+fn choose_client_cert_type(
+    offered: Option<Vec<CertificateType>>,
+    choice: Option<CertificateType>,
+) -> (Vec<CertificateType>, Result<(), Error>) {
+    let verifier = Arc::new(ChoosingClientVerifier {
+        choice,
+        seen: std::sync::Mutex::new(Vec::new()),
+    });
+    let provider = TEST_PROVIDER.clone();
+    let credentials = SingleCredential::from(server_credentials(&provider));
+    let config = ServerConfig::builder(Arc::new(provider))
+        .with_client_cert_verifier(verifier.clone())
+        .with_server_credential_resolver(Arc::new(credentials))
+        .unwrap();
+
+    let mut ch = minimal_client_hello();
+    ch.extensions.server_certificate_types = Some(vec![CertificateType::RawPublicKey]);
+    ch.extensions.client_certificate_types = offered;
+    let ch = Message {
+        version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
+        payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
+            ch,
+        ))),
+    };
+
+    let mut conn = Connection::new(Arc::new(config)).unwrap();
+    let mut input = VecInput::default();
+    input
+        .read(&mut ch.into_wire_bytes().as_slice())
+        .unwrap();
+    let result = process(&mut input, &mut conn);
+
+    let seen = verifier.seen.lock().unwrap().clone();
+    (seen, result)
+}
+
+#[derive(Debug)]
+struct ChoosingClientVerifier {
+    choice: Option<CertificateType>,
+    seen: std::sync::Mutex<Vec<CertificateType>>,
+}
+
+impl ClientVerifier for ChoosingClientVerifier {
+    fn verify_identity<'a>(
+        &self,
+        _: &ClientIdentity<'a, '_>,
+    ) -> Result<VerifiedIdentity<'a>, Error> {
+        unreachable!()
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &SignatureVerificationInput<'_>,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        unreachable!()
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _: &SignatureVerificationInput<'_>,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        unreachable!()
+    }
+
+    fn root_hint_subjects(&self) -> Arc<[DistinguishedName]> {
+        Arc::from(Vec::new())
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        false
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![SignatureScheme::ECDSA_NISTP256_SHA256]
+    }
+
+    fn choose_certificate_type(&self, offered: &[CertificateType]) -> Option<CertificateType> {
+        *self.seen.lock().unwrap() = offered.to_vec();
+        self.choice
     }
 }
 
