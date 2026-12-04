@@ -4,18 +4,20 @@ use std::{env, process};
 use base64::prelude::{BASE64_STANDARD, Engine};
 use rustls::crypto::kx::NamedGroup;
 use rustls::crypto::{CryptoProvider, SignatureScheme};
-use rustls::enums::ProtocolVersion;
+use rustls::enums::{CertificateType, ProtocolVersion};
 use rustls::pki_types::{EchConfigListBytes, ServerName};
 use rustls::{DistinguishedName, HandshakeKind};
 
 use super::client::OcspValidation;
 use super::{
-    BOGO_NACK, CompressionAlgs, Credential, CredentialSet, SelectedProvider, Side, align_time,
-    lookup_scheme,
+    BOGO_NACK, CompressionAlgs, Credential, CredentialSet, RpkCredential, SelectedProvider, Side,
+    X509Credential, align_time, lookup_scheme,
 };
 
 #[derive(Debug)]
 pub(crate) struct Options {
+    pub(crate) accepted_peer_cert_types: Vec<CertificateType>,
+    pub(crate) available_client_cert_types: Vec<CertificateType>,
     pub(crate) check_close_notify: bool,
     pub(crate) credentials: CredentialSet,
     pub(crate) ech_config_list: Option<EchConfigListBytes<'static>>,
@@ -23,6 +25,8 @@ pub(crate) struct Options {
     pub(crate) enable_ech_grease: bool,
     pub(crate) expect_accept_early_data: bool,
     pub(crate) expect_curve_id: Option<NamedGroup>,
+    pub(crate) expect_peer_cert_type: Option<CertificateType>,
+    pub(crate) expect_peer_rpk_sha256: Option<Vec<u8>>,
     pub(crate) expect_ech_accept: bool,
     pub(crate) expect_ech_name_override: Option<String>,
     pub(crate) expect_ech_retry_configs: Option<EchConfigListBytes<'static>>,
@@ -87,6 +91,7 @@ pub(crate) struct Options {
     pub(crate) tickets: bool,
     pub(crate) trusted_cert_file: String,
     pub(crate) use_sni: bool,
+    pub(crate) verify_fail: bool,
     pub(crate) verify_peer: bool,
     pub(crate) verify_prefs: Option<SignatureScheme>,
     pub(crate) wait_for_debugger: bool,
@@ -106,6 +111,8 @@ impl Options {
         };
 
         Self {
+            accepted_peer_cert_types: vec![],
+            available_client_cert_types: vec![],
             check_close_notify: false,
             credentials: CredentialSet::default(),
             ech_config_list: None,
@@ -113,6 +120,8 @@ impl Options {
             enable_ech_grease: false,
             expect_accept_early_data: false,
             expect_curve_id: None,
+            expect_peer_cert_type: None,
+            expect_peer_rpk_sha256: None,
             expect_ech_accept: false,
             expect_ech_name_override: None,
             expect_ech_retry_configs: None,
@@ -177,6 +186,7 @@ impl Options {
             tickets: true,
             trusted_cert_file: "".to_string(),
             use_sni: false,
+            verify_fail: false,
             verify_peer: false,
             verify_prefs: None,
             wait_for_debugger: false,
@@ -234,6 +244,13 @@ impl Options {
         names
     }
 
+    pub(crate) fn accepted_peer_cert_types(&self) -> &'static [CertificateType] {
+        match self.accepted_peer_cert_types.is_empty() {
+            true => &[CertificateType::X509],
+            false => Vec::leak(self.accepted_peer_cert_types.clone()),
+        }
+    }
+
     pub(crate) fn provider(&self) -> CryptoProvider {
         let mut provider = self.provider.clone();
 
@@ -285,19 +302,30 @@ impl Options {
                 self.side = Side::Server;
             }
             "-key-file" => {
-                self.credentials.last_mut().key_file = args.remove(0);
+                self.credentials
+                    .last_key_file(args.remove(0));
             }
             "-new-x509-credential" => {
                 self.credentials
                     .additional
-                    .push(Credential::default());
+                    .push(Credential::X509(X509Credential::default()));
+            }
+            "-new-rpk-credential" => {
+                self.credentials
+                    .additional
+                    .push(Credential::Rpk(RpkCredential::default()));
             }
             "-expect-selected-credential" => {
                 self.credentials.expect_selected = args.remove(0).parse::<isize>().ok();
             }
-            "-cert-file" => {
-                self.credentials.last_mut().cert_file = args.remove(0);
+            "-on-initial-expect-selected-credential" => {
+                self.credentials
+                    .on_initial_expect_selected = args.remove(0).parse::<isize>().ok();
             }
+            "-cert-file" => match self.credentials.last_mut() {
+                Credential::X509(x) => x.cert_file = args.remove(0),
+                Credential::Rpk(_) => panic!("unexpected rpk here"),
+            },
             "-trust-cert" => {
                 self.trusted_cert_file = args.remove(0);
             }
@@ -344,13 +372,13 @@ impl Options {
                 let alg = args.remove(0).parse::<u16>().unwrap();
                 self.credentials
                     .last_mut()
-                    .use_signing_scheme = Some(alg);
+                    .signing_prefs_mut()
+                    .push(alg);
             }
-            "-must-match-issuer" => {
-                self.credentials
-                    .last_mut()
-                    .must_match_issuer = true;
-            }
+            "-must-match-issuer" => match self.credentials.last_mut() {
+                Credential::X509(x) => x.must_match_issuer = true,
+                Credential::Rpk(_) => panic!("unexpected rpk here"),
+            },
             "-use-client-ca-list" => match args.remove(0).as_ref() {
                 "<EMPTY>" | "<NULL>" => {
                     self.root_hint_subjects = vec![];
@@ -364,6 +392,17 @@ impl Options {
             },
             "-verify-prefs" => {
                 self.verify_prefs = Some(lookup_scheme(args.remove(0).parse::<u16>().unwrap()));
+            }
+            "-expect-peer-certificate-type" => {
+                self.expect_peer_cert_type =
+                    Some(CertificateType(args.remove(0).parse::<u8>().unwrap()));
+            }
+            "-expect-peer-rpk-sha256" => {
+                self.expect_peer_rpk_sha256 = Some(
+                    BASE64_STANDARD
+                        .decode(args.remove(0).as_bytes())
+                        .expect("invalid base64"),
+                );
             }
             "-expect-curve-id" => {
                 self.expect_curve_id =
@@ -475,6 +514,9 @@ impl Options {
             }
             "-verify-peer" => {
                 self.verify_peer = true;
+            }
+            "-verify-fail" => {
+                self.verify_fail = true;
             }
             "-shim-writes-first" => {
                 self.queue_data = true;
@@ -667,6 +709,14 @@ impl Options {
                     self.wait_for_debugger = true;
                 }
             }
+            "-accepted-peer-cert-types" => {
+                self.accepted_peer_cert_types
+                    .push(CertificateType(args.remove(0).parse::<u8>().unwrap()));
+            }
+            "-available-client-cert-types" => {
+                self.available_client_cert_types
+                    .push(CertificateType(args.remove(0).parse::<u8>().unwrap()));
+            }
 
             // defaults:
             "-decline-alpn"
@@ -750,7 +800,6 @@ impl Options {
             | "-use-exporter-between-reads"
             | "-use-ticket-aead-callback"
             | "-use-ticket-callback"
-            | "-verify-fail"
             | "-wpa-202304" => {
                 println!("NYI option {arg:?}");
                 process::exit(BOGO_NACK);

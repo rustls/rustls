@@ -6,6 +6,7 @@
 
 use core::any::Any;
 use core::fmt::Debug;
+use core::sync::atomic::{AtomicIsize, Ordering};
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex};
@@ -18,19 +19,20 @@ use nix::unistd::Pid;
 use rustls::client::{ClientConfig, EchStatus};
 use rustls::crypto::hpke::Hpke;
 use rustls::crypto::{
-    Credentials, CryptoProvider, Identity, SignatureScheme, WebPkiSupportedAlgorithms,
+    Credentials, CryptoProvider, HashAlgorithm, Identity, SignatureScheme, Signer, SigningKey,
+    WebPkiSupportedAlgorithms,
 };
-use rustls::enums::ProtocolVersion;
+use rustls::enums::{CertificateType, ProtocolVersion};
 use rustls::error::{
     AlertDescription, ApiMisuse, CertificateError, Error, InvalidMessage, PeerIncompatible,
     PeerMisbehaved,
 };
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, SubjectPublicKeyInfoDer};
 use rustls::server::ServerConfig;
 use rustls::{
-    ClientSide, Connection, HandshakeKind, IoState, RootCertStore, ServerSide, SideData, Tcp,
-    TlsInputBuffer, VecInput,
+    ClientSide, Connection, DistinguishedName, HandshakeKind, IoState, RootCertStore, ServerSide,
+    SideData, Tcp, TlsInputBuffer, VecInput,
 };
 use rustls_aws_lc_rs::{
     ECDSA_P256_SHA256, ECDSA_P256_SHA384, ECDSA_P256_SHA512, ECDSA_P384_SHA256, ECDSA_P384_SHA384,
@@ -93,9 +95,10 @@ pub fn main() {
     }
 
     let key_log = Arc::new(KeyLogMemo::default());
+    let choice = Arc::new(CredentialChoice::default());
     let mut config = match opts.side {
-        Side::Client => SideConfig::Client(client::config(&opts, &key_log)),
-        Side::Server => SideConfig::Server(server::config(&opts, &key_log)),
+        Side::Client => SideConfig::Client(client::config(&opts, &key_log, &choice)),
+        Side::Server => SideConfig::Server(server::config(&opts, &key_log, &choice)),
     };
 
     for i in 0..opts.resumes + 1 {
@@ -115,11 +118,11 @@ pub fn main() {
                     .connect(server_name)
                     .build(&mut output)
                     .unwrap();
-                exec(&opts, sess, output, &key_log, i);
+                exec(&opts, sess, output, &key_log, &choice, i);
             }
             SideConfig::Server(config) => {
                 let sess = Connection::new(config.clone()).unwrap();
-                exec(&opts, sess, Vec::new(), &key_log, i);
+                exec(&opts, sess, Vec::new(), &key_log, &choice, i);
             }
         }
 
@@ -127,8 +130,8 @@ pub fn main() {
             opts.tickets = false;
 
             match &mut config {
-                SideConfig::Server(server) => *server = server::config(&opts, &key_log),
-                SideConfig::Client(client) => *client = client::config(&opts, &key_log),
+                SideConfig::Server(server) => *server = server::config(&opts, &key_log, &choice),
+                SideConfig::Client(client) => *client = client::config(&opts, &key_log, &choice),
             };
         }
 
@@ -137,7 +140,7 @@ pub fn main() {
                 .clone_from(&opts.on_resume_ech_config_list);
             opts.expect_ech_accept = opts.on_resume_expect_ech_accept;
             if let SideConfig::Client(client_cfg) = &mut config {
-                *client_cfg = client::config(&opts, &key_log);
+                *client_cfg = client::config(&opts, &key_log, &choice);
             }
         }
 
@@ -151,8 +154,10 @@ fn exec(
     mut sess: Connection<impl SideData, Tcp>,
     mut output: Vec<u8>,
     key_log: &KeyLogMemo,
+    choice: &CredentialChoice,
     count: usize,
 ) {
+    choice.reset();
     let mut sent_message = false;
 
     let addrs = [
@@ -373,6 +378,54 @@ fn exec(
             );
         }
 
+        if !sess.is_handshaking() {
+            let expected = match count {
+                0 => opts
+                    .credentials
+                    .on_initial_expect_selected
+                    .or(opts.credentials.expect_selected),
+                _ => opts.credentials.expect_selected,
+            };
+            if let Some(expected) = expected {
+                assert_eq!(choice.get(), expected, "unexpected credential selected");
+            }
+
+            if let Some(expected) = opts.expect_peer_cert_type {
+                let identity = &sess
+                    .peer_identity()
+                    .expect("no peer identity with -expect-peer-certificate-type")
+                    .identity;
+                let actual = match identity {
+                    Identity::X509(_) => CertificateType::X509,
+                    Identity::RawPublicKey(_) => CertificateType::RawPublicKey,
+                    _ => panic!("unexpected peer identity {identity:?}"),
+                };
+                assert_eq!(actual, expected, "unexpected peer certificate type");
+            }
+
+            if let Some(expected) = &opts.expect_peer_rpk_sha256 {
+                let identity = &sess
+                    .peer_identity()
+                    .expect("no peer identity with -expect-peer-rpk-sha256")
+                    .identity;
+                let Identity::RawPublicKey(spki) = identity else {
+                    panic!("peer identity {identity:?} is not a raw public key");
+                };
+                let sha256 = opts
+                    .provider()
+                    .tls13_cipher_suites
+                    .iter()
+                    .map(|suite| suite.common.hash_provider)
+                    .find(|hash| hash.algorithm() == HashAlgorithm::SHA256)
+                    .expect("provider has no SHA-256");
+                assert_eq!(
+                    sha256.hash(spki.as_ref()).as_ref(),
+                    &expected[..],
+                    "unexpected peer raw public key"
+                );
+            }
+        }
+
         if let Some(curve_id) = &opts.on_resume_expect_curve_id
             && !sess.is_handshaking()
             && count > 0
@@ -583,6 +636,35 @@ struct CredentialSet {
     additional: Vec<Credential>,
     /// Some(-1) means `default`, otherwise index into `additional`
     expect_selected: Option<isize>,
+    /// As `expect_selected`, but only checked for the first handshake.
+    on_initial_expect_selected: Option<isize>,
+}
+
+/// Which credential a resolver chose for the current handshake.
+///
+/// Uses the same numbering as [`CredentialSet::expect_selected`], and is -1
+/// when no credential from `additional` was chosen.
+#[derive(Debug)]
+struct CredentialChoice(AtomicIsize);
+
+impl CredentialChoice {
+    fn reset(&self) {
+        self.set(-1);
+    }
+
+    fn set(&self, index: isize) {
+        self.0.store(index, Ordering::SeqCst);
+    }
+
+    fn get(&self) -> isize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl Default for CredentialChoice {
+    fn default() -> Self {
+        Self(AtomicIsize::new(-1))
+    }
 }
 
 impl CredentialSet {
@@ -599,17 +681,164 @@ impl CredentialSet {
                 .iter()
                 .any(|cred| cred.configured())
     }
+
+    fn last_key_file(&mut self, filename: String) {
+        match self.last_mut() {
+            Credential::X509(x) => x.key_file = filename,
+            Credential::Rpk(x) => x.key_file = filename,
+        }
+    }
 }
 
-#[derive(Clone, Debug, Default)]
-struct Credential {
-    key_file: String,
-    cert_file: String,
-    use_signing_scheme: Option<u16>,
-    must_match_issuer: bool,
+#[derive(Clone, Debug)]
+enum Credential {
+    X509(X509Credential),
+    Rpk(RpkCredential),
 }
 
 impl Credential {
+    fn configured(&self) -> bool {
+        match self {
+            Self::X509(x) => x.configured(),
+            Self::Rpk(x) => x.configured(),
+        }
+    }
+
+    fn load_from_file(&self, provider: &CryptoProvider) -> Credentials {
+        match self {
+            Self::X509(x) => x.load_from_file(provider),
+            Self::Rpk(x) => x.load_from_file(provider),
+        }
+    }
+
+    fn signing_prefs(&self) -> &[u16] {
+        match self {
+            Self::X509(x) => &x.signing_prefs,
+            Self::Rpk(x) => &x.signing_prefs,
+        }
+    }
+
+    fn signing_prefs_mut(&mut self) -> &mut Vec<u16> {
+        match self {
+            Self::X509(x) => &mut x.signing_prefs,
+            Self::Rpk(x) => &mut x.signing_prefs,
+        }
+    }
+
+    fn must_match_issuer(&self) -> bool {
+        match self {
+            Self::X509(x) => x.must_match_issuer,
+            Self::Rpk(_) => false,
+        }
+    }
+}
+
+/// A [`Credential`] loaded for use by a credential resolver.
+#[derive(Debug)]
+struct LoadedCredential {
+    certkey: Credentials,
+    issuer_names: Vec<DistinguishedName>,
+    must_match_issuer: bool,
+}
+
+impl LoadedCredential {
+    fn new(meta: &Credential, provider: &CryptoProvider) -> Self {
+        let certkey = meta.load_from_file(provider);
+
+        let mut issuer_names = Vec::new();
+        if let Identity::X509(id) = &*certkey.identity {
+            for cert in [&id.end_entity]
+                .into_iter()
+                .chain(id.intermediates.iter())
+            {
+                let parsed_cert = webpki::EndEntityCert::try_from(cert).unwrap();
+                issuer_names.push(DistinguishedName::in_sequence(parsed_cert.issuer()));
+            }
+        }
+
+        Self {
+            certkey: restrict_signing_prefs(certkey, meta.signing_prefs()),
+            issuer_names,
+            must_match_issuer: meta.must_match_issuer(),
+        }
+    }
+
+    fn cert_type(&self) -> CertificateType {
+        match &*self.certkey.identity {
+            Identity::X509(_) => CertificateType::X509,
+            Identity::RawPublicKey(_) => CertificateType::RawPublicKey,
+            other => panic!("unexpected identity {other:?}"),
+        }
+    }
+
+    fn any_issuer_matches_hints(&self, hints: &[DistinguishedName]) -> bool {
+        hints.iter().any(|dn| {
+            self.issuer_names
+                .iter()
+                .any(|issuer| dn.as_ref() == issuer.as_ref())
+        })
+    }
+}
+
+/// The certificate types of `creds`, in order and without repeats.
+fn certificate_types<'a>(
+    creds: impl IntoIterator<Item = &'a LoadedCredential>,
+) -> &'static [CertificateType] {
+    let mut types = Vec::new();
+    for cred in creds {
+        let typ = cred.cert_type();
+        if !types.contains(&typ) {
+            types.push(typ);
+        }
+    }
+    Vec::leak(types)
+}
+
+impl Default for Credential {
+    fn default() -> Self {
+        Self::X509(X509Credential::default())
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct RpkCredential {
+    key_file: String,
+    signing_prefs: Vec<u16>,
+}
+
+impl RpkCredential {
+    fn load_from_file(&self, provider: &CryptoProvider) -> Credentials {
+        let key_der = PrivateKeyDer::from_pem_file(&self.key_file).unwrap();
+        let signing_key = provider
+            .key_provider
+            .load_private_key(key_der)
+            .unwrap();
+        Credentials::new(
+            Arc::new(Identity::RawPublicKey(
+                signing_key
+                    .public_key()
+                    .unwrap()
+                    .into_owned(),
+            )),
+            signing_key,
+        )
+        .unwrap()
+    }
+
+    fn configured(&self) -> bool {
+        !self.key_file.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct X509Credential {
+    key_file: String,
+    cert_file: String,
+    signing_prefs: Vec<u16>,
+    must_match_issuer: bool,
+}
+
+impl X509Credential {
     fn load_from_file(&self, provider: &CryptoProvider) -> Credentials {
         let certs = CertificateDer::pem_file_iter(&self.cert_file)
             .unwrap()
@@ -764,6 +993,55 @@ fn load_root_certs(filename: &str) -> Arc<RootCertStore> {
     Arc::new(roots)
 }
 
+/// Rejects a raw public key `identity` that is not a valid SubjectPublicKeyInfo.
+///
+/// rustls only parses a raw public key when verifying a signature with it, which
+/// gives `CertificateError::BadEncoding`; BoGo expects a decode error, for example
+/// when the peer sends an X.509 certificate after negotiating a raw public key.
+fn check_raw_public_key(identity: &Identity<'_>) -> Result<(), Error> {
+    match identity {
+        Identity::RawPublicKey(spki) if webpki::RawPublicKeyEntity::try_from(spki).is_err() => {
+            Err(InvalidMessage::MissingData("SubjectPublicKeyInfo").into())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn restrict_signing_prefs(mut certkey: Credentials, prefs: &[u16]) -> Credentials {
+    if !prefs.is_empty() {
+        certkey.key = Box::new(FixedSignatureSchemesSigningKey {
+            key: certkey.key,
+            schemes: prefs
+                .iter()
+                .copied()
+                .map(lookup_scheme)
+                .collect(),
+        });
+    }
+    certkey
+}
+
+#[derive(Debug)]
+struct FixedSignatureSchemesSigningKey {
+    key: Box<dyn SigningKey>,
+    schemes: Vec<SignatureScheme>,
+}
+
+impl SigningKey for FixedSignatureSchemesSigningKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        let offered = offered
+            .iter()
+            .copied()
+            .filter(|scheme| self.schemes.contains(scheme))
+            .collect::<Vec<_>>();
+        self.key.choose_scheme(&offered)
+    }
+
+    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
+        self.key.public_key()
+    }
+}
+
 fn lookup_scheme(scheme: u16) -> SignatureScheme {
     match scheme {
         0x0401 => SignatureScheme::RSA_PKCS1_SHA256,
@@ -843,7 +1121,9 @@ fn handle_err(opts: &Options, err: Error) -> ! {
             InvalidMessage::TrailingData("ChangeCipherSpecPayload") | InvalidMessage::InvalidCcs,
         ) => quit(":BAD_CHANGE_CIPHER_SPEC:"),
         Error::InvalidMessage(
-            InvalidMessage::EmptyTicketValue | InvalidMessage::IllegalEmptyList(_),
+            InvalidMessage::EmptyTicketValue
+            | InvalidMessage::IllegalEmptyList(_)
+            | InvalidMessage::MissingData("SubjectPublicKeyInfo"),
         ) => quit(":DECODE_ERROR:"),
         Error::InvalidMessage(
             InvalidMessage::InvalidKeyUpdate
@@ -889,6 +1169,7 @@ fn handle_err(opts: &Options, err: Error) -> ! {
         }
         Error::DecryptError => quit(":DECRYPTION_FAILED_OR_BAD_RECORD_MAC:"),
         Error::NoApplicationProtocol => quit(":NO_APPLICATION_PROTOCOL:"),
+        Error::NoSuitableCertificate => quit(":NO_MATCHING_ISSUER:"),
         Error::PeerIncompatible(
             PeerIncompatible::ServerSentHelloRetryRequestWithUnknownExtension,
         ) => quit(":UNEXPECTED_EXTENSION:"),
@@ -909,6 +1190,9 @@ fn handle_err(opts: &Options, err: Error) -> ! {
         }
         Error::PeerIncompatible(PeerIncompatible::KeyShareExtensionRequired) => {
             quit(":MISSING_KEY_SHARE:")
+        }
+        Error::PeerIncompatible(PeerIncompatible::NoSignatureSchemesInCommon) => {
+            quit(":NO_COMMON_SIGNATURE_ALGORITHMS:")
         }
         Error::PeerIncompatible(PeerIncompatible::ClientCertificateTypeExtensionRequired) => {
             quit(":UNKNOWN_CERTIFICATE_TYPE:")
@@ -1090,6 +1374,9 @@ fn handle_err(opts: &Options, err: Error) -> ! {
             CertificateError::UnsupportedSignatureAlgorithm { .. }
             | CertificateError::UnsupportedSignatureAlgorithmForPublicKey { .. },
         ) => quit(":WRONG_SIGNATURE_TYPE:"),
+        Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure) => {
+            quit(":CERTIFICATE_VERIFY_FAILED:")
+        }
         Error::InvalidCertificate(CertificateError::InvalidOcspResponse) => {
             // note: only use is in this file.
             quit(":OCSP_CB_ERROR:")

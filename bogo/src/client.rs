@@ -10,24 +10,25 @@ use rustls::client::{
 };
 use rustls::crypto::hpke::HpkePublicKey;
 use rustls::crypto::kx::NamedGroup;
-use rustls::crypto::{
-    Credentials, CryptoProvider, Identity, SelectedCredential, SignatureScheme, Signer, SigningKey,
-    VerifiedIdentity,
-};
+use rustls::crypto::{CryptoProvider, SelectedCredential, SignatureScheme, VerifiedIdentity};
 use rustls::enums::{ApplicationProtocol, CertificateType};
 use rustls::error::{ApiMisuse, CertificateError, EncryptedClientHelloError};
-use rustls::pki_types::{ServerName, SubjectPublicKeyInfoDer};
+use rustls::pki_types::ServerName;
 use rustls::server::danger::SignatureVerificationInput;
-use rustls::{ClientConfig, DistinguishedName, Error};
+use rustls::{ClientConfig, Error};
 
 use super::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
 use super::opts::Options;
 use super::{
-    ALL_HPKE_SUITES, Credential, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE, KeyLogMemo,
-    load_root_certs, lookup_scheme, quit,
+    ALL_HPKE_SUITES, CredentialChoice, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE, KeyLogMemo,
+    LoadedCredential, certificate_types, check_raw_public_key, load_root_certs, quit,
 };
 
-pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientConfig> {
+pub(crate) fn config(
+    opts: &Options,
+    key_log: &Arc<KeyLogMemo>,
+    choice: &Arc<CredentialChoice>,
+) -> Arc<ClientConfig> {
     let provider = Arc::new(opts.provider());
     let cfg = ClientConfig::builder(provider.clone());
 
@@ -74,24 +75,42 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientCon
             opts.ocsp,
             opts.enable_ocsp_stapling,
             opts.expected_server_names(),
+            opts.verify_fail && opts.verify_peer,
+            opts.accepted_peer_cert_types(),
             &provider,
         )));
 
-    let mut cfg = match opts.credentials.configured() {
+    let mut cfg = match opts.credentials.configured()
+        || !opts
+            .available_client_cert_types
+            .is_empty()
+    {
         true => {
-            let mut resolver = MultipleClientCredentialResolver {
-                expect_selected: opts.credentials.expect_selected,
-                ..Default::default()
+            let default = opts
+                .credentials
+                .default
+                .configured()
+                .then(|| LoadedCredential::new(&opts.credentials.default, &provider));
+            let additional = opts
+                .credentials
+                .additional
+                .iter()
+                .map(|cred| LoadedCredential::new(cred, &provider))
+                .collect::<Vec<_>>();
+            let types = match opts
+                .available_client_cert_types
+                .is_empty()
+            {
+                true => certificate_types(additional.iter().chain(default.iter())),
+                false => Vec::leak(opts.available_client_cert_types.clone()),
             };
 
-            if opts.credentials.default.configured() {
-                let cred = &opts.credentials.default;
-                resolver.set_default(cred.load_from_file(&provider), cred)
-            }
-
-            for cred in opts.credentials.additional.iter() {
-                resolver.add(cred.load_from_file(&provider), cred);
-            }
+            let resolver = MultipleClientCredentialResolver {
+                additional,
+                default,
+                types,
+                choice: choice.clone(),
+            };
 
             cfg.with_client_credential_resolver(Arc::new(resolver))
                 .unwrap()
@@ -158,6 +177,8 @@ struct DummyServerAuth {
     enable_ocsp_stapling: bool,
     expect_server_names: Vec<ServerName<'static>>,
     server_name_index: AtomicUsize,
+    fail: bool,
+    accepted_cert_types: &'static [CertificateType],
 }
 
 impl DummyServerAuth {
@@ -166,6 +187,8 @@ impl DummyServerAuth {
         ocsp: OcspValidation,
         enable_ocsp_stapling: bool,
         expect_server_names: Vec<ServerName<'static>>,
+        fail: bool,
+        accepted_cert_types: &'static [CertificateType],
         provider: &CryptoProvider,
     ) -> Self {
         Self {
@@ -178,6 +201,8 @@ impl DummyServerAuth {
             enable_ocsp_stapling,
             expect_server_names,
             server_name_index: AtomicUsize::new(0),
+            fail,
+            accepted_cert_types,
         }
     }
 }
@@ -187,11 +212,15 @@ impl ServerVerifier for DummyServerAuth {
         &self,
         identity: &ServerIdentity<'a, '_>,
     ) -> Result<VerifiedIdentity<'a>, Error> {
+        check_raw_public_key(identity.identity)?;
         if !self.expect_server_names.is_empty() {
             let expect_server_name = &self.expect_server_names[self
                 .server_name_index
                 .fetch_add(1, Ordering::SeqCst)];
             assert_eq!(identity.server_name, expect_server_name);
+        }
+        if self.fail {
+            return Err(CertificateError::ApplicationVerificationFailure.into());
         }
         if let OcspValidation::Reject = self.ocsp {
             return Err(CertificateError::InvalidOcspResponse.into());
@@ -223,6 +252,10 @@ impl ServerVerifier for DummyServerAuth {
         self.enable_ocsp_stapling
     }
 
+    fn supported_certificate_types(&self) -> &'static [CertificateType] {
+        self.accepted_cert_types
+    }
+
     fn hash_config(&self, h: &mut dyn Hasher) {
         self.parent.hash_config(h)
     }
@@ -238,139 +271,71 @@ pub(crate) enum OcspValidation {
     Reject,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct MultipleClientCredentialResolver {
-    additional: Vec<ClientCert>,
-    default: Option<ClientCert>,
-    expect_selected: Option<isize>,
-}
-
-impl MultipleClientCredentialResolver {
-    fn add(&mut self, key: Credentials, meta: &Credential) {
-        self.additional
-            .push(ClientCert::new(key, meta));
-    }
-
-    fn set_default(&mut self, key: Credentials, meta: &Credential) {
-        self.default = Some(ClientCert::new(key, meta));
-    }
+    additional: Vec<LoadedCredential>,
+    default: Option<LoadedCredential>,
+    types: &'static [CertificateType],
+    choice: Arc<CredentialChoice>,
 }
 
 impl client::ClientCredentialResolver for MultipleClientCredentialResolver {
     fn resolve(&self, request: &CredentialRequest<'_>) -> Option<SelectedCredential> {
+        let usable = |cert: &&LoadedCredential| cert.cert_type() == request.negotiated_type();
+
         // `sig_schemes` is in server preference order, so respect that.
         let sig_schemes = request.signature_schemes();
         let root_hint_subjects = request.root_hint_subjects();
         for sig_scheme in sig_schemes.iter().copied() {
             for (i, cert) in self.additional.iter().enumerate() {
+                if !usable(&cert) {
+                    continue;
+                }
+
                 // if the server sends any issuer hints, respect them
                 if cert.must_match_issuer && !cert.any_issuer_matches_hints(root_hint_subjects) {
                     continue;
                 }
 
                 if let Some(signer) = cert.certkey.signer(&[sig_scheme]) {
-                    assert!(
-                        Some(i as isize) == self.expect_selected || self.expect_selected.is_none()
-                    );
+                    self.choice.set(i as isize);
                     return Some(signer);
                 }
             }
         }
 
-        if let Some(cert) = &self.default
+        if let Some(cert) = self.default.as_ref().filter(usable)
             && let Some(signer) = cert.certkey.signer(sig_schemes)
         {
-            assert!(matches!(self.expect_selected, Some(-1) | None));
+            self.choice.set(-1);
             return Some(signer);
         }
 
-        assert_eq!(self.expect_selected, None);
+        if self.additional.is_empty() && self.default.is_none() {
+            return None;
+        }
 
-        let all_must_match_issuer = self
+        let mut candidates = self
             .additional
             .iter()
             .chain(self.default.iter())
-            .all(|item| item.must_match_issuer);
+            .filter(usable)
+            .peekable();
+        if candidates.peek().is_none() {
+            quit(":UNKNOWN_CERTIFICATE_TYPE:");
+        }
 
-        quit(match all_must_match_issuer {
+        quit(match candidates.all(|item| item.must_match_issuer) {
             true => ":NO_MATCHING_ISSUER:",
             false => ":NO_COMMON_SIGNATURE_ALGORITHMS:",
         })
     }
 
     fn supported_certificate_types(&self) -> &'static [CertificateType] {
-        match self.default.is_some() || !self.additional.is_empty() {
-            true => &[CertificateType::X509],
-            false => &[],
-        }
+        self.types
     }
 
     fn hash_config(&self, _: &mut dyn Hasher) {}
-}
-
-#[derive(Debug)]
-struct ClientCert {
-    certkey: Credentials,
-    issuer_names: Vec<DistinguishedName>,
-    must_match_issuer: bool,
-}
-
-impl ClientCert {
-    fn new(mut certkey: Credentials, meta: &Credential) -> Self {
-        let Identity::X509(id) = &*certkey.identity else {
-            panic!("only X.509 client certs supported");
-        };
-
-        let mut issuer_names = Vec::new();
-        for cert in [&id.end_entity]
-            .into_iter()
-            .chain(id.intermediates.iter())
-        {
-            let parsed_cert = webpki::EndEntityCert::try_from(cert).unwrap();
-            issuer_names.push(DistinguishedName::in_sequence(parsed_cert.issuer()));
-        }
-
-        if let Some(scheme) = meta.use_signing_scheme {
-            certkey.key = Box::new(FixedSignatureSchemeSigningKey {
-                key: certkey.key,
-                scheme: lookup_scheme(scheme),
-            });
-        }
-
-        Self {
-            certkey,
-            issuer_names,
-            must_match_issuer: meta.must_match_issuer,
-        }
-    }
-
-    fn any_issuer_matches_hints(&self, hints: &[DistinguishedName]) -> bool {
-        hints.iter().any(|dn| {
-            self.issuer_names
-                .iter()
-                .any(|issuer| dn.as_ref() == issuer.as_ref())
-        })
-    }
-}
-
-#[derive(Debug)]
-struct FixedSignatureSchemeSigningKey {
-    key: Box<dyn SigningKey>,
-    scheme: SignatureScheme,
-}
-
-impl SigningKey for FixedSignatureSchemeSigningKey {
-    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-        if offered.contains(&self.scheme) {
-            self.key.choose_scheme(&[self.scheme])
-        } else {
-            self.key.choose_scheme(&[])
-        }
-    }
-
-    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
-        self.key.public_key()
-    }
 }
 
 struct ClientCacheWithSpecificKxHints {
