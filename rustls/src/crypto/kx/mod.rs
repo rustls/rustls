@@ -497,7 +497,8 @@ pub trait ActiveKeyExchange: Send + Sync {
 ///
 /// Both of these only happen if the hybrid and classical algorithms are both marked with
 /// [`SendKeyShare`] in [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups], and the
-/// hybrid one appears first.
+/// hybrid one appears first.  If no groups are marked, they happen if the hybrid algorithm is
+/// first in that list and the classical algorithm appears in it.
 ///
 /// Neither happens if the key share is selected by
 /// [`ClientSessionStore::kx_hint()`][crate::client::ClientSessionStore::kx_hint].

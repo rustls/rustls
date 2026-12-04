@@ -1662,7 +1662,9 @@ fn marked_key_shares_are_sent_in_preference_order() {
     const OTHER: &dyn SupportedKxGroup = &FakeKeyExchangeGroup(NamedGroup(0xfe02));
 
     for (groups, expected) in [
-        (vec![FAKE_HYBRID as _, OTHER], vec![]),
+        (vec![FAKE_HYBRID as _, OTHER], vec![0xfe00]),
+        (vec![FAKE_HYBRID as _, FAKE_KX_GROUP], vec![0xfe00, 0xfe01]),
+        (vec![FAKE_KX_GROUP, FAKE_HYBRID as _], vec![0xfe01]),
         (
             vec![FAKE_HYBRID as _, &kx::SendKeyShare(OTHER)],
             vec![0xfe02],

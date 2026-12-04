@@ -358,6 +358,13 @@ impl OfferedKeyShares {
     }
 
     fn defaults(supported: &[&'static dyn SupportedKxGroup]) -> Result<Self, Error> {
+        if !supported
+            .iter()
+            .any(|group| group.send_key_share())
+        {
+            return Self::first(supported);
+        }
+
         let mut shares = Vec::<OfferedKeyShare>::new();
 
         for &group in supported
@@ -374,6 +381,30 @@ impl OfferedKeyShares {
         }
 
         Ok(Self(shares))
+    }
+
+    /// Offers the first of `supported`, plus its hybrid component if that is also supported.
+    ///
+    /// This retains the behaviour of providers written before [`SendKeyShare`] existed.
+    ///
+    /// [`SendKeyShare`]: crate::crypto::kx::SendKeyShare
+    fn first(supported: &[&'static dyn SupportedKxGroup]) -> Result<Self, Error> {
+        let Some(&group) = supported.first() else {
+            return Ok(Self(Vec::new()));
+        };
+
+        let mut offer = OfferedKeyShare::new(group)?;
+        offer.component = offer
+            .share
+            .component_group()
+            .filter(|name| name.usable_for_version(ProtocolVersion::TLSv1_3))
+            .and_then(|name| {
+                supported
+                    .iter()
+                    .find(|group| group.name() == name)
+                    .copied()
+            });
+        Ok(Self(vec![offer]))
     }
 
     /// Returns the key shares in the order of `supported`.

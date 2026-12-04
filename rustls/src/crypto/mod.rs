@@ -157,9 +157,8 @@ pub struct CryptoProvider {
     /// first element is the highest priority.
     ///
     /// In TLS1.3, a client sends key shares in its client hello for all elements marked
-    /// with [`SendKeyShare`][kx::SendKeyShare].  If there are no such elements, no key shares
-    /// are sent: this is valid, but the server must reply with a `HelloRetryRequest`, which costs
-    /// a round trip and means any early data is rejected.
+    /// with [`SendKeyShare`][kx::SendKeyShare].  If there are no such elements, a key share is
+    /// sent for the first element, plus its hybrid component if that also appears in this list.
     ///
     /// This default is overridden by [`ClientSessionStore::kx_hint()`]: if that returns
     /// a group in this list, a key share is sent for only that group.

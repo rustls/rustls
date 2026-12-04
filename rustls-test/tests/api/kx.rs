@@ -675,7 +675,7 @@ fn marked_key_shares_avoid_hello_retry_request() {
 }
 
 #[test]
-fn unmarked_groups_require_hello_retry_request() {
+fn unmarked_groups_send_key_share_for_first_group() {
     let client_config = ClientConfig::builder(
         CryptoProvider {
             kx_groups: Cow::Owned(vec![provider::kx_group::SECP384R1]),
@@ -689,10 +689,7 @@ fn unmarked_groups_require_hello_retry_request() {
     let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
     buf.handshake_until_error(&mut client, &mut server)
         .unwrap();
-    assert_eq!(
-        client.handshake_kind(),
-        Some(HandshakeKind::FullWithHelloRetryRequest)
-    );
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
 }
 
 #[test]
