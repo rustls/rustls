@@ -1741,6 +1741,14 @@ pub enum ApiMisuse {
     /// A verifier or resolver implementation signalled that it does not support any certificate types.
     NoSupportedCertificateTypes,
 
+    /// A [`ServerCredentialResolver`][] returned an identity whose type the client did not offer.
+    ///
+    /// The identity must be of a type in [`ClientHello::server_cert_types()`][].
+    ///
+    /// [`ServerCredentialResolver`]: crate::server::ServerCredentialResolver
+    /// [`ClientHello::server_cert_types()`]: crate::server::ClientHello::server_cert_types()
+    UnofferedCertificateType,
+
     /// [`Nonce::to_array()`][] called with incorrect array size.
     ///
     /// The nonce length does not match the requested array size `N`.
