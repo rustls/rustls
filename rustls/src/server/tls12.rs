@@ -16,7 +16,9 @@ use crate::ConnectionTrafficSecrets;
 use crate::check::inappropriate_message;
 use crate::common_state::{Event, HandshakeFlightTls12, HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
-use crate::conn::{ConnectionRandoms, DataKind, Encrypter, Input, State, VerifySidePeerIdentity};
+use crate::conn::{
+    ConnectionRandoms, DataKind, Encrypter, Input, SignSideHandshake, State, VerifySidePeerIdentity,
+};
 use crate::crypto::cipher::{EncodableVersion, Payload, RecordDecrypter, RecordEncrypter};
 use crate::crypto::kx::{ActiveKeyExchange, SupportedKxGroup};
 use crate::crypto::{Identity, TicketProducer};
@@ -44,7 +46,7 @@ mod client_hello {
     use super::*;
     use crate::common_state::OutputEvent;
     use crate::crypto::kx::SupportedKxGroup;
-    use crate::crypto::{SelectedCredential, Signer};
+    use crate::crypto::{SelectedCredential, SignatureScheme, Signer};
     use crate::msgs::{
         CertificateRequestPayload, CertificateStatus, ClientCertificateType, ClientHelloPayload,
         ClientSessionTicket, Compression, Random, ServerExtensions, ServerExtensionsInput,
@@ -177,21 +179,109 @@ mod client_hello {
                 None | Some([]) => {}
                 Some(response) => emit_cert_status(&mut flight, response),
             }
-            let server_kx = emit_server_kx(&mut flight, kx_group, credentials.signer, &randoms)?;
-            let doing_client_auth = emit_certificate_req(&mut flight, &st.config)?;
+            let body = flight.suspend();
+
+            let kx = kx_group.start()?.into_single();
+            let kx_params = ServerKeyExchangeParams::new(&*kx);
+
+            let mut message = Vec::new();
+            message.extend(randoms.client);
+            message.extend(randoms.server);
+            kx_params.encode(&mut message);
+
+            Ok(Box::new(AwaitServerSignature {
+                hs: HandshakeState {
+                    config: st.config,
+                    transcript,
+                    session_id: st.session_id,
+                    alpn_protocol,
+                    sni: st.sni,
+                    resumption_data: st.resumption_data,
+                    using_ems: st.using_ems,
+                    send_ticket,
+                },
+                body,
+                randoms,
+                suite,
+                server_kx: GroupAndKeyExchange {
+                    kx,
+                    group: kx_group,
+                },
+                kx_params,
+                identity: credentials.identity,
+                message,
+                scheme: credentials.signer.scheme(),
+                signer: Some(credentials.signer),
+            })
+            .into())
+        }
+    }
+
+    impl Sealed for Handler {}
+
+    /// The server's `ServerKeyExchange` signature is needed to finish the first flight.
+    struct AwaitServerSignature {
+        hs: HandshakeState,
+        body: Vec<u8>,
+        randoms: ConnectionRandoms,
+        suite: &'static Tls12CipherSuite,
+        server_kx: GroupAndKeyExchange,
+        kx_params: ServerKeyExchangeParams,
+        identity: Arc<Identity<'static>>,
+        message: Vec<u8>,
+        scheme: SignatureScheme,
+        signer: Option<Box<dyn Signer>>,
+    }
+
+    impl SignSideHandshake<ServerSide> for AwaitServerSignature {
+        fn identity(&self) -> &Identity<'static> {
+            &self.identity
+        }
+
+        fn message(&self) -> &[u8] {
+            &self.message
+        }
+
+        fn scheme(&self) -> SignatureScheme {
+            self.scheme
+        }
+
+        fn sign_with_config(&mut self) -> Result<Vec<u8>, Error> {
+            self.signer
+                .take()
+                .ok_or(Error::Unreachable("signer already used"))?
+                .sign(&self.message)
+        }
+
+        fn continue_with(
+            self: Box<Self>,
+            signature: Vec<u8>,
+            output: &mut dyn Output<'_>,
+        ) -> Result<ServerState, Error> {
+            let Self {
+                mut hs,
+                body,
+                randoms,
+                suite,
+                server_kx,
+                kx_params,
+                scheme,
+                ..
+            } = *self;
+
+            let mut flight = HandshakeFlightTls12::resume(&mut hs.transcript, body);
+            flight.add(HandshakeMessagePayload(
+                HandshakePayload::ServerKeyExchange(ServerKeyExchangePayload::from(
+                    ServerKeyExchange {
+                        params: kx_params,
+                        dss: DigitallySignedStruct::new(scheme, signature),
+                    },
+                )),
+            ));
+            let doing_client_auth = emit_certificate_req(&mut flight, &hs.config)?;
             emit_server_hello_done(&mut flight);
 
             flight.finish(output)?;
-            let hs = HandshakeState {
-                config: st.config,
-                transcript,
-                session_id: st.session_id,
-                alpn_protocol,
-                sni: st.sni,
-                resumption_data: st.resumption_data,
-                using_ems: st.using_ems,
-                send_ticket,
-            };
 
             if doing_client_auth {
                 Ok(Box::new(ExpectCertificate {
@@ -214,7 +304,11 @@ mod client_hello {
         }
     }
 
-    impl Sealed for Handler {}
+    impl From<Box<AwaitServerSignature>> for ServerState {
+        fn from(value: Box<AwaitServerSignature>) -> Self {
+            Self::SignHandshake(value as Box<dyn SignSideHandshake<ServerSide>>)
+        }
+    }
 
     /// Check for resumption
     fn check_session(
@@ -425,37 +519,6 @@ mod client_hello {
         flight.add(HandshakeMessagePayload(
             HandshakePayload::CertificateStatus(CertificateStatus::new(ocsp)),
         ));
-    }
-
-    fn emit_server_kx(
-        flight: &mut HandshakeFlightTls12<'_>,
-        selected_group: &'static dyn SupportedKxGroup,
-        credentials: Box<dyn Signer>,
-        randoms: &ConnectionRandoms,
-    ) -> Result<GroupAndKeyExchange, Error> {
-        let kx = selected_group.start()?.into_single();
-        let kx_params = ServerKeyExchangeParams::new(&*kx);
-
-        let mut msg = Vec::new();
-        msg.extend(randoms.client);
-        msg.extend(randoms.server);
-        kx_params.encode(&mut msg);
-
-        let sigscheme = credentials.scheme();
-        let sig = credentials.sign(&msg)?;
-
-        let skx = ServerKeyExchangePayload::from(ServerKeyExchange {
-            params: kx_params,
-            dss: DigitallySignedStruct::new(sigscheme, sig),
-        });
-
-        flight.add(HandshakeMessagePayload(
-            HandshakePayload::ServerKeyExchange(skx),
-        ));
-        Ok(GroupAndKeyExchange {
-            kx,
-            group: selected_group,
-        })
     }
 
     fn emit_certificate_req(

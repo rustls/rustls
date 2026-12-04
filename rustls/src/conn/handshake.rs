@@ -1,6 +1,7 @@
 //! Transport-generic handshake machinery.
 //!
-//! [`Accepted`] and [`VerifyPeerIdentity`] are public and generic over [`Transport`].
+//! [`Accepted`], [`SignHandshake`] and [`VerifyPeerIdentity`] are public and generic over
+//! [`Transport`].
 //!
 //! The remaining public handshake types (`rustls::{NeedsInput, ClientHandshake,
 //! ServerHandshake}` and their `rustls::quic` counterparts) are thin shims over the types
@@ -12,11 +13,11 @@ use alloc::vec::Vec;
 use core::{fmt, mem};
 
 use super::{
-    Connection, NeedsInput, SideCommonOutput, SideData, StateMachine, VerifySidePeerIdentity,
+    Connection, SideCommonOutput, SideData, SignSideHandshake, StateMachine, VerifySidePeerIdentity,
 };
 use crate::client::{ClientSide, ClientState};
 use crate::common_state::{Protocol, maybe_send_fatal_alert};
-use crate::crypto::VerifiedIdentity;
+use crate::crypto::{Identity, SignatureScheme, VerifiedIdentity};
 use crate::error::Error;
 use crate::msgs::ServerExtensionsInput;
 use crate::quic::{FromConn, Quic, QuicEvent, QuicOutput};
@@ -52,6 +53,7 @@ impl<Side: SideData, T: Transport> Processed<Side, T> {
 pub(crate) enum ServerNext<T: Transport> {
     NeedsInput(Connection<ServerSide, T>),
     ChooseConfig(Accepted<T>),
+    SignHandshake(SignHandshake<ServerSide, T>),
     VerifyClientIdentity(VerifyPeerIdentity<ServerSide, T>),
     Complete(Connection<ServerSide, T>),
 }
@@ -67,6 +69,8 @@ impl<T: Transport> TryFrom<Connection<ServerSide, T>> for ServerNext<T> {
                 conn,
                 choose_config,
             }),
+
+            ServerState::SignHandshake(sign) => Self::SignHandshake(SignHandshake { conn, sign }),
 
             ServerState::VerifyClientIdentity(verify_identity) => {
                 Self::VerifyClientIdentity(VerifyPeerIdentity {
@@ -171,14 +175,19 @@ impl Accepted<Tcp> {
     /// but it may also be an `Alert` if an error is returned.
     ///
     /// Returns an error if configuration-dependent validation of the received `ClientHello` message fails.
+    ///
+    /// The returned handshake is [`ServerHandshake::SignHandshake`] if a signature is needed
+    /// to proceed, and otherwise [`ServerHandshake::NeedsInput`].
     pub fn choose_config(
         self,
         config: Arc<ServerConfig>,
         tls: &mut Vec<u8>,
     ) -> Result<ServerHandshake, Error> {
-        Ok(ServerHandshake::NeedsInput(NeedsInput(
-            self.partial_choose_config(config, ServerExtensionsInput::default(), tls)?,
-        )))
+        ServerHandshake::try_from(self.partial_choose_config(
+            config,
+            ServerExtensionsInput::default(),
+            tls,
+        )?)
     }
 }
 
@@ -325,6 +334,168 @@ impl<Side: SideData, T: Transport> VerifyPeerIdentity<Side, T> {
 impl<Side: SideData, T: Transport> fmt::Debug for VerifyPeerIdentity<Side, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VerifyPeerIdentity")
+            .finish_non_exhaustive()
+    }
+}
+
+/// A signature over the handshake must be produced.
+///
+/// The caller has three choices:
+///
+/// - Call [`Self::with_config()`].  This signs synchronously using the [`Signer`] that the
+///   configured credential resolver selected.
+///
+/// - Call [`Self::identity()`], [`Self::scheme()`] and [`Self::message()`] to learn what must be
+///   signed, produce the signature outside the library (perhaps asynchronously, using a key held
+///   elsewhere), and then continue the handshake with [`Self::continue_with()`].
+///
+///   The key is not provided here: the caller finds it using the identity and scheme.  A
+///   configured [`SigningKey`] may therefore be a placeholder that knows its public key and
+///   supported schemes, but does not itself sign.
+///
+///   If producing the signature fails, the error can be passed into [`Self::continue_with()`] to
+///   follow a uniform error handling path.
+///
+/// - Abandon the handshake by discarding this object.
+///
+/// The returned object is a further handshake state for this side.  Commonly this will
+/// contain a [`ServerHandshake::NeedsInput`][] or [`quic::ServerHandshake::NeedsInput`][]
+/// which will accept and process further data.
+///
+/// [`Signer`]: crate::crypto::Signer
+/// [`SigningKey`]: crate::crypto::SigningKey
+/// [`ServerHandshake::NeedsInput`]: crate::server::ServerHandshake::NeedsInput
+/// [`quic::ServerHandshake::NeedsInput`]: crate::quic::ServerHandshake::NeedsInput
+pub struct SignHandshake<Side: SideData, T: Transport> {
+    // invariant: `core.inner.state` is `Err(_)` and requires restoring
+    conn: Connection<Side, T>,
+    sign: Box<dyn SignSideHandshake<Side>>,
+}
+
+impl<Side: SideData, T: Transport> SignHandshake<Side, T> {
+    /// The identity (certificate chain or raw public key) that the signature must correspond to.
+    pub fn identity(&self) -> &Identity<'static> {
+        self.sign.identity()
+    }
+
+    /// The message that must be signed.
+    ///
+    /// This is exactly what [`Signer::sign()`] would receive: it is not hashed, so the
+    /// signer must hash it using the hash function implicit in [`Self::scheme()`].
+    ///
+    /// [`Signer::sign()`]: crate::crypto::Signer::sign
+    pub fn message(&self) -> &[u8] {
+        self.sign.message()
+    }
+
+    /// The signature scheme that the signature must use.
+    ///
+    /// The format of the signature is also defined by this scheme.
+    pub fn scheme(&self) -> SignatureScheme {
+        self.sign.scheme()
+    }
+}
+
+impl<Side: SideData> SignHandshake<Side, Tcp> {
+    /// Progress the handshake by calling the pre-configured [`Signer`].
+    ///
+    /// Further data to send to the peer may be appended to `tls`.
+    ///
+    /// [`Signer`]: crate::crypto::Signer
+    pub fn with_config(mut self, tls: &mut Vec<u8>) -> Result<Side::Handshake, Error> {
+        let result = self.sign.sign_with_config();
+        self.continue_with(result, tls)
+    }
+
+    /// Progress the handshake by incorporating the result of an external signing operation.
+    ///
+    /// Further data to send to the peer may be appended to `tls`.
+    ///
+    /// The signature is not checked by this library.  If it is wrong, the peer will fail the
+    /// handshake, exactly as if the configured [`Signer`] had produced a bad signature.
+    ///
+    /// If `signature` is an error, this error is returned and the handshake terminates.
+    /// An alert may be appended to `tls` for sending to the peer.
+    ///
+    /// [`Signer`]: crate::crypto::Signer
+    pub fn continue_with(
+        self,
+        signature: Result<Vec<u8>, Error>,
+        tls: &mut Vec<u8>,
+    ) -> Result<Side::Handshake, Error> {
+        self.partial_continue_with(signature, tls)?
+            .into_handshake()
+    }
+}
+
+impl<Side: SideData> SignHandshake<Side, Quic> {
+    /// Progress the handshake by calling the pre-configured [`Signer`].
+    ///
+    /// Events are appended to `output`.
+    ///
+    /// [`Signer`]: crate::crypto::Signer
+    pub fn with_config(
+        mut self,
+        output: &mut Vec<QuicEvent>,
+    ) -> Result<Side::QuicHandshake, Error> {
+        let result = self.sign.sign_with_config();
+        self.continue_with(result, output)
+    }
+
+    /// Progress the handshake by incorporating the result of an external signing operation.
+    ///
+    /// The signature is not checked by this library.  If it is wrong, the peer will fail the
+    /// handshake, exactly as if the configured [`Signer`] had produced a bad signature.
+    ///
+    /// If `signature` is an error, this error is returned and the handshake terminates.
+    ///
+    /// Events are appended to `output`.
+    ///
+    /// [`Signer`]: crate::crypto::Signer
+    pub fn continue_with(
+        self,
+        signature: Result<Vec<u8>, Error>,
+        output: &mut Vec<QuicEvent>,
+    ) -> Result<Side::QuicHandshake, Error> {
+        Side::QuicHandshake::from_conn(
+            self.partial_continue_with(signature, &mut Vec::new())?,
+            output,
+        )
+    }
+}
+
+impl<Side: SideData, T: Transport> SignHandshake<Side, T> {
+    fn partial_continue_with(
+        self,
+        signature: Result<Vec<u8>, Error>,
+        tls: &mut Vec<u8>,
+    ) -> Result<Connection<Side, T>, Error> {
+        let Self { mut conn, sign } = self;
+
+        let result = signature.and_then(|signature| {
+            sign.continue_with(
+                signature,
+                &mut SideCommonOutput {
+                    side: &mut conn.side,
+                    quic: T::quic(&mut conn.transport),
+                    common: &mut conn.common,
+                    tls,
+                },
+            )
+        });
+
+        if let Err(err) = &result {
+            maybe_send_fatal_alert(&mut conn.common.send, err, tls)?;
+        }
+
+        conn.state = result;
+        Ok(conn)
+    }
+}
+
+impl<Side: SideData, T: Transport> fmt::Debug for SignHandshake<Side, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignHandshake")
             .finish_non_exhaustive()
     }
 }

@@ -320,9 +320,12 @@ fn test_quic_acceptor() {
         );
 
         let mut server_flight = vec![];
-        let Ok(ServerHandshake::NeedsInput(server)) =
+        let Ok(ServerHandshake::SignHandshake(sign)) =
             accepted.choose_config(server_config, server_params.into(), &mut server_flight)
         else {
+            panic!("unexpected state");
+        };
+        let Ok(ServerHandshake::NeedsInput(server)) = sign.with_config(&mut server_flight) else {
             panic!("unexpected state");
         };
         assert_eq!(server.quic_transport_parameters(), Some(client_params));
@@ -563,9 +566,12 @@ fn test_quic_acceptor_external_verifier_rejects_client_cert() {
         };
 
         let mut server_flight = vec![];
-        let Ok(ServerHandshake::NeedsInput(server)) =
+        let Ok(ServerHandshake::SignHandshake(sign)) =
             accepted.choose_config(server_config, b"server params".into(), &mut server_flight)
         else {
+            panic!("unexpected state");
+        };
+        let Ok(ServerHandshake::NeedsInput(server)) = sign.with_config(&mut server_flight) else {
             panic!("unexpected state");
         };
         quic_insert(server_flight, &mut client).unwrap();
@@ -592,6 +598,123 @@ fn test_quic_acceptor_external_verifier_rejects_client_cert() {
             Ok(AlertDescription::UnknownCa)
         );
     }
+}
+
+#[test]
+fn test_quic_acceptor_external_signing() {
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    for (client_config, server_config, expect) in MultiTest::new(provider.clone()) {
+        let mut client = client_config
+            .connect(server_name("localhost"))
+            .build_quic(quic::Version::V1, b"client params".into())
+            .unwrap();
+
+        let mut client_initial = flatten_events(&mut client);
+        let ServerHandshake::Accepted(accepted) = ServerHandshake::start(quic::Version::V1)
+            .process(
+                &mut SliceInput::new(&mut client_initial),
+                &mut vec![],
+                Space::Initial,
+            )
+            .unwrap()
+        else {
+            panic!("unexpected state after full hello");
+        };
+
+        let mut server_flight = vec![];
+        let Ok(ServerHandshake::SignHandshake(sign)) =
+            accepted.choose_config(server_config, b"server params".into(), &mut server_flight)
+        else {
+            panic!("unexpected state");
+        };
+        // the `ServerHello` is not held back
+        assert!(!server_flight.is_empty());
+        assert_eq!(sign.identity(), &*expect.key_type.identity());
+
+        let signature = expect
+            .key_type
+            .load_key(&provider)
+            .choose_scheme(&[sign.scheme()])
+            .unwrap()
+            .sign(sign.message());
+        let Ok(ServerHandshake::NeedsInput(server)) =
+            sign.continue_with(signature, &mut server_flight)
+        else {
+            panic!("unexpected state");
+        };
+        quic_insert(server_flight, &mut client).unwrap();
+
+        let mut server_flight = vec![];
+        let mut data = flatten_events(&mut client);
+        let mut server_input = SliceInput::new(&mut data);
+        let mut server = match server
+            .process(&mut server_input, &mut server_flight, Space::Handshake)
+            .unwrap()
+        {
+            ServerHandshake::Complete(server) => server,
+            ServerHandshake::VerifyClientIdentity(verify) => {
+                let ServerHandshake::NeedsInput(server) = verify
+                    .with_config(&mut server_flight)
+                    .unwrap()
+                else {
+                    panic!("unexpected state");
+                };
+                let ServerHandshake::Complete(server) = server
+                    .process(&mut server_input, &mut server_flight, Space::Handshake)
+                    .unwrap()
+                else {
+                    panic!("unexpected state");
+                };
+                server
+            }
+            _ => panic!("unexpected state"),
+        };
+
+        quic_transfer(&mut server, &mut client).unwrap();
+        quic_transfer(&mut client, &mut server).unwrap();
+
+        assert!(!client.is_handshaking());
+        assert!(!server.is_handshaking());
+    }
+}
+
+#[test]
+fn test_quic_acceptor_external_signing_error() {
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let client_config = Arc::new(make_client_config(KeyType::default(), &provider));
+    let server_config = Arc::new(make_server_config(KeyType::default(), &provider));
+
+    let mut client = client_config
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, b"client params".into())
+        .unwrap();
+
+    let mut client_initial = flatten_events(&mut client);
+    let ServerHandshake::Accepted(accepted) = ServerHandshake::start(quic::Version::V1)
+        .process(
+            &mut SliceInput::new(&mut client_initial),
+            &mut vec![],
+            Space::Initial,
+        )
+        .unwrap()
+    else {
+        panic!("unexpected state after full hello");
+    };
+
+    let mut server_flight = vec![];
+    let Ok(ServerHandshake::SignHandshake(sign)) =
+        accepted.choose_config(server_config, b"server params".into(), &mut server_flight)
+    else {
+        panic!("unexpected state");
+    };
+
+    let err = sign
+        .continue_with(
+            Err(Error::General("signer offline".into())),
+            &mut server_flight,
+        )
+        .unwrap_err();
+    assert_eq!(err, Error::General("signer offline".into()));
 }
 
 #[test]
@@ -658,9 +781,12 @@ fn test_quic_acceptor_continues_with_server_config_chosen_from_client_hello() {
     };
 
     let mut server_flight = vec![];
-    let Ok(ServerHandshake::NeedsInput(server)) =
+    let Ok(ServerHandshake::SignHandshake(sign)) =
         accepted.choose_config(selected_config, server_params.into(), &mut server_flight)
     else {
+        panic!("unexpected state");
+    };
+    let Ok(ServerHandshake::NeedsInput(server)) = sign.with_config(&mut server_flight) else {
         panic!("unexpected state");
     };
     quic_insert(server_flight, &mut client).unwrap();
