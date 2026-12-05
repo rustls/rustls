@@ -12,6 +12,7 @@ use rustls::{ConnectionTrafficSecrets, SupportedCipherSuite};
 
 mod hash;
 mod kx;
+mod sigver;
 mod tls12;
 mod tls13;
 
@@ -101,19 +102,7 @@ impl Report {
             kx::test_group(&mut r, *kxg, &kx_groups, reference)?;
         }
 
-        let mapped = signature_verification_algorithms
-            .mapping()
-            .iter()
-            .flat_map(|(_, algs)| algs.iter());
-        for alg in signature_verification_algorithms
-            .chain_validation_algorithms()
-            .iter()
-            .chain(mapped)
-        {
-            r.untested
-                .push(ReportItem::SignatureVerification(*alg));
-        }
-
+        sigver::test(&mut r, signature_verification_algorithms)?;
         r.test_ticketer_factory(ticketer_factory)?;
         check_random(secure_random)?;
         Ok(r)
