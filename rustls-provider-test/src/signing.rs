@@ -196,6 +196,19 @@ pub(crate) fn test(
             }
         }
     }
+
+    for (format, data) in [
+        ("PKCS#8", PrivateKeyDer::Pkcs8(b"invalid".as_slice().into())),
+        ("SEC1", PrivateKeyDer::Sec1(b"invalid".as_slice().into())),
+        ("PKCS#1", PrivateKeyDer::Pkcs1(b"invalid".as_slice().into())),
+    ] {
+        Error::assert(
+            key_provider
+                .load_private_key(data)
+                .is_err(),
+            &format!("KeyProvider::load_private_key accepted an invalid {format} encoding"),
+        )?;
+    }
     Ok(())
 }
 
