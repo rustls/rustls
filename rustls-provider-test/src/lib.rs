@@ -1,14 +1,17 @@
 use core::fmt;
 use core::panic::Location;
 
-use rustls::SupportedCipherSuite;
-use rustls::crypto::kx::SupportedKxGroup;
+use rustls::crypto::cipher::{AeadKey, KeyBlockShape, OutboundPlain, Record, RecordEncrypter};
+use rustls::crypto::kx::{ActiveKeyExchange, NamedGroup, SharedSecret, SupportedKxGroup};
 use rustls::crypto::{
     CryptoProvider, SecureRandom, SignatureScheme, TicketProducer, TicketerFactory,
 };
+use rustls::enums::ContentType;
 use rustls::pki_types::SignatureVerificationAlgorithm;
+use rustls::{ConnectionTrafficSecrets, SupportedCipherSuite};
 
 mod hash;
+mod tls12;
 
 /// Tests the given `CryptoProvider`.
 ///
@@ -61,10 +64,7 @@ impl Report {
         self.untested.is_empty()
     }
 
-    fn for_provider(
-        under_test: CryptoProvider,
-        _reference: &CryptoProvider,
-    ) -> Result<Self, Error> {
+    fn for_provider(under_test: CryptoProvider, reference: &CryptoProvider) -> Result<Self, Error> {
         let CryptoProvider {
             tls12_cipher_suites,
             tls13_cipher_suites,
@@ -88,8 +88,7 @@ impl Report {
         }
 
         for cs in tls12_cipher_suites.as_ref() {
-            r.untested
-                .push(ReportItem::CipherSuite(SupportedCipherSuite::Tls12(cs)));
+            tls12::test_cipher_suite(&mut r, cs, reference)?;
         }
 
         for cs in tls13_cipher_suites.as_ref() {
@@ -247,6 +246,204 @@ pub enum UnsupportedItem {
     },
 }
 
+enum BaselineAead {
+    Aes128Gcm,
+    Aes256Gcm,
+    Chacha20Poly1305,
+}
+
+impl BaselineAead {
+    fn check_key_block_shape(&self, kb: &KeyBlockShape) -> Result<(), Error> {
+        let expected = match self {
+            Self::Aes128Gcm => (16, 4, 8),
+            Self::Aes256Gcm => (32, 4, 8),
+            Self::Chacha20Poly1305 => (32, 12, 0),
+        };
+        Error::assert_eq(
+            (kb.enc_key_len, kb.fixed_iv_len, kb.explicit_nonce_len),
+            expected,
+            "wrong KeyBlockShape",
+        )
+    }
+
+    /// The most full-size records that may be protected under one key.
+    ///
+    /// See RFC 8446 section 5.5.
+    fn max_records(&self) -> u64 {
+        match self {
+            Self::Aes128Gcm | Self::Aes256Gcm => 1 << 24,
+            Self::Chacha20Poly1305 => u64::MAX,
+        }
+    }
+
+    fn test_key(&self) -> &'static [u8] {
+        match self {
+            Self::Aes128Gcm => &AES128_TEST_KEY,
+            Self::Aes256Gcm => &AES256_TEST_KEY,
+            Self::Chacha20Poly1305 => &CHACHA20_TEST_KEY,
+        }
+    }
+
+    fn aead_key(&self) -> AeadKey {
+        Self::key_from(self.test_key())
+    }
+
+    fn key_from(bytes: &[u8]) -> AeadKey {
+        match bytes.len() {
+            16 => AeadKey::from(<[u8; 16]>::try_from(bytes).unwrap()),
+            32 => AeadKey::from(<[u8; 32]>::try_from(bytes).unwrap()),
+            len => panic!("unsupported AEAD key length {len}"),
+        }
+    }
+
+    fn check_extracted_secrets(
+        &self,
+        secrets: ConnectionTrafficSecrets,
+        expected_iv: &[u8],
+    ) -> Result<(), Error> {
+        let ((Self::Aes128Gcm, ConnectionTrafficSecrets::Aes128Gcm { key, iv })
+        | (Self::Aes256Gcm, ConnectionTrafficSecrets::Aes256Gcm { key, iv })
+        | (Self::Chacha20Poly1305, ConnectionTrafficSecrets::Chacha20Poly1305 { key, iv })) =
+            (self, secrets)
+        else {
+            return Err(Error::from_string(
+                "extract_keys returned the wrong ConnectionTrafficSecrets variant".to_string(),
+            ));
+        };
+        Error::assert_eq(
+            key.as_ref(),
+            self.test_key(),
+            "extract_keys returned the wrong key",
+        )?;
+        Error::assert_eq(
+            iv.as_ref(),
+            expected_iv,
+            "extract_keys returned the wrong iv",
+        )
+    }
+}
+
+const AES128_TEST_KEY: [u8; 16] = [0x2a; 16];
+const AES256_TEST_KEY: [u8; 32] = [0x2f; 32];
+const CHACHA20_TEST_KEY: [u8; 32] = [0x2c; 32];
+
+/// Call `f` with `plaintext` in each shape of [`OutboundPlain`] that rustls may produce.
+///
+/// rustls presents a record's plaintext as one slice, or as a run of chunks.  When it
+/// fragments a message, the run can start and end part-way through a chunk.
+fn for_each_plaintext_shape(
+    plaintext: &[u8],
+    mut f: impl FnMut(&str, OutboundPlain<'_>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let (a, rest) = plaintext.split_at(plaintext.len() / 3);
+    let (b, c) = rest.split_at(rest.len() / 2);
+    let two = [a, rest];
+    let many = [&b""[..], a, b"", b, c, b""];
+    let excess = b"excess";
+    let leading = [&excess[..], a].concat();
+    let trailing = [c, &excess[..]].concat();
+    let within = [&leading[..], b, &trailing[..]];
+    let whole = [plaintext];
+
+    for (what, shape) in [
+        ("a single slice", OutboundPlain::Single(plaintext)),
+        ("two chunks", OutboundPlain::new(&two)),
+        ("many chunks, some empty", OutboundPlain::new(&many)),
+        (
+            "chunks with excess before and after",
+            OutboundPlain::Multiple {
+                chunks: &within,
+                start: excess.len(),
+                end: excess.len() + plaintext.len(),
+            },
+        ),
+        (
+            "one chunk as multiple",
+            OutboundPlain::Multiple {
+                chunks: &whole,
+                start: 0,
+                end: plaintext.len(),
+            },
+        ),
+    ] {
+        Error::assert_eq(
+            shape.to_vec().as_slice(),
+            plaintext,
+            &format!("plaintext shape {what} is wrong"),
+        )?;
+        f(what, shape)?;
+    }
+    Ok(())
+}
+
+/// Seal `plain` with `encrypter`, check the record header it writes, and return the
+/// record payload.
+///
+/// `outer_typ` is the content type expected in the header: this differs from the
+/// plaintext's in TLS1.3.
+fn seal_record(
+    encrypter: &mut dyn RecordEncrypter,
+    plain: Record<OutboundPlain<'_>>,
+    seq: u64,
+    outer_typ: ContentType,
+) -> Result<Vec<u8>, Error> {
+    let expected_len = encrypter.encrypted_payload_len(plain.payload.len());
+    let version = plain.version.encode();
+
+    let mut out = b"prefix".to_vec();
+    encrypter
+        .encrypt(plain, seq, &mut out)
+        .map_err(|err| Error::from_rustls(err, "encrypt failed"))?;
+
+    let Some(record) = out.strip_prefix(b"prefix") else {
+        return Err(Error::from_string(
+            "encrypt disturbed existing output".to_owned(),
+        ));
+    };
+    let Some((header, payload)) = record.split_first_chunk::<5>() else {
+        return Err(Error::from_string(
+            "encrypt output is shorter than a record header".to_owned(),
+        ));
+    };
+    Error::assert_eq(
+        header[0],
+        u8::from(outer_typ),
+        "encrypt wrote the wrong content type",
+    )?;
+    Error::assert_eq(
+        u16::from_be_bytes([header[1], header[2]]),
+        u16::from(version),
+        "encrypt wrote the wrong version",
+    )?;
+    Error::assert_eq(
+        usize::from(u16::from_be_bytes([header[3], header[4]])),
+        payload.len(),
+        "encrypt wrote a record length that disagrees with its payload",
+    )?;
+    Error::assert_eq(
+        expected_len,
+        payload.len(),
+        "encrypted_payload_len disagrees with encrypt output",
+    )?;
+    Ok(payload.to_vec())
+}
+
+struct InjectSharedSecret(&'static [u8]);
+
+impl ActiveKeyExchange for InjectSharedSecret {
+    fn complete(self: Box<Self>, _peer_pub_key: &[u8]) -> Result<SharedSecret, rustls::Error> {
+        Ok(SharedSecret::from(self.0))
+    }
+
+    fn pub_key(&self) -> &[u8] {
+        todo!()
+    }
+
+    fn group(&self) -> NamedGroup {
+        NamedGroup(0)
+    }
+}
+
 fn check_random(rand: &dyn SecureRandom) -> Result<(), Error> {
     let mut buffer = [0u8; 256];
     rand.fill(&mut buffer)
@@ -273,6 +470,17 @@ impl Error {
         Self {
             rustls_error: None,
             message,
+        }
+    }
+
+    #[track_caller]
+    fn assert(pass: bool, why: &str) -> Result<(), Self> {
+        match pass {
+            true => Ok(()),
+            false => Err(Self::from_string(format!(
+                "{why}: assertion failed at {}",
+                Location::caller()
+            ))),
         }
     }
 
