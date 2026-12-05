@@ -47,11 +47,11 @@ Use `cargo run --release -- walltime --iterations-per-scenario 3` to print the C
 noise). The output should look like the following (one column per iteration):
 
 ```csv
-handshake_no_resume_ring_1.2_rsa_aes,6035261,1714158,977368
-handshake_session_id_ring_1.2_rsa_aes,1537632,2445849,1766888
-handshake_tickets_ring_1.2_rsa_aes,1553743,2418286,1636431
-transfer_no_resume_ring_1.2_rsa_aes,10192862,10374258,8988854
-handshake_no_resume_ring_1.3_rsa_aes,1010150,1400602,936029
+handshake_no_resume_aws_lc_rs_1.2_rsa_aes,6035261,1714158,977368
+handshake_session_id_aws_lc_rs_1.2_rsa_aes,1537632,2445849,1766888
+handshake_tickets_aws_lc_rs_1.2_rsa_aes,1553743,2418286,1636431
+transfer_no_resume_aws_lc_rs_1.2_rsa_aes,10192862,10374258,8988854
+handshake_no_resume_aws_lc_rs_1.3_rsa_aes,1010150,1400602,936029
 ...
 ... rest omitted for brevity
 ...

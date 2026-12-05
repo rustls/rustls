@@ -4,12 +4,6 @@
 
 #[test]
 #[ignore]
-fn run_bogo_tests_ring() {
-    run_bogo_tests("ring");
-}
-
-#[test]
-#[ignore]
 fn run_bogo_tests_aws_lc_rs() {
     run_bogo_tests("aws-lc-rs");
 }
