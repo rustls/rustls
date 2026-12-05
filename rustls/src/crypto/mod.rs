@@ -454,6 +454,14 @@ impl WebPkiSupportedAlgorithms {
             .next()
             .ok_or_else(|| PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into())
     }
+
+    /// Accessor for the `all` field.
+    ///
+    /// These verification algorithms are used for building and verifying a certificate
+    /// chain.
+    pub fn algorithms(&self) -> &[&'static dyn SignatureVerificationAlgorithm] {
+        self.all
+    }
 }
 
 impl Debug for WebPkiSupportedAlgorithms {
