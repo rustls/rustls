@@ -614,8 +614,10 @@ fn applicable_groups<T: DeserializeOwned>(
     file: &str,
 ) -> Vec<(TestGroup<T>, &'static dyn TestHpke)> {
     let vectors = serde_json::from_slice::<TestVectors<T>>(
-        &std::fs::read(format!("../rustls-provider-test/tests/wycheproof/{file}"))
-            .expect("failed to open test vectors data file"),
+        &std::fs::read(format!(
+            "../rustls-provider-test/src/testdata/hpke/wycheproof/{file}"
+        ))
+        .expect("failed to open test vectors data file"),
     )
     .expect("failed to deserialize test vectors");
     assert_eq!(

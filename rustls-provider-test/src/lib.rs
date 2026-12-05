@@ -2,6 +2,7 @@ use core::fmt;
 use core::panic::Location;
 
 use rustls::crypto::cipher::{AeadKey, KeyBlockShape, OutboundPlain, Record, RecordEncrypter};
+use rustls::crypto::hpke::Hpke;
 use rustls::crypto::kx::{ActiveKeyExchange, NamedGroup, SharedSecret, SupportedKxGroup};
 use rustls::crypto::{
     CryptoProvider, SecureRandom, SignatureScheme, TicketProducer, TicketerFactory,
@@ -11,6 +12,7 @@ use rustls::pki_types::SignatureVerificationAlgorithm;
 use rustls::{ConnectionTrafficSecrets, SupportedCipherSuite};
 
 mod hash;
+mod hpke;
 mod kx;
 mod signing;
 mod sigver;
@@ -215,6 +217,7 @@ impl fmt::Display for Report {
 #[derive(Debug)]
 pub enum ReportItem {
     CipherSuite(SupportedCipherSuite),
+    Hpke(&'static dyn Hpke),
     KeyExchangeGroup(&'static dyn SupportedKxGroup),
     PrivateKeyCanComputePublicKey(String),
     PrivateKeyCanSignWith {
