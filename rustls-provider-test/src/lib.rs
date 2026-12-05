@@ -12,6 +12,7 @@ use rustls::{ConnectionTrafficSecrets, SupportedCipherSuite};
 
 mod hash;
 mod tls12;
+mod tls13;
 
 /// Tests the given `CryptoProvider`.
 ///
@@ -92,8 +93,7 @@ impl Report {
         }
 
         for cs in tls13_cipher_suites.as_ref() {
-            r.untested
-                .push(ReportItem::CipherSuite(SupportedCipherSuite::Tls13(cs)));
+            tls13::test_cipher_suite(&mut r, cs)?;
         }
 
         for kxg in kx_groups.as_ref() {
@@ -276,6 +276,10 @@ impl BaselineAead {
         }
     }
 
+    fn key_len(&self) -> usize {
+        self.test_key().len()
+    }
+
     fn test_key(&self) -> &'static [u8] {
         match self {
             Self::Aes128Gcm => &AES128_TEST_KEY,
@@ -426,6 +430,10 @@ fn seal_record(
         "encrypted_payload_len disagrees with encrypt output",
     )?;
     Ok(payload.to_vec())
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    hex::decode(s).expect("valid hex in test vector")
 }
 
 struct InjectSharedSecret(&'static [u8]);
