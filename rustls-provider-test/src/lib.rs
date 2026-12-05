@@ -10,6 +10,7 @@ use rustls::{ConnectionTrafficSecrets, SupportedCipherSuite};
 
 mod hash;
 mod tls12;
+mod tls13;
 
 /// Tests the `CryptoProvider` `under_test`, using `reference` for some tests
 ///
@@ -54,8 +55,7 @@ pub fn test(under_test: &CryptoProvider, reference: &CryptoProvider) -> Result<R
     }
 
     for cs in tls13_cipher_suites.as_ref() {
-        r.untested
-            .push(ReportItem::CipherSuite(SupportedCipherSuite::Tls13(cs)));
+        tls13::test_cipher_suite(&mut r, cs)?;
     }
 
     for kxg in kx_groups.as_ref() {
@@ -189,6 +189,10 @@ impl BaselineAead {
             Self::Aes128Gcm | Self::Aes256Gcm => 1 << 24,
             Self::Chacha20Poly1305 => u64::MAX,
         }
+    }
+
+    fn key_len(&self) -> usize {
+        self.test_key().len()
     }
 
     fn test_key(&self) -> &'static [u8] {
@@ -339,6 +343,10 @@ fn seal_record(
         "encrypted_payload_len disagrees with encrypt output",
     )?;
     Ok(payload.to_vec())
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    hex::decode(s).expect("valid hex in test vector")
 }
 
 struct InjectSharedSecret(&'static [u8]);
