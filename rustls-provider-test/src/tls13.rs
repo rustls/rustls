@@ -51,6 +51,7 @@ pub(crate) fn test_cipher_suite(
 
     if let Some(quic) = quic {
         check_quic(*quic, &aead)?;
+        check_quic_vectors(suite, *quic, &aead)?;
     }
 
     report
@@ -631,6 +632,199 @@ fn check_quic(alg: &dyn quic::Algorithm, aead: &BaselineAead) -> Result<(), Erro
         &*alg.header_protection_key(BaselineAead::key_from(&unhex(kat.hp_key))),
         &unhex(kat.sample),
         &unhex(kat.mask),
+    )
+}
+
+/// Check published QUIC vectors, which exercise rustls's QUIC key schedule over the suite's
+/// HKDF, packet protection and header protection together.
+fn check_quic_vectors(
+    suite: &'static Tls13CipherSuite,
+    quic: &dyn quic::Algorithm,
+    aead: &BaselineAead,
+) -> Result<(), Error> {
+    match aead {
+        BaselineAead::Aes128Gcm => {
+            for (version, header, protected) in [
+                (
+                    quic::Version::V1,
+                    "c1000000010008f067a5502a4262b50040750001",
+                    QUIC_V1_SERVER_INITIAL,
+                ),
+                (
+                    quic::Version::V2,
+                    "d16b3343cf0008f067a5502a4262b50040750001",
+                    QUIC_V2_SERVER_INITIAL,
+                ),
+            ] {
+                check_quic_initial(suite, version, &unhex(header), &unhex(protected))?;
+            }
+            check_quic_multipath(suite, quic)
+        }
+        BaselineAead::Chacha20Poly1305 => {
+            for (version, protected) in [
+                (
+                    quic::Version::V1,
+                    "4cfe4189655e5cd55c41f69080575d7999c25a5bfb",
+                ),
+                (
+                    quic::Version::V2,
+                    "5558b1c60ae7b6b932bc27d786f4bc2bb20f2162ba",
+                ),
+            ] {
+                check_quic_short_packet(suite, quic, version, &unhex(protected))?;
+            }
+            Ok(())
+        }
+        BaselineAead::Aes256Gcm => Ok(()),
+    }
+}
+
+/// The server's initial packet from RFC 9001 appendix A.3, as protected for QUIC v1.
+///
+/// This was computed with Python's `cryptography` package, which reproduces both this
+/// appendix and [`QUIC_V2_SERVER_INITIAL`].
+const QUIC_V1_SERVER_INITIAL: &str = "cf000000010008f067a5502a4262b5004075c0d95a482cd0991cd25b0aac406a5816b6394100f37a1c69797554780bb38cc5a99f5ede4cf73c3ec2493a1839b3dbcba3f6ea46c5b7684df3548e7ddeb9c3bf9c73cc3f3bded74b562bfb19fb84022f8ef4cdd93795d77d06edbb7aaf2f58891850abbdca3d20398c276456cbc42158407dd074ee";
+
+/// The server's initial packet from RFC 9369 appendix A.3.
+const QUIC_V2_SERVER_INITIAL: &str = "dc6b3343cf0008f067a5502a4262b5004075d92faaf16f05d8a4398c47089698baeea26b91eb761d9b89237bbf87263017915358230035f7fd3945d88965cf17f9af6e16886c61bfc703106fbaf3cb4cfa52382dd16a393e42757507698075b2c984c707f0a0812d8cd5a6881eaf21ceda98f4bd23f6fe1a3e2c43edd9ce7ca84bed8521e2e140";
+
+/// The server's initial payload, shared by RFC 9001 and RFC 9369 appendix A.3.
+const QUIC_SERVER_INITIAL_PAYLOAD: &str = "02000000000600405a020000560303eefce7f7b37ba1d1632e96677825ddf73988cfc79825df566dc5430b9a045a1200130100002e00330024001d00209d3c940d89690b84d08a60993c144eca684d1081287c834d5311bcf32bb9da1a002b00020304";
+
+/// Protect the server's initial packet, and check the client can remove that protection.
+fn check_quic_initial(
+    suite: &'static Tls13CipherSuite,
+    version: quic::Version,
+    header: &[u8],
+    expected: &[u8],
+) -> Result<(), Error> {
+    let quic_suite = quic::Suite::try_from(suite)
+        .map_err(|_| Error::from_string("QUIC suite construction failed".to_owned()))?;
+    let client_dcid = [0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08];
+    let packet_number = 1;
+    let pn_len = 2;
+    let payload = unhex(QUIC_SERVER_INITIAL_PAYLOAD);
+
+    let server = quic::Keys::initial(version, quic_suite, &client_dcid, quic::Side::Server);
+    let mut sealed = payload.clone();
+    let tag = server
+        .local
+        .packet
+        .encrypt_in_place(packet_number, header, &mut sealed, None)
+        .map_err(|err| Error::from_rustls(err, "QUIC initial packet encrypt failed"))?;
+    sealed.extend_from_slice(tag.as_ref());
+
+    let mut protected_header = header.to_vec();
+    let (first, rest) = protected_header.split_at_mut(1);
+    let pn_offset = rest.len() - pn_len;
+    let sample_offset = 4 - pn_len;
+    server
+        .local
+        .header
+        .encrypt_in_place(
+            &sealed[sample_offset..sample_offset + 16],
+            &mut first[0],
+            &mut rest[pn_offset..],
+        )
+        .map_err(|err| Error::from_rustls(err, "QUIC initial header protection failed"))?;
+
+    let packet = [&protected_header[..], &sealed[..]].concat();
+    Error::assert_eq(
+        packet.as_slice(),
+        expected,
+        &format!("QUIC {version:?} server initial packet is wrong"),
+    )?;
+
+    let client = quic::Keys::initial(version, quic_suite, &client_dcid, quic::Side::Client);
+    let (header_part, body) = packet.split_at(header.len());
+    let mut unprotected_header = header_part.to_vec();
+    let (first, rest) = unprotected_header.split_at_mut(1);
+    client
+        .remote
+        .header
+        .decrypt_in_place(
+            &body[sample_offset..sample_offset + 16],
+            &mut first[0],
+            &mut rest[pn_offset..],
+        )
+        .map_err(|err| Error::from_rustls(err, "QUIC initial header unprotection failed"))?;
+    Error::assert_eq(
+        unprotected_header.as_slice(),
+        header,
+        &format!("QUIC {version:?} initial header unprotection is wrong"),
+    )?;
+
+    let mut body = body.to_vec();
+    let opened = client
+        .remote
+        .packet
+        .decrypt_in_place(packet_number, header, &mut body, None)
+        .map_err(|err| Error::from_rustls(err, "QUIC initial packet decrypt failed"))?;
+    Error::assert_eq(
+        opened,
+        payload.as_slice(),
+        &format!("QUIC {version:?} initial packet decrypt is wrong"),
+    )
+}
+
+/// Protect the short-header packet from RFC 9001 appendix A.5, or RFC 9369 appendix A.5.
+fn check_quic_short_packet(
+    suite: &Tls13CipherSuite,
+    quic: &dyn quic::Algorithm,
+    version: quic::Version,
+    expected: &[u8],
+) -> Result<(), Error> {
+    let secret = OkmBlock::new(&unhex(
+        "9ac312a7f877468ebe69422748ad00a15443f18203a07d6060f688f30f21632b",
+    ));
+    let builder = quic::KeyBuilder::new(&secret, version, quic, suite.hkdf_provider);
+    let packet_number = 654360564;
+    let header = [0x42, 0x00, 0xbf, 0xf4];
+    let payload = [0x01];
+
+    let mut packet = payload.to_vec();
+    let tag = builder
+        .packet_key()
+        .encrypt_in_place(packet_number, &header, &mut packet, None)
+        .map_err(|err| Error::from_rustls(err, "QUIC short packet encrypt failed"))?;
+    packet.extend_from_slice(tag.as_ref());
+
+    let mut protected_header = header;
+    let (first, rest) = protected_header.split_at_mut(1);
+    builder
+        .header_protection_key()
+        .encrypt_in_place(&packet[1..17], &mut first[0], rest)
+        .map_err(|err| Error::from_rustls(err, "QUIC short packet header protection failed"))?;
+
+    Error::assert_eq(
+        [&protected_header[..], &packet[..]]
+            .concat()
+            .as_slice(),
+        expected,
+        &format!("QUIC {version:?} short packet is wrong"),
+    )
+}
+
+/// Check the multipath packet protection known answer from picoquic's `multipath_aead_test`.
+///
+/// See <https://github.com/private-octopus/picoquic/blob/be0d99e6d4f8759cb7920425351c06a1c6f4a958/picoquictest/multipath_test.c#L1537-L1606>.
+/// The secret's 26th byte really is 35.
+fn check_quic_multipath(suite: &Tls13CipherSuite, quic: &dyn quic::Algorithm) -> Result<(), Error> {
+    let secret = OkmBlock::new(&unhex(
+        "000102030405060708090a0b0c0d0e0f101112131415161718231a1b1c1d1e1f",
+    ));
+    let key =
+        quic::KeyBuilder::new(&secret, quic::Version::V1, quic, suite.hkdf_provider).packet_key();
+    let payload = b"The quick brown fox jumps over the lazy dog";
+    let mut sealed = payload.to_vec();
+    let tag = key
+        .encrypt_in_place(12345, b"This is a test", &mut sealed, Some(2))
+        .map_err(|err| Error::from_rustls(err, "QUIC multipath packet encrypt failed"))?;
+    sealed.extend_from_slice(tag.as_ref());
+    Error::assert_eq(
+        sealed.as_slice(),
+        unhex("7b8be8348819c98ffa595727253f00d2dce3ba8cb7fb0dcb0674cc64a6402bb9ae55d4a3f28d18a63ee4bb89f81f987ef0974f33fd822b72adeafe").as_slice(),
+        "QUIC multipath packet encrypt gave wrong output",
     )
 }
 
