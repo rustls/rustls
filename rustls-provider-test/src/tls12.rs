@@ -9,7 +9,9 @@ use rustls::crypto::{
 use rustls::enums::{ContentType, ProtocolVersion};
 use rustls::{CipherSuiteCommon, SupportedCipherSuite, Tls12CipherSuite};
 
-use super::{BaselineAead, Error, Report, ReportItem, for_each_plaintext_shape, seal_record};
+use super::{
+    BaselineAead, Error, Report, ReportItem, for_each_plaintext_shape, seal_record, unhex,
+};
 use crate::InjectSharedSecret;
 
 pub(crate) fn test_cipher_suite(
@@ -261,8 +263,9 @@ fn check_aead(alg: &dyn Tls12AeadAlgorithm, baseline: BaselineAead) -> Result<()
     // `decrypter()`, leaving the type and version intact.  Sequence numbers are presented
     // in strictly increasing order, since a sealing implementation may be stateful and
     // reject reuse or rewind.
-    let plaintext = b"the quick brown fox jumps over the lazy dog";
+    let plaintext = RECORD_PLAINTEXT;
     let mut seq = 0;
+    let mut explicit_nonces = Vec::new();
     for_each_plaintext_shape(plaintext, |what, payload| {
         let mut buffer = seal_record(
             &mut *encrypter,
@@ -274,6 +277,7 @@ fn check_aead(alg: &dyn Tls12AeadAlgorithm, baseline: BaselineAead) -> Result<()
             seq,
             ContentType::ApplicationData,
         )?;
+        explicit_nonces.push(buffer[..shape.explicit_nonce_len].to_vec());
         let opened = decrypter
             .decrypt(
                 Record::new(
@@ -288,7 +292,7 @@ fn check_aead(alg: &dyn Tls12AeadAlgorithm, baseline: BaselineAead) -> Result<()
             })?;
         Error::assert_eq(
             opened.payload,
-            &plaintext[..],
+            plaintext,
             &format!("decrypt did not round-trip {what}"),
         )?;
         Error::assert_eq(
@@ -304,6 +308,40 @@ fn check_aead(alg: &dyn Tls12AeadAlgorithm, baseline: BaselineAead) -> Result<()
         seq += 1;
         Ok(())
     })?;
+
+    if shape.explicit_nonce_len > 0 {
+        for (i, nonce) in explicit_nonces.iter().enumerate() {
+            Error::assert(
+                !explicit_nonces[..i].contains(nonce),
+                &format!("encrypt reused explicit nonce {nonce:02x?} at seq {i}"),
+            )?;
+        }
+    }
+
+    for (kat_seq, record) in record_kats(&baseline) {
+        let mut buffer = record;
+        let opened = alg
+            .decrypter(baseline.aead_key(), &write_iv)
+            .decrypt(
+                Record::new(
+                    ContentType::ApplicationData,
+                    EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
+                    InboundOpaque(&mut buffer),
+                ),
+                kat_seq,
+            )
+            .map_err(|err| {
+                Error::from_rustls(
+                    err,
+                    &format!("decrypt of known answer at seq {kat_seq} failed"),
+                )
+            })?;
+        Error::assert_eq(
+            opened.payload,
+            plaintext,
+            &format!("decrypt of known answer at seq {kat_seq} gave wrong plaintext"),
+        )?;
+    }
 
     // The negative cases use fresh keys so that each is exercised at its natural sequence
     // number, and seal a single seq-0 record to corrupt.
@@ -372,6 +410,34 @@ fn check_aead(alg: &dyn Tls12AeadAlgorithm, baseline: BaselineAead) -> Result<()
 
     Ok(())
 }
+
+/// Known answer record payloads, without their headers, as `(seq, payload)`.
+///
+/// Each protects [`RECORD_PLAINTEXT`] as application data under the baseline's test key
+/// and a fixed IV of `0x5c` bytes.  The GCM records carry explicit nonces unrelated to
+/// their sequence numbers and to the explicit nonce given to `encrypter()`, so a decrypter
+/// must take the nonce from the wire.  Together with a round trip through the same
+/// decrypter, and distinct explicit nonces across records, this means the encrypter cannot
+/// reuse a nonce under one key.  These were computed with Python's `cryptography` package.
+fn record_kats(aead: &BaselineAead) -> [(u64, Vec<u8>); 2] {
+    let (first, second) = match aead {
+        BaselineAead::Aes128Gcm => (
+            "010203040506070892bd094663a25f37211c08a27f53ca2af89879150c51f8767256db95e603a2e1349184367c6f42fdd054a7be8bf6ef7537116cf88792d61ab04292",
+            "f0e1d2c3b4a596876bb7fe90fff4cf1fc4ce7e71c5f338889786ec39520507a1b72a9a7de205868abef6922f0195865b9c59d8c5c92701a78c9decb5eba9002e3a7df8",
+        ),
+        BaselineAead::Aes256Gcm => (
+            "0102030405060708f65dfe098ec285f6263a34eff0fa6286ac258dc8196eecbd6e20f24c26560c6a6878f53a91a0856eb544cd976c8598749886eb002e8f720346ada7",
+            "f0e1d2c3b4a59687d0cad66558db0488ebe24fef7985fe98aad327e1a57e37dbfaff061d71de6ba48211ed421bb935cc9058506a61daf580e507a147ff8673b12d6db6",
+        ),
+        BaselineAead::Chacha20Poly1305 => (
+            "2c82c9dedd2fa7f9009d3f6ea5765c1a0b45e54e635e4b534f92d7229fd0945a3bb43f4c562e17d7790a36d0943df9365df897a9f9207a6e2160bc",
+            "a208563802c8d0e6ec02212f8e3f4d0444dc8ac13636325de5357f7163bd0d69ade8687b22cd0a527cb987e476cabf87dea21d0a8d777a3fbf563d",
+        ),
+    };
+    [(3, unhex(first)), (4, unhex(second))]
+}
+
+const RECORD_PLAINTEXT: &[u8] = b"the quick brown fox jumps over the lazy dog";
 
 /// Check records sealed by `sealer` are opened by `opener`.
 fn check_interop(
