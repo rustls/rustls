@@ -1870,7 +1870,7 @@ dependencies = [
 
 [[package]]
 name = "rustls-provider-test"
-version = "0.1.0"
+version = "0.24.0-dev.3"
 dependencies = [
  "hex",
  "rustls 0.24.0-dev.3",
