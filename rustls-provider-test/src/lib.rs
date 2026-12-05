@@ -1,9 +1,12 @@
 use core::fmt;
+use core::panic::Location;
 
 use rustls::SupportedCipherSuite;
 use rustls::crypto::kx::SupportedKxGroup;
 use rustls::crypto::{CryptoProvider, SecureRandom, SignatureScheme};
 use rustls::pki_types::SignatureVerificationAlgorithm;
+
+mod hash;
 
 /// Tests the `CryptoProvider` `under_test`, using `reference` for some tests
 ///
@@ -32,6 +35,16 @@ pub fn test(under_test: &CryptoProvider, _reference: &CryptoProvider) -> Result<
     } = under_test;
 
     let mut r = Report::default();
+
+    let tls12_hashes = tls12_cipher_suites
+        .iter()
+        .map(|cs| cs.common.hash_provider);
+    let tls13_hashes = tls13_cipher_suites
+        .iter()
+        .map(|cs| cs.common.hash_provider);
+    for h in tls12_hashes.chain(tls13_hashes) {
+        hash::test(h)?;
+    }
 
     for cs in tls12_cipher_suites.as_ref() {
         r.untested
@@ -165,6 +178,17 @@ impl Error {
         Self {
             rustls_error: Some(err),
             message: why.to_owned(),
+        }
+    }
+
+    #[track_caller]
+    fn assert_eq<T: PartialEq + fmt::Debug>(a: T, b: T, why: &str) -> Result<(), Self> {
+        match a == b {
+            true => Ok(()),
+            false => Err(Self::from(format!(
+                "{why}: {a:?} != {b:?} at {}",
+                Location::caller()
+            ))),
         }
     }
 }
