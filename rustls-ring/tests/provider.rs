@@ -1,0 +1,12 @@
+#[test]
+fn provider() {
+    match rustls_provider_test::test(rustls_ring::DEFAULT_PROVIDER) {
+        Ok(report) => {
+            std::println!("{report}");
+        }
+        Err(err) => {
+            std::println!("{err}");
+            panic!("{err:?}");
+        }
+    }
+}
