@@ -9,6 +9,7 @@ use rustls::pki_types::SignatureVerificationAlgorithm;
 use rustls::{ConnectionTrafficSecrets, SupportedCipherSuite};
 
 mod hash;
+mod kx;
 mod tls12;
 mod tls13;
 
@@ -59,8 +60,7 @@ pub fn test(under_test: &CryptoProvider, reference: &CryptoProvider) -> Result<R
     }
 
     for kxg in kx_groups.as_ref() {
-        r.untested
-            .push(ReportItem::KeyExchangeGroup(*kxg));
+        kx::test_group(&mut r, *kxg, kx_groups, reference)?;
     }
 
     let mapped = signature_verification_algorithms
