@@ -415,20 +415,12 @@ fn all_benchmarks() -> anyhow::Result<BTreeSet<Benchmark>> {
 fn all_benchmarks_params() -> Vec<BenchmarkParams> {
     let mut all = Vec::new();
 
-    for (provider, ticketer, provider_name, warm_up) in [
-        (
-            derandomize(rustls_ring::DEFAULT_PROVIDER),
-            &(ring_ticketer as fn() -> Arc<dyn TicketProducer>),
-            "ring",
-            None,
-        ),
-        (
-            derandomize(rustls_aws_lc_rs::DEFAULT_PROVIDER),
-            &(aws_lc_rs_ticketer as fn() -> Arc<dyn TicketProducer>),
-            "aws_lc_rs",
-            Some(warm_up_aws_lc_rs as fn()),
-        ),
-    ] {
+    for (provider, ticketer, provider_name, warm_up) in [(
+        derandomize(rustls_aws_lc_rs::DEFAULT_PROVIDER),
+        &(aws_lc_rs_ticketer as fn() -> Arc<dyn TicketProducer>),
+        "aws_lc_rs",
+        Some(warm_up_aws_lc_rs as fn()),
+    )] {
         for (key_type, suite_name, name) in [
             (
                 KeyType::Rsa2048,
@@ -496,13 +488,6 @@ fn all_benchmarks_params() -> Vec<BenchmarkParams> {
     ));
 
     all
-}
-
-fn ring_ticketer() -> Arc<dyn TicketProducer> {
-    rustls_ring::DEFAULT_PROVIDER
-        .ticketer_factory
-        .ticketer()
-        .unwrap()
 }
 
 fn aws_lc_rs_ticketer() -> Arc<dyn TicketProducer> {

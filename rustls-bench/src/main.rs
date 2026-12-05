@@ -1207,8 +1207,6 @@ enum Provider {
     AwsLcRsFips,
     #[cfg(feature = "graviola")]
     Graviola,
-    #[cfg(feature = "ring")]
-    Ring,
     #[value(skip)]
     _None, // prevents this enum being uninhabited when built with no features
 }
@@ -1222,8 +1220,6 @@ impl Provider {
             Self::AwsLcRsFips => rustls_aws_lc_rs::DEFAULT_FIPS_PROVIDER,
             #[cfg(feature = "graviola")]
             Self::Graviola => rustls_graviola::default_provider(),
-            #[cfg(feature = "ring")]
-            Self::Ring => rustls_ring::DEFAULT_PROVIDER,
             Self::_None => unreachable!(),
         }
     }
@@ -1268,9 +1264,6 @@ impl Provider {
 
         #[cfg(feature = "graviola")]
         available.push(Self::Graviola);
-
-        #[cfg(feature = "ring")]
-        available.push(Self::Ring);
 
         match available[..] {
             [] => panic!("no providers available in this build"),

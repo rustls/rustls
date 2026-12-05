@@ -10,9 +10,6 @@
     "*-RSA_WITH_AES_128_GCM_SHA256-*": "no rsa kem",
     "*-RSA_WITH_AES_256_CBC_SHA-*": "no rsa kem",
     "*-RSA_WITH_AES_256_GCM_SHA384-*": "no rsa kem",
-#if defined(RING)
-    "*-ML-DSA-*": "no ML-DSA verification support in *ring*",
-#endif
     "*-Sign-RSA_PKCS1_SHA1-*": "no sha1",
     "*-SignDefault-RSA_PKCS1_SHA1-*": "no sha1",
     "*-TLS1": "we only support >=TLS1.2",
@@ -120,10 +117,7 @@
     "TwoMLKEMs": "we only include a share for the first configured group",
     "VerifyPreferences-Enforced": "we validate but don't actually implement -verify-prefs",
     "VerifyPreferences-NoCommonAlgorithms": "we validate but don't actually implement -verify-prefs",
-#if defined(RING)
-    "TLS-ECH-*": "*ring* has no HPKE provider for ECH",
-    "AllExtensions-Client-Permute-ECH-HelloRetryRequest-TLS-TLS13": "requires ECH",
-#elif defined(AWS_LC_RS) && defined(FIPS)
+#if defined(AWS_LC_RS) && defined(FIPS)
     "TLS-ECH-*": "ECH test suites use non-FIPS approved algos",
 #else
     "TLS-ECH-Client-NoSupportedConfigs": "we don't fallback to TLS w/o ECH for no supported configs",
@@ -150,11 +144,6 @@
 #ifndef AWS_LC_RS
     "PostQuantumEnabledByDefaultForAServer": "*ring* has no ML-KEM",
     "PostQuantumEnabledByDefaultInClients": "*ring* has no ML-KEM",
-#endif
-
-#ifdef RING
-    "*-ECDSA_P521_SHA512-*": "no p521 signatures/verification",
-    "MaxSendFragment-TLS13-TooLarge": "due to no ML-KEM, and thanks to an impedance mismatch between the OpenSSL API that bogo tests, this test can't pass",
 #endif
 
 #if defined(AWS_LC_RS) && defined(FIPS)
