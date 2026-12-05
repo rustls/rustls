@@ -45,6 +45,7 @@ pub(crate) fn test_cipher_suite(
         _ => unreachable!(),
     }
     check_hmac(*hkdf_provider, hash)?;
+    check_hkdf_cases(*hkdf_provider, hash)?;
 
     check_aead(*aead_alg, &aead)?;
 
@@ -156,6 +157,75 @@ fn check_hkdf(hkdf: &dyn Hkdf, kat: &HkdfKat) -> Result<(), Error> {
         )?;
     }
 
+    Ok(())
+}
+
+/// Further HKDF known answers.
+///
+/// These cover salt, IKM, info and output spanning several hash blocks, an empty salt and
+/// info, and an absent salt.  The first two take their inputs from RFC 5869 test cases 2
+/// and 3, whose SHA-256 answers are the published ones.  The others were computed with
+/// Python's `hmac` module.
+struct HkdfCase {
+    name: &'static str,
+    salt: Option<Vec<u8>>,
+    ikm: Vec<u8>,
+    info: Vec<u8>,
+    sha256: &'static str,
+    sha384: &'static str,
+}
+
+fn hkdf_cases() -> [HkdfCase; 3] {
+    [
+        HkdfCase {
+            name: "RFC 5869 test case 2",
+            salt: Some((0x60..=0xaf).collect()),
+            ikm: (0x00..=0x4f).collect(),
+            info: (0xb0..=0xff).collect(),
+            sha256: "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87",
+            sha384: "484ca052b8cc724fd1c4ec64d57b4e818c7e25a8e0f4569ed72a6a05fe0649eebf69f8d5c832856bf4e4fbc17967d54975324a94987f7f41835817d8994fdbd6f4c09c5500dca24a56222fea53d8967a8b2e",
+        },
+        HkdfCase {
+            name: "RFC 5869 test case 3",
+            salt: Some(Vec::new()),
+            ikm: vec![0x0b; 22],
+            info: Vec::new(),
+            sha256: "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
+            sha384: "c8c96e710f89b0d7990bca68bcdec8cf854062e54c73a7abc743fade9b242daacc1cea5670415b52849c",
+        },
+        HkdfCase {
+            name: "an absent salt",
+            salt: None,
+            ikm: vec![0x0b; 40],
+            info: b"hello".to_vec(),
+            sha256: "17fd36c2b9c46c5be870979e505ffeab95720ff4eb9bffcd1271a1997cb38e03dba97914b0d7151e1fe909f28cdf5650f74424e93dbbf6e6271e56694039dcf287fd4174be7f2bcefa648f3c7a59dd11786189890ba9e00bf7909818398fa303",
+            sha384: "d545dd3aff5b1946d486fdb8d8882ee01cc1a548b60575e4d75d0f5f2340ee6c9e7c65d0ee79dbb2071d66a550c48aa393868b7c69416b3e614498b8c2fc8282aecd46cfb147dcd0690d19ade66c70fe879204b6822d977e46804ce57672b4b8",
+        },
+    ]
+}
+
+fn check_hkdf_cases(hkdf: &dyn Hkdf, hash: HashAlgorithm) -> Result<(), Error> {
+    for case in hkdf_cases() {
+        let expected = unhex(match hash {
+            HashAlgorithm::SHA256 => case.sha256,
+            _ => case.sha384,
+        });
+        let expander = hkdf.extract_from_secret(case.salt.as_deref(), &case.ikm);
+        let (head, tail) = case.info.split_at(case.info.len() / 2);
+        for info in [&[&case.info[..]][..], &[head, tail][..]] {
+            let mut output = vec![0u8; expected.len()];
+            expander
+                .expand_slice(info, &mut output)
+                .map_err(|_| {
+                    Error::from_string(format!("HKDF expand_slice failed for {}", case.name))
+                })?;
+            Error::assert_eq(
+                output.as_slice(),
+                expected.as_slice(),
+                &format!("HKDF gave wrong output for {}", case.name),
+            )?;
+        }
+    }
     Ok(())
 }
 
