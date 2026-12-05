@@ -415,22 +415,6 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> Sealer<KEY_SIZE, KDF_SIZE> {
         let key_schedule = suite.key_schedule(shared_secret, info)?;
         Ok((enc, Self { key_schedule }))
     }
-
-    /// A **test only** constructor that uses a pre-specified ephemeral agreement private key
-    /// instead of one that is randomly generated.
-    #[cfg(test)]
-    fn test_only_new(
-        suite: &HpkeAwsLcRs<KEY_SIZE, KDF_SIZE>,
-        info: &[u8],
-        pub_key: &HpkePublicKey,
-        sk_e: &[u8],
-    ) -> Result<(EncapsulatedSecret, Self), Error> {
-        let (shared_secret, enc) = suite
-            .dh_kem
-            .test_only_encap(pub_key, sk_e)?;
-        let key_schedule = suite.key_schedule(shared_secret, info)?;
-        Ok((enc, Self { key_schedule }))
-    }
 }
 
 impl<const KEY_SIZE: usize, const KDF_SIZE: usize> HpkeSealer for Sealer<KEY_SIZE, KDF_SIZE> {
@@ -555,20 +539,6 @@ impl<const KDF_SIZE: usize> DhKem<KDF_SIZE> {
         self.encap_impl(recipient, sk_e)
     }
 
-    /// A test-only encap operation that uses a fixed `test_only_ske` instead of generating
-    /// one randomly.
-    #[cfg(test)]
-    fn test_only_encap(
-        &self,
-        recipient: &HpkePublicKey,
-        test_only_ske: &[u8],
-    ) -> Result<(KemSharedSecret<KDF_SIZE>, EncapsulatedSecret), Error> {
-        // For test contexts only, we accept a static sk_e as an argument.
-        let sk_e = agreement::PrivateKey::from_private_key(self.agreement_algorithm, test_only_ske)
-            .map_err(key_rejected_err)?;
-        self.encap_impl(recipient, sk_e)
-    }
-
     fn encap_impl(
         &self,
         recipient: &HpkePublicKey,
@@ -646,20 +616,6 @@ impl<const KDF_SIZE: usize> DhKem<KDF_SIZE> {
         .map_err(unspecified_err)?;
 
         Ok(KemSharedSecret(shared_secret))
-    }
-
-    /// A test-only operation computing the public key corresponding to `recipient`.
-    #[cfg(test)]
-    fn test_only_public_key(&self, recipient: &HpkePrivateKey) -> Result<HpkePublicKey, Error> {
-        let sk_r = agreement::PrivateKey::from_private_key(
-            self.agreement_algorithm,
-            recipient.secret_bytes(),
-        )
-        .map_err(key_rejected_err)?;
-        let pk_rm = sk_r
-            .compute_public_key()
-            .map_err(unspecified_err)?;
-        Ok(HpkePublicKey(pk_rm.as_ref().to_vec()))
     }
 
     /// See [RFC 9180 §4.1 "DH-Based KEM (DHKEM)"][0].

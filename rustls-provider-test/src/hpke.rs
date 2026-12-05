@@ -55,6 +55,9 @@ impl Report {
 
             check_round_trip(*hpke, *hpke, "itself")?;
             check_rejections(*hpke)?;
+            if suite.kem == HpkeKem::DHKEM_X25519_HKDF_SHA256 {
+                check_x25519_high_bit(*hpke)?;
+            }
             if let Some(other) = reference
                 .iter()
                 .find(|r| r.suite() == suite)
@@ -337,6 +340,34 @@ fn check_round_trip(sealer: &dyn Hpke, opener: &dyn Hpke, what: &str) -> Result<
         )?;
     }
     Ok(())
+}
+
+/// Check an X25519 suite either rejects a recipient public key with its high bit set, or
+/// treats it as the same key.
+///
+/// RFC 7748 has X25519 ignore that bit, but a recipient never sets it in its own key, so
+/// a sender may reasonably refuse such an encoding.
+fn check_x25519_high_bit(hpke: &dyn Hpke) -> Result<(), Error> {
+    let suite = hpke.suite();
+    let info = b"rustls-provider-test";
+    let (pk, sk) = hpke
+        .generate_key_pair()
+        .map_err(|err| Error::from_rustls(err, &format!("{suite:?} generate_key_pair failed")))?;
+    let mut high_bit = pk.0;
+    if let Some(last) = high_bit.last_mut() {
+        *last |= 0x80;
+    }
+
+    let Ok((enc, ct)) = hpke.seal(info, b"aad", b"message", &HpkePublicKey(high_bit)) else {
+        return Ok(());
+    };
+    Error::assert_eq(
+        hpke.open(&enc, info, b"aad", &ct, &sk)
+            .ok()
+            .as_deref(),
+        Some(&b"message"[..]),
+        &format!("{suite:?} accepted a public key with its high bit set as a different key"),
+    )
 }
 
 /// Check `hpke` rejects bad keys and messages, and that a failed open does not consume a
