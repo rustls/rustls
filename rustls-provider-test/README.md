@@ -1,4 +1,8 @@
 # Rustls Provider Tests
 
-This crate is an unpublished workspace crate that holds integration tests for different cryptography providers
-and associated machinery. We add tests here to avoid taking heavy dependencies on the main rustls crate.
+Conformance tests for [rustls](https://github.com/rustls/rustls) cryptography providers.
+
+Call `rustls_provider_test::test()` from an integration test in your provider crate,
+passing your `CryptoProvider` under test and a reference provider. It runs known-answer
+tests against your provider, and checks it interoperates with the reference provider
+in both directions.

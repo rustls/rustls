@@ -265,6 +265,7 @@ jobs:
             cargo doc --locked --all-features --no-deps --document-private-items --package rustls-util
             cargo doc --locked --all-features --no-deps --document-private-items --package rustls-aws-lc-rs
             cargo doc --locked --all-features --no-deps --document-private-items --package rustls-post-quantum
+            cargo doc --locked --all-features --no-deps --document-private-items --package rustls-provider-test
         env:
           RUSTDOCFLAGS: -Dwarnings
 
