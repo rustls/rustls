@@ -141,6 +141,8 @@ impl TryFrom<CipherSuite> for Decomposition {
     }
 }
 
+/// The `new_secret` answer spans several `P_hash` iterations, and was computed with
+/// Python's `hmac` module.
 fn check_prf_sha256(prf: &dyn Prf) -> Result<(), Error> {
     let mut output = [0u8; 48];
 
@@ -163,13 +165,19 @@ fn check_prf_sha256(prf: &dyn Prf) -> Result<(), Error> {
           \x32\x9b\x52\xd4\xe6\x1e\xdb\x5a\x6b\x30\x17\x91\xe9\x0d\x35\xc9\xc9\xa4\x6b\x4e\x14\xba\xf9\xaf",
         "wrong TLS1.2 PRF-SHA256 output")?;
 
+    let mut long = [0u8; 148];
     prf.new_secret(&[0u8; 48])
-        .prf(&mut output, b"label", b"seed");
-    Error::assert_eq(output[0], 0x2c, "wrong TLS1.2 PRF-SHA256 output")?;
+        .prf(&mut long, b"label", b"seed");
+    Error::assert_eq(
+        &long[..],
+        unhex("2c4e19498552de4a6065d3ba705902a39986d73fb7bd792a6ea28568e46e5110fd9fa6a784a5add593d190c6c78886adb16a45733a03b8e6b3dae4f8fb725ee1d7bbddaa07e0a75a60ad6163b6b4884ff412ec4640303ddef7fd1c8ad365465a827f33785ca316addd13b9628163fe18cd2ff95309add0857430026045cab1ee5cf3b8b883f7e6a05791b140c5da7963a650d666").as_slice(),
+        "wrong TLS1.2 PRF-SHA256 output from new_secret")?;
 
     Ok(())
 }
 
+/// The `new_secret` answer spans several `P_hash` iterations, and was computed with
+/// Python's `hmac` module.
 fn check_prf_sha384(prf: &dyn Prf) -> Result<(), Error> {
     let mut output = [0u8; 48];
 
@@ -192,9 +200,13 @@ fn check_prf_sha384(prf: &dyn Prf) -> Result<(), Error> {
           \xd7\x94\x21\x07\xe8\x1c\x83\xcd\xe9\xca\x0f\xaa\x60\xbe\x9f\xe3\x4f\x82\xb1\x23\x3c\x91\x46\xa0",
         "wrong TLS1.2 PRF-SHA384 output")?;
 
+    let mut long = [0u8; 148];
     prf.new_secret(&[0u8; 48])
-        .prf(&mut output, b"label", b"seed");
-    Error::assert_eq(output[0], 0xad, "wrong TLS1.2 PRF-SHA384 output")?;
+        .prf(&mut long, b"label", b"seed");
+    Error::assert_eq(
+        &long[..],
+        unhex("ad0e0a0fddd6b1409957d8bb102995be6387ff9280ea16eef08ff578cb57bebd030e78d82ef528ed1587b5124dcda52aa1b45a6ed4c594c5e25937bae29e4782f9a8e3abf29ee6347d38b63fa0d91b8927b55977dfc9900d9b251c103653c5a8dd8a4f1a4a852bb4d7669980905e0f6d02108d6eb88b8f0fee954b82486d80e78efdc9570952c7774f4bc20786c298f04d69c3a1").as_slice(),
+        "wrong TLS1.2 PRF-SHA384 output from new_secret")?;
 
     Ok(())
 }
