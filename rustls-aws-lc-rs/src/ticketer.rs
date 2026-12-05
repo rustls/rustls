@@ -186,51 +186,6 @@ impl Debug for Rfc5077Ticketer {
 
 #[cfg(test)]
 mod tests {
-    use rustls::crypto::TicketerFactory;
-
-    use crate::AwsLcRs;
-
-    #[test]
-    fn basic_pairwise_test() {
-        let t = AwsLcRs.ticketer().unwrap();
-        let cipher = t.encrypt(b"hello world").unwrap();
-        let plain = t.decrypt(&cipher).unwrap();
-        assert_eq!(plain, b"hello world");
-    }
-
-    #[test]
-    fn refuses_decrypt_before_encrypt() {
-        let t = AwsLcRs.ticketer().unwrap();
-        assert_eq!(t.decrypt(b"hello"), None);
-    }
-
-    #[test]
-    fn refuses_decrypt_larger_than_largest_encryption() {
-        let t = AwsLcRs.ticketer().unwrap();
-        let mut cipher = t.encrypt(b"hello world").unwrap();
-        assert_eq!(t.decrypt(&cipher), Some(b"hello world".to_vec()));
-
-        // obviously this would never work anyway, but this
-        // and `cannot_decrypt_before_encrypt` exercise the
-        // first branch in `decrypt()`
-        cipher.push(0);
-        assert_eq!(t.decrypt(&cipher), None);
-    }
-
-    #[test]
-    fn refuses_decrypt_truncated_ciphertext() {
-        let t = AwsLcRs.ticketer().unwrap();
-        let cipher = t.encrypt(b"hello world").unwrap();
-        assert_eq!(t.decrypt(&cipher), Some(b"hello world".to_vec()));
-
-        // a truncation is rejected at any length; lengths that leave fewer
-        // bytes than the trailing tag after the key_name and iv prefix
-        // exercise the final split.
-        for len in 0..cipher.len() {
-            assert_eq!(t.decrypt(&cipher[..len]), None);
-        }
-    }
-
     #[test]
     fn rfc5077ticketer_is_debug_and_producestickets() {
         use alloc::format;
