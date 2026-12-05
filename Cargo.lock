@@ -274,7 +274,6 @@ dependencies = [
  "nix",
  "rustls 0.24.0-dev.3",
  "rustls-aws-lc-rs",
- "rustls-ring",
  "rustls-webpki 0.104.0-alpha.9",
  "tracing-subscriber",
 ]
@@ -1773,7 +1772,6 @@ dependencies = [
  "rustls 0.24.0-dev.3",
  "rustls-aws-lc-rs",
  "rustls-graviola",
- "rustls-ring",
  "rustls-test",
  "tikv-jemallocator",
 ]
@@ -1790,7 +1788,6 @@ dependencies = [
  "rustls 0.24.0-dev.3",
  "rustls-aws-lc-rs",
  "rustls-fuzzing-provider",
- "rustls-ring",
  "rustls-test",
 ]
 
@@ -1882,17 +1879,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustls-ring"
-version = "0.24.0-dev.3"
-dependencies = [
- "ring",
- "rustls 0.24.0-dev.3",
- "rustls-pki-types",
- "subtle",
- "zeroize",
-]
-
-[[package]]
 name = "rustls-test"
 version = "0.1.0"
 dependencies = [
@@ -1901,7 +1887,6 @@ dependencies = [
  "rustls 0.24.0-dev.3",
  "rustls-aws-lc-rs",
  "rustls-pki-types",
- "rustls-ring",
  "rustls-util",
  "rustls-webpki 0.104.0-alpha.9",
  "tracing",

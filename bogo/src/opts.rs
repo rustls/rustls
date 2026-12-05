@@ -101,7 +101,6 @@ impl Options {
             None | Some("aws-lc-rs") => SelectedProvider::AwsLcRs,
             #[cfg(feature = "fips")]
             Some("aws-lc-rs-fips") => SelectedProvider::AwsLcRsFips,
-            Some("ring") => SelectedProvider::Ring,
             Some(other) => panic!("unrecognized value for BOGO_SHIM_PROVIDER: {other:?}"),
         };
 
@@ -237,12 +236,9 @@ impl Options {
     pub(crate) fn provider(&self) -> CryptoProvider {
         let mut provider = self.provider.clone();
 
-        if !matches!(self.selected_provider, SelectedProvider::Ring)
-            && let Some(
-                SignatureScheme::ML_DSA_44
-                | SignatureScheme::ML_DSA_65
-                | SignatureScheme::ML_DSA_87,
-            ) = self.verify_prefs
+        if let Some(
+            SignatureScheme::ML_DSA_44 | SignatureScheme::ML_DSA_65 | SignatureScheme::ML_DSA_87,
+        ) = self.verify_prefs
         {
             // ML-DSA is disabled by default, enable for preferred verification scheme
             provider.signature_verification_algorithms = rustls_aws_lc_rs::SUPPORTED_SIG_ALGS;

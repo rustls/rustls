@@ -13,7 +13,6 @@ itertools = { workspace = true }
 rayon = { workspace = true }
 rustls = { path = "../rustls" }
 rustls-aws-lc-rs = { path = "../rustls-aws-lc-rs" }
-rustls-ring = { path = "../rustls-ring" }
 rustls-test = { workspace = true, default-features = false }
 rustls-fuzzing-provider = { workspace = true }
 

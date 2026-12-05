@@ -140,7 +140,6 @@ jobs:
         run: |
           cargo check --locked -p rustls
           cargo check --locked -p rustls-util
-          cargo check --locked -p rustls-ring
           cargo check --locked -p rustls-aws-lc-rs
           cargo check --locked -p rustls-post-quantum
 
@@ -154,14 +153,12 @@ jobs:
         run: |
           cargo test --locked -p rustls --no-default-features
           cargo test --locked -p rustls-util
-          cargo test --locked -p rustls-ring --no-default-features
           cargo test --locked -p rustls-aws-lc-rs --no-default-features --features aws-lc-sys
           cargo test --locked -p rustls-post-quantum
 
       - name: cargo test (debug; no default features; std)
         run: |
           cargo test --locked -p rustls --no-default-features --features std
-          cargo test --locked -p rustls-ring --no-default-features --features std
           cargo test --locked -p rustls-aws-lc-rs --no-default-features --features std --features aws-lc-sys
 
       - name: cargo test (release; no run)
@@ -184,12 +181,6 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: "stable"
-
-      - name: Run test suite (ring)
-        working-directory: bogo
-        run: ./runme
-        env:
-          BOGO_SHIM_PROVIDER: ring
 
       - name: Run test suite (aws-lc-rs)
         working-directory: bogo
@@ -242,9 +233,6 @@ jobs:
       - name: Install stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Smoke-test benchmark program (ring)
-        run: cargo run -p rustls-bench --profile=bench --locked --features ring -- --multiplier 0.1
-
       - name: Smoke-test benchmark program (aws-lc-rs)
         run: cargo run -p rustls-bench --profile=bench --locked --features aws-lc-rs -- --multiplier 0.1
 
@@ -275,7 +263,6 @@ jobs:
         run: |
             cargo doc --locked --all-features --no-deps --document-private-items --package rustls
             cargo doc --locked --all-features --no-deps --document-private-items --package rustls-util
-            cargo doc --locked --all-features --no-deps --document-private-items --package rustls-ring
             cargo doc --locked --all-features --no-deps --document-private-items --package rustls-aws-lc-rs
             cargo doc --locked --all-features --no-deps --document-private-items --package rustls-post-quantum
         env:

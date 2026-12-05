@@ -634,7 +634,6 @@ enum SelectedProvider {
     AwsLcRs,
     #[cfg_attr(not(feature = "fips"), allow(dead_code))]
     AwsLcRsFips,
-    Ring,
 }
 
 impl SelectedProvider {
@@ -653,22 +652,12 @@ impl SelectedProvider {
                     ..rustls_aws_lc_rs::DEFAULT_PROVIDER
                 }
             }
-
-            Self::Ring => CryptoProvider {
-                kx_groups: Cow::Owned(vec![
-                    rustls_ring::kx_group::X25519,
-                    rustls_ring::kx_group::SECP256R1,
-                    rustls_ring::kx_group::SECP384R1,
-                ]),
-                ..rustls_ring::DEFAULT_PROVIDER
-            },
         }
     }
 
     fn supports_ech(&self) -> bool {
         match *self {
             Self::AwsLcRs | Self::AwsLcRsFips => true,
-            Self::Ring => false,
         }
     }
 }

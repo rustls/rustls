@@ -2195,35 +2195,12 @@ pub fn provider_with_suites(
     }
 }
 
-#[cfg(feature = "ring")]
-pub use rustls_ring;
-
 pub mod macros {
     //! Macros that bring a provider into the current scope.
     //!
     //! The selected provider module is bound as `provider`; you can rely on this
     //! having the union of the public items common to the `rustls::crypto::ring`
     //! and `rustls::crypto::aws_lc_rs` modules.
-
-    #[macro_export]
-    macro_rules! provider_ring {
-        () => {
-            #[allow(unused_imports)]
-            use $crate::rustls_ring as provider;
-            #[allow(dead_code)]
-            const fn provider_is_aws_lc_rs() -> bool {
-                false
-            }
-            #[allow(dead_code)]
-            const fn provider_is_ring() -> bool {
-                true
-            }
-            #[allow(dead_code)]
-            const fn provider_is_fips() -> bool {
-                false
-            }
-        };
-    }
 
     #[macro_export]
     macro_rules! provider_aws_lc_rs {

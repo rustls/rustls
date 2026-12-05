@@ -1411,19 +1411,6 @@ fn test_no_warning_logging_during_successful_sessions() {
     }
 }
 
-#[cfg(feature = "ring")]
-#[test]
-fn test_explicit_provider_selection() {
-    let client_config =
-        ClientConfig::builder(rustls_ring::DEFAULT_PROVIDER.into()).finish(KeyType::default());
-
-    let server_config =
-        ServerConfig::builder(rustls_aws_lc_rs::DEFAULT_PROVIDER.into()).finish(KeyType::default());
-
-    let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
-    buf.handshake(&mut client, &mut server);
-}
-
 #[derive(Debug)]
 struct FaultyRandom {
     // when empty, `fill_random` requests return `GetRandomFailed`

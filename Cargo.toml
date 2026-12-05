@@ -14,8 +14,6 @@ members = [
   "rustls",
   # AWS-LC based crypto provider
   "rustls-aws-lc-rs",
-  # the ring crypto provider
-  "rustls-ring",
   # common code for testing the core crate
   "rustls-test",
   # benchmarking tool
@@ -41,7 +39,6 @@ default-members = [
   "examples",
   "rustls",
   "rustls-aws-lc-rs",
-  "rustls-ring",
   "rustls-test",
 ]
 resolver = "2"

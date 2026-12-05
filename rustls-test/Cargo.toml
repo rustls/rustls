@@ -5,17 +5,14 @@ edition.workspace = true
 publish = false
 
 [features]
-default = ["brotli", "ring", "tracing", "zlib"]
+default = ["brotli", "tracing", "zlib"]
 brotli = ["rustls/brotli"]
 fips = ["rustls-aws-lc-rs/fips"]
-# Optional so the test suite can run on targets unsupported by ring, such as i586.
-ring = ["dep:rustls-ring"]
 tracing = ["rustls/tracing", "rustls-util/tracing"]
 zlib = ["rustls/zlib"]
 
 [dependencies]
 rustls = { path = "../rustls", default-features = false, features = ["std", "webpki"] }
-rustls-ring = { path = "../rustls-ring", optional = true }
 tracing = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
