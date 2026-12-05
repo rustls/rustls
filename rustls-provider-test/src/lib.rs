@@ -8,6 +8,8 @@ use rustls::crypto::{
 };
 use rustls::pki_types::SignatureVerificationAlgorithm;
 
+mod hash;
+
 /// Tests the given `CryptoProvider`.
 ///
 /// Some of the tests run test the provider against itself.  If you can,
@@ -74,6 +76,16 @@ impl Report {
         } = under_test;
 
         let mut r = Self::default();
+
+        let tls12_hashes = tls12_cipher_suites
+            .iter()
+            .map(|cs| cs.common.hash_provider);
+        let tls13_hashes = tls13_cipher_suites
+            .iter()
+            .map(|cs| cs.common.hash_provider);
+        for h in tls12_hashes.chain(tls13_hashes) {
+            hash::test(h)?;
+        }
 
         for cs in tls12_cipher_suites.as_ref() {
             r.untested
