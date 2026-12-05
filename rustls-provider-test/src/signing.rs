@@ -100,6 +100,87 @@ pub(crate) fn test(
                     .into(),
             ),
         ),
+        (
+            "ml-dsa-44-seed-pkcs8",
+            SigningKeyType::MlDsa44,
+            PrivateKeyDer::Pkcs8(
+                include_bytes!("testdata/mldsa44key.seed.pkcs8.der")
+                    .as_slice()
+                    .into(),
+            ),
+        ),
+        (
+            "ml-dsa-44-expanded-pkcs8",
+            SigningKeyType::MlDsa44,
+            PrivateKeyDer::Pkcs8(
+                include_bytes!("testdata/mldsa44key.expanded.pkcs8.der")
+                    .as_slice()
+                    .into(),
+            ),
+        ),
+        (
+            "ml-dsa-44-both-pkcs8",
+            SigningKeyType::MlDsa44,
+            PrivateKeyDer::Pkcs8(
+                include_bytes!("testdata/mldsa44key.both.pkcs8.der")
+                    .as_slice()
+                    .into(),
+            ),
+        ),
+        (
+            "ml-dsa-65-seed-pkcs8",
+            SigningKeyType::MlDsa65,
+            PrivateKeyDer::Pkcs8(
+                include_bytes!("testdata/mldsa65key.seed.pkcs8.der")
+                    .as_slice()
+                    .into(),
+            ),
+        ),
+        (
+            "ml-dsa-65-expanded-pkcs8",
+            SigningKeyType::MlDsa65,
+            PrivateKeyDer::Pkcs8(
+                include_bytes!("testdata/mldsa65key.expanded.pkcs8.der")
+                    .as_slice()
+                    .into(),
+            ),
+        ),
+        (
+            "ml-dsa-65-both-pkcs8",
+            SigningKeyType::MlDsa65,
+            PrivateKeyDer::Pkcs8(
+                include_bytes!("testdata/mldsa65key.both.pkcs8.der")
+                    .as_slice()
+                    .into(),
+            ),
+        ),
+        (
+            "ml-dsa-87-seed-pkcs8",
+            SigningKeyType::MlDsa87,
+            PrivateKeyDer::Pkcs8(
+                include_bytes!("testdata/mldsa87key.seed.pkcs8.der")
+                    .as_slice()
+                    .into(),
+            ),
+        ),
+        (
+            "ml-dsa-87-expanded-pkcs8",
+            SigningKeyType::MlDsa87,
+            PrivateKeyDer::Pkcs8(
+                include_bytes!("testdata/mldsa87key.expanded.pkcs8.der")
+                    .as_slice()
+                    .into(),
+            ),
+        ),
+        (
+            "ml-dsa-87-both-pkcs8",
+            SigningKeyType::MlDsa87,
+            PrivateKeyDer::Pkcs8(
+                include_bytes!("testdata/mldsa87key.both.pkcs8.der")
+                    .as_slice()
+                    .into(),
+            ),
+        ),
     ] {
         match key_provider.load_private_key(data) {
             Ok(k) => {
@@ -217,6 +298,9 @@ enum SigningKeyType {
     Ed25519,
     Rsa2048,
     Rsa4096,
+    MlDsa44,
+    MlDsa65,
+    MlDsa87,
 }
 
 impl SigningKeyType {
@@ -234,6 +318,9 @@ impl SigningKeyType {
                 SignatureScheme::RSA_PSS_SHA384,
                 SignatureScheme::RSA_PSS_SHA512,
             ],
+            Self::MlDsa44 => &[SignatureScheme::ML_DSA_44],
+            Self::MlDsa65 => &[SignatureScheme::ML_DSA_65],
+            Self::MlDsa87 => &[SignatureScheme::ML_DSA_87],
         }
     }
 
@@ -271,6 +358,9 @@ impl SigningKeyType {
             Self::Ed25519 => include_bytes!("testdata/sigver/ed25519.spk"),
             Self::Rsa2048 => include_bytes!("testdata/sigver/rsa-2048.spk"),
             Self::Rsa4096 => include_bytes!("testdata/sigver/rsa-4096.spk"),
+            Self::MlDsa44 => include_bytes!("testdata/sigver/ml-dsa-44.spk"),
+            Self::MlDsa65 => include_bytes!("testdata/sigver/ml-dsa-65.spk"),
+            Self::MlDsa87 => include_bytes!("testdata/sigver/ml-dsa-87.spk"),
         }
     }
 }
