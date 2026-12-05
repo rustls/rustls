@@ -40,7 +40,7 @@ use rustls_test::{
     server_name, transfer, transfer_altered, unsafe_plaintext_crypto_provider,
 };
 
-use super::{provider, provider_is_fips, provider_is_ring};
+use super::{provider, provider_is_fips};
 
 #[test]
 fn alpn() {
@@ -552,10 +552,6 @@ fn server_can_get_client_cert_after_resumption() {
 
 #[test]
 fn test_config_builders_debug() {
-    if !provider_is_ring() {
-        return;
-    }
-
     let b = ServerConfig::builder(
         CryptoProvider {
             tls13_cipher_suites: Cow::Owned(vec![cipher_suite::TLS13_CHACHA20_POLY1305_SHA256]),
@@ -1409,19 +1405,6 @@ fn test_no_warning_logging_during_successful_sessions() {
         assert!(c.trace.is_empty());
         assert!(c.debug.is_empty());
     }
-}
-
-#[cfg(feature = "ring")]
-#[test]
-fn test_explicit_provider_selection() {
-    let client_config =
-        ClientConfig::builder(rustls_ring::DEFAULT_PROVIDER.into()).finish(KeyType::default());
-
-    let server_config =
-        ServerConfig::builder(rustls_aws_lc_rs::DEFAULT_PROVIDER.into()).finish(KeyType::default());
-
-    let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
-    buf.handshake(&mut client, &mut server);
 }
 
 #[derive(Debug)]

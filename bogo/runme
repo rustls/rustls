@@ -6,10 +6,6 @@
 set -xe
 
 case ${BOGO_SHIM_PROVIDER:-aws-lc-rs} in
-  ring)
-      cpp -P -DRING config.json.in > config.json
-      cargo run -- -print-rustls-provider
-      ;;
   aws-lc-rs)
       cpp -P -DAWS_LC_RS config.json.in > config.json
       export AWS_LC_SYS_NO_JITTER_ENTROPY=1
@@ -22,7 +18,7 @@ case ${BOGO_SHIM_PROVIDER:-aws-lc-rs} in
   existing)
       ;;
   *)
-      echo "unsupported BOGO_SHIM_PROVIDER: supported are (ring|aws-lc-rs|aws-lc-rs-fips|post-quantum|existing)"
+      echo "unsupported BOGO_SHIM_PROVIDER: supported are (aws-lc-rs|aws-lc-rs-fips|post-quantum|existing)"
       exit 1
       ;;
 esac

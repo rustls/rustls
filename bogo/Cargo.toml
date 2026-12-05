@@ -9,7 +9,6 @@ base64 = { workspace = true }
 nix = { version = "0.32", default-features = false, features = ["signal"] }
 rustls = { path = "../rustls" }
 rustls-aws-lc-rs = { path = "../rustls-aws-lc-rs" }
-rustls-ring = { path = "../rustls-ring" }
 tracing-subscriber = { workspace = true }
 webpki = { workspace = true }
 
