@@ -4,7 +4,9 @@ use core::panic::Location;
 use rustls::crypto::cipher::{AeadKey, KeyBlockShape, OutboundPlain, Record, RecordEncrypter};
 use rustls::crypto::hpke::Hpke;
 use rustls::crypto::kx::{ActiveKeyExchange, NamedGroup, SharedSecret, SupportedKxGroup};
-use rustls::crypto::{CryptoProvider, SecureRandom, SignatureScheme};
+use rustls::crypto::{
+    CryptoProvider, SecureRandom, SignatureScheme, TicketProducer, TicketerFactory,
+};
 use rustls::enums::ContentType;
 use rustls::pki_types::SignatureVerificationAlgorithm;
 use rustls::{ConnectionTrafficSecrets, SupportedCipherSuite};
@@ -40,7 +42,7 @@ pub fn test(under_test: &CryptoProvider, reference: &CryptoProvider) -> Result<R
         signature_verification_algorithms,
         secure_random,
         key_provider,
-        ticketer_factory: _,
+        ticketer_factory,
     } = under_test;
 
     let mut r = Report::default();
@@ -74,6 +76,7 @@ pub fn test(under_test: &CryptoProvider, reference: &CryptoProvider) -> Result<R
         *signature_verification_algorithms,
         reference.signature_verification_algorithms,
     )?;
+    r.test_ticketer_factory(*ticketer_factory)?;
     check_random(*secure_random)?;
     Ok(r)
 }
@@ -98,6 +101,70 @@ impl Report {
     /// you can assert this.
     pub fn everything_was_tested(&self) -> bool {
         self.untested.is_empty()
+    }
+
+    fn test_ticketer_factory(
+        &mut self,
+        ticketer_factory: &'static dyn TicketerFactory,
+    ) -> Result<(), Error> {
+        let ticketers = ticketer_factory
+            .ticketer()
+            .and_then(|ticketer| Ok((ticketer, ticketer_factory.ticketer()?)));
+        match ticketers {
+            Ok((ticketer, other)) => self.test_ticketer(&*ticketer, &*other)?,
+            Err(error) => self
+                .unsupported
+                .push(UnsupportedItem::TicketerProvider {
+                    error: Error::from_rustls(error, "TicketerFactory::ticketer failed"),
+                }),
+        };
+        Ok(())
+    }
+
+    /// Check `ticketer` round-trips a ticket, and rejects altered tickets and those of `other`.
+    fn test_ticketer(
+        &mut self,
+        ticketer: &dyn TicketProducer,
+        other: &dyn TicketProducer,
+    ) -> Result<(), Error> {
+        let message = b"hello world";
+        let Some(ticket) = ticketer.encrypt(message) else {
+            return Err(Error::from("ticketer encryption failed".to_string()));
+        };
+        Error::assert_eq(
+            ticketer.decrypt(&ticket).as_deref(),
+            Some(&message[..]),
+            "ticketer not pair-wise consistent",
+        )?;
+
+        let reject = |what: &str, candidate: &[u8]| {
+            Error::assert_eq(
+                ticketer.decrypt(candidate),
+                None,
+                &format!("ticketer accepted {what}"),
+            )
+        };
+        reject("an empty ticket", &[])?;
+        reject("an extended ticket", &[&ticket[..], &[0]].concat())?;
+        for len in 0..ticket.len() {
+            reject(
+                &format!("a ticket truncated to {len} bytes"),
+                &ticket[..len],
+            )?;
+        }
+        for i in 0..ticket.len() {
+            let mut altered = ticket.clone();
+            altered[i] ^= 0x01;
+            reject(&format!("a ticket altered at byte {i}"), &altered)?;
+        }
+        Error::assert_eq(
+            other.decrypt(&ticket),
+            None,
+            "a ticketer accepted a ticket from a different ticketer",
+        )?;
+
+        self.passed.push(ReportItem::Ticketer);
+        Ok(())
     }
 }
 
@@ -145,6 +212,7 @@ pub enum ReportItem {
     },
     PrivateKeyFormat(String),
     SignatureVerification(&'static dyn SignatureVerificationAlgorithm),
+    Ticketer,
 }
 
 #[derive(Debug)]
@@ -156,6 +224,9 @@ pub enum UnsupportedItem {
     },
     PrivateKeyFormat {
         format: String,
+        error: Error,
+    },
+    TicketerProvider {
         error: Error,
     },
 }
