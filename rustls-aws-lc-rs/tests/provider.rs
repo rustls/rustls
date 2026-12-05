@@ -6,6 +6,7 @@ fn provider() {
     ) {
         Ok(report) => {
             std::println!("{report}");
+            assert!(report.everything_was_tested());
         }
         Err(err) => {
             std::println!("{err}");
