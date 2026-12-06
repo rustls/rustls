@@ -247,12 +247,15 @@ impl ClientConfig {
         danger::DangerousClientConfig { cfg: self }
     }
 
-    /// Check that this configuration can be used for QUIC connections.
+    /// Return the configured provider's cipher suite for QUIC Initial packets.
     ///
-    /// QUIC requires TLS 1.3 with a QUIC-compatible `TLS13_AES_128_GCM_SHA256` cipher suite to
-    /// protect initial packets (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>).
+    /// The standard QUIC client constructors require a QUIC-compatible
+    /// `TLS13_AES_128_GCM_SHA256` suite in the configured provider
+    /// (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>).
     ///
-    /// These are the same checks made when creating a QUIC client connection.
+    /// If the transport supplies the Initial suite separately, use
+    /// [`ClientConnectionBuilder::build_quic_with_initial_suite()`] or
+    /// [`ClientConnectionBuilder::start_quic_handshake_with_initial_suite()`].
     pub fn check_quic(&self) -> Result<quic::Suite, Error> {
         self.provider().quic_initial()
     }
