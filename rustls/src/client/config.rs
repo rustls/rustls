@@ -393,7 +393,8 @@ pub struct ClientSessionKey<'a> {
     ///
     /// Rustls looks up a ticket using the QUIC version in the client's first flight
     /// and stores new tickets using the version negotiated on the connection.
-    /// A session store must preserve this field when it partitions entries.
+    /// Session stores must include this field in their keys. Treat persisted QUIC
+    /// tickets whose keys predate this field as cache misses.
     pub quic_version: Option<quic::Version>,
 }
 

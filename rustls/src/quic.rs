@@ -14,7 +14,8 @@
 //! The transport uses the initial version for 0-RTT packets. Rustls derives
 //! Handshake and 1-RTT keys using the negotiated version. See [RFC 9369].
 //! Rustls scopes each TLS session ticket to the negotiated version of the
-//! connection that issued it.
+//! connection that issued it. Servers fall back to a full TLS handshake when
+//! presented with an older QUIC ticket that lacks a version marker.
 //!
 //! [RFC 9368]: https://www.rfc-editor.org/rfc/rfc9368.html#section-3
 //! [RFC 9369]: https://www.rfc-editor.org/rfc/rfc9369.html#section-4
