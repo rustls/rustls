@@ -1270,6 +1270,7 @@ mod tests {
             ClientSessionKey {
                 config_hash: config.config_hash(),
                 server_name: server_name.clone(),
+                quic_version: None,
             },
             Tls13Session::new(
                 &NewSessionTicketPayloadTls13::new(

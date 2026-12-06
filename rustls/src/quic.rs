@@ -1,3 +1,24 @@
+//! TLS handshakes and packet protection for QUIC.
+//!
+//! A transport using compatible version negotiation selects the version on
+//! [`NeedsInput<ClientSide>`] before giving the client any server CRYPTO bytes.
+//! A server can inspect the first ClientHello's transport parameters on
+//! [`Accepted<Quic>`](crate::server::Accepted) and choose the version before sending server CRYPTO.
+//!
+//! Rustls carries transport parameters in the TLS transcript as opaque bytes.
+//! The transport sends and validates `version_information` and confirms that it
+//! matches the version used on the wire, as required by [RFC 9368]. It also
+//! handles Initial packet protection, QUIC Retry and NEW_TOKEN. In v1 and v2,
+//! Retry uses the initial version, and a server retains the original Initial
+//! receive keys until it processes a Handshake packet in the negotiated version.
+//! The transport uses the initial version for 0-RTT packets. Rustls derives
+//! Handshake and 1-RTT keys using the negotiated version. See [RFC 9369].
+//! Rustls scopes each TLS session ticket to the negotiated version of the
+//! connection that issued it.
+//!
+//! [RFC 9368]: https://www.rfc-editor.org/rfc/rfc9368.html#section-3
+//! [RFC 9369]: https://www.rfc-editor.org/rfc/rfc9369.html#section-4
+
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::ops::Deref;
@@ -13,6 +34,7 @@ use crate::conn::{
 };
 use crate::crypto::cipher::{AeadKey, Iv, Payload};
 use crate::crypto::tls13::{Hkdf, HkdfExpander, Label, OkmBlock};
+use crate::crypto::{CipherSuite, CryptoProvider};
 use crate::error::{ApiMisuse, Error, PeerMisbehaved};
 use crate::msgs::{Message, MessagePayload, ServerExtensionsInput, TransportParameters};
 use crate::server::{ServerConfig, ServerSide};
@@ -34,20 +56,36 @@ impl Connection<ServerSide, Quic> {
         params: Vec<u8>,
     ) -> Result<Self, Error> {
         config.check_quic()?;
+        Self::new_quic_inner(config, version, params)
+    }
+
+    /// Make a QUIC server connection with a separate Initial cipher suite.
+    ///
+    /// The transport uses the supplied AES-128-GCM-SHA256 suite for Initial
+    /// protection. The TLS configuration supplies the suites for the handshake.
+    pub fn new_quic_with_initial_suite(
+        config: Arc<ServerConfig>,
+        version: Version,
+        params: Vec<u8>,
+        initial: Suite,
+    ) -> Result<Self, Error> {
+        config.check_quic_early_data()?;
+        initial.check_initial(config.provider())?;
+        Self::new_quic_inner(config, version, params)
+    }
+
+    fn new_quic_inner(
+        config: Arc<ServerConfig>,
+        version: Version,
+        params: Vec<u8>,
+    ) -> Result<Self, Error> {
         let exts = ServerExtensionsInput {
             transport_parameters: Some(match version {
                 Version::V1 | Version::V2 => TransportParameters::Quic(Payload::new(params)),
             }),
         };
 
-        Self::for_server(
-            config,
-            exts,
-            Quic {
-                version,
-                ..Quic::default()
-            },
-        )
+        Self::for_server(config, exts, Quic::new(version))
     }
 }
 
@@ -121,10 +159,7 @@ impl ServerHandshake {
     ///
     /// The returned object should be fed data from a single potential client.
     pub fn start(version: Version) -> NeedsInput<ServerSide> {
-        NeedsInput(Connection::for_acceptor(Quic {
-            version,
-            ..Quic::default()
-        }))
+        NeedsInput(Connection::for_acceptor(Quic::new(version)))
     }
 }
 
@@ -148,6 +183,15 @@ impl FromConn<ServerSide> for ServerHandshake {
 }
 
 impl Accepted<Quic> {
+    /// Return the first ClientHello's QUIC transport parameters.
+    ///
+    /// These bytes are available for selecting a version before producing a server flight.
+    /// The handshake must complete before they can be relied on as authenticated data.
+    pub fn quic_transport_parameters(&self) -> Option<&[u8]> {
+        self.choose_config
+            .quic_transport_parameters()
+    }
+
     /// Choose a [`ServerConfig`] to progress the handshake.
     ///
     /// Resolves an [`Accepted`], providing the [`ServerConfig`] that should be used for
@@ -164,9 +208,58 @@ impl Accepted<Quic> {
         output: &mut Vec<QuicEvent>,
     ) -> Result<ServerHandshake, Error> {
         config.check_quic()?;
+        self.choose_quic_config(config, params, output)
+    }
 
+    /// Choose a compatible version and a server configuration.
+    ///
+    /// Call after validating the first ClientHello's transport parameters. Use the
+    /// selected version for all resulting server CRYPTO, including a TLS
+    /// HelloRetryRequest. Provide the server transport parameters for that version.
+    ///
+    /// Events are appended to `output`. The version remains fixed through a
+    /// HelloRetryRequest.
+    pub fn choose_config_with_version(
+        mut self,
+        config: Arc<ServerConfig>,
+        version: Version,
+        params: Vec<u8>,
+        output: &mut Vec<QuicEvent>,
+    ) -> Result<ServerHandshake, Error> {
+        self.conn
+            .transport
+            .select_version(version)?;
+        self.choose_config(config, params, output)
+    }
+
+    /// Choose a compatible version when the transport supplies the Initial cipher suite.
+    ///
+    /// See [`Self::choose_config_with_version()`] for the version selection contract.
+    /// The transport uses the supplied AES-128-GCM-SHA256 suite for Initial protection.
+    pub fn choose_config_with_version_and_initial_suite(
+        mut self,
+        config: Arc<ServerConfig>,
+        version: Version,
+        params: Vec<u8>,
+        initial: Suite,
+        output: &mut Vec<QuicEvent>,
+    ) -> Result<ServerHandshake, Error> {
+        self.conn
+            .transport
+            .select_version(version)?;
+        config.check_quic_early_data()?;
+        initial.check_initial(config.provider())?;
+        self.choose_quic_config(config, params, output)
+    }
+
+    fn choose_quic_config(
+        self,
+        config: Arc<ServerConfig>,
+        params: Vec<u8>,
+        output: &mut Vec<QuicEvent>,
+    ) -> Result<ServerHandshake, Error> {
         let exts = ServerExtensionsInput {
-            transport_parameters: Some(match self.conn.transport.version {
+            transport_parameters: Some(match self.conn.transport.version() {
                 Version::V1 | Version::V2 => TransportParameters::Quic(Payload::new(params)),
             }),
         };
@@ -195,6 +288,16 @@ pub(crate) trait FromConn<Side: SideData> {
 /// until they are learned during the handshake.
 pub struct NeedsInput<Side: SideData>(pub(crate) Connection<Side, Quic>);
 
+impl NeedsInput<ClientSide> {
+    /// Select the compatible version for the server's first CRYPTO flight.
+    ///
+    /// Call before providing any server CRYPTO bytes to [`Self::process()`].
+    /// See [`Connection::select_quic_version()`] for the selection contract.
+    pub fn select_quic_version(&mut self, version: Version) -> Result<(), Error> {
+        self.0.select_quic_version(version)
+    }
+}
+
 impl<Side: SideData> NeedsInput<Side> {
     /// Return the TLS-encoded transport parameters received from the peer.
     ///
@@ -205,7 +308,7 @@ impl<Side: SideData> NeedsInput<Side> {
         self.0.transport.transport_parameters()
     }
 
-    /// Compute the keys for encrypting/decrypting 0-RTT packets, if available.
+    /// Compute 0-RTT packet keys for the version in the client's first flight, if available.
     pub fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
         self.0.transport.zero_rtt_keys(&self.0)
     }
@@ -279,6 +382,24 @@ pub enum QuicEvent {
     KeyChange(KeyChange),
 }
 
+impl Connection<ClientSide, Quic> {
+    /// Select the compatible version used for Handshake and 1-RTT protection.
+    ///
+    /// Call at most once, after draining the initial ClientHello from
+    /// [`Self::events()`] and before providing any server CRYPTO bytes, even
+    /// a partial message or HelloRetryRequest. With no selection the connection
+    /// keeps its initial version. The selection leaves 0-RTT keys unchanged.
+    ///
+    /// The transport learns the version from server packets and validates it
+    /// against [`Self::quic_transport_parameters()`] as specified by RFC 9368.
+    pub fn select_quic_version(&mut self, version: Version) -> Result<(), Error> {
+        if self.transport.input_started || !self.transport.events.is_empty() {
+            return Err(ApiMisuse::QuicVersionSelectionUnavailable.into());
+        }
+        self.transport.select_version(version)
+    }
+}
+
 impl<Side: SideData> Connection<Side, Quic> {
     /// Consume unencrypted TLS handshake data.
     ///
@@ -319,10 +440,12 @@ impl<Side: SideData> Connection<Side, Quic> {
             self.transport.space = space;
         }
 
+        let input = input.slice_mut();
+        self.transport.input_started |= !input.is_empty();
         self.common
             .recv
             .deframer
-            .input_quic(input.slice_mut())?;
+            .input_quic(input)?;
         Ok(())
     }
 
@@ -333,7 +456,7 @@ impl<Side: SideData> Connection<Side, Quic> {
         self.transport.events()
     }
 
-    /// Compute the keys for encrypting/decrypting 0-RTT packets, if available
+    /// Compute 0-RTT packet keys for the version in the client's first flight, if available.
     pub fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
         self.transport.zero_rtt_keys(self)
     }
@@ -353,7 +476,9 @@ impl<Side: SideData> Connection<Side, Quic> {
 /// The QUIC transport: TLS handshake messages and key changes delivered as [`QuicEvent`]s.
 #[derive(Default)]
 pub struct Quic {
-    pub(crate) version: Version,
+    original_version: Version,
+    selected_version: Option<Version>,
+    input_started: bool,
     pub(crate) space: Space,
     /// QUIC transport parameters received from the peer during the handshake
     pub(crate) params: Option<Vec<u8>>,
@@ -362,6 +487,26 @@ pub struct Quic {
 }
 
 impl Quic {
+    pub(crate) fn new(original_version: Version) -> Self {
+        Self {
+            original_version,
+            ..Self::default()
+        }
+    }
+
+    fn select_version(&mut self, version: Version) -> Result<(), Error> {
+        if self.selected_version.is_some()
+            || !matches!(
+                (self.original_version, version),
+                (Version::V1 | Version::V2, Version::V1 | Version::V2)
+            )
+        {
+            return Err(ApiMisuse::QuicVersionSelectionUnavailable.into());
+        }
+        self.selected_version = Some(version);
+        Ok(())
+    }
+
     pub(crate) fn send_msg(&mut self, m: Message<'_>, _must_encrypt: bool) {
         if let MessagePayload::Alert(_) = m.payload {
             // alerts are sent out-of-band in QUIC mode
@@ -401,7 +546,7 @@ impl Quic {
         Some(DirectionalKeys::new(
             suite,
             self.early_secret.as_ref()?,
-            self.version,
+            self.original_version,
         ))
     }
 
@@ -414,7 +559,7 @@ impl Transport for Quic {}
 
 impl sealed::Transport for Quic {
     fn protocol(&self) -> Protocol {
-        Protocol::Quic(self.version)
+        Protocol::Quic(self.version())
     }
 
     fn quic(&mut self) -> Option<&mut dyn QuicOutput> {
@@ -423,6 +568,19 @@ impl sealed::Transport for Quic {
 }
 
 impl QuicOutput for Quic {
+    fn original_version(&self) -> Version {
+        self.original_version
+    }
+
+    fn version(&self) -> Version {
+        self.selected_version
+            .unwrap_or(self.original_version)
+    }
+
+    fn peer_transport_parameters(&self) -> Option<&[u8]> {
+        self.transport_parameters()
+    }
+
     fn transport_parameters(&mut self, params: Vec<u8>) {
         self.params = Some(params);
     }
@@ -432,14 +590,13 @@ impl QuicOutput for Quic {
     }
 
     fn handshake_secrets(&mut self, secrets: SecretUpdate) {
+        let keys = Keys::new(&Secrets::new(secrets, self.version()));
         self.events
-            .push(QuicEvent::KeyChange(KeyChange::Handshake {
-                keys: Keys::new(&Secrets::new(secrets, self.version)),
-            }));
+            .push(QuicEvent::KeyChange(KeyChange::Handshake { keys }));
     }
 
     fn traffic_secrets(&mut self, secrets: SecretUpdate) {
-        let mut secrets = Secrets::new(secrets, self.version);
+        let mut secrets = Secrets::new(secrets, self.version());
         let keys = Keys::new(&secrets);
         secrets.update();
         self.events
@@ -455,6 +612,12 @@ impl QuicOutput for Quic {
 }
 
 pub(crate) trait QuicOutput {
+    fn original_version(&self) -> Version;
+
+    fn version(&self) -> Version;
+
+    fn peer_transport_parameters(&self) -> Option<&[u8]>;
+
     fn transport_parameters(&mut self, params: Vec<u8>);
 
     fn early_secret(&mut self, secret: Option<OkmBlock>);
@@ -812,6 +975,25 @@ impl Suite {
     pub fn keys(&self, client_dst_connection_id: &[u8], side: Side, version: Version) -> Keys {
         Keys::initial(version, *self, client_dst_connection_id, side)
     }
+
+    pub(crate) fn check_initial(self, provider: &CryptoProvider) -> Result<(), Error> {
+        let suites = &provider.tls13_cipher_suites;
+        if suites.is_empty() {
+            return Err(ApiMisuse::QuicRequiresTls13Support.into());
+        }
+        if self.inner.common.suite != CipherSuite::TLS13_AES_128_GCM_SHA256
+            || self.quic.aead_key_len() != 16
+        {
+            return Err(ApiMisuse::NoQuicInitialCipherSuite.into());
+        }
+        if !suites
+            .iter()
+            .any(|suite| suite.quic.is_some())
+        {
+            return Err(ApiMisuse::NoQuicCompatibleCipherSuites.into());
+        }
+        Ok(())
+    }
 }
 
 impl TryFrom<&'static Tls13CipherSuite> for Suite {
@@ -926,7 +1108,7 @@ impl fmt::Debug for KeyChange {
 ///
 /// Governs version-specific behavior in the TLS layer
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum Version {
     /// First stable RFC
     #[default]

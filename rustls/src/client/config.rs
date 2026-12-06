@@ -373,7 +373,7 @@ pub trait ClientSessionStore: fmt::Debug + Send + Sync {
     /// simultaneously.
     fn insert_tls13_ticket(&self, key: ClientSessionKey<'static>, value: Tls13Session);
 
-    /// Return a TLS1.3 ticket previously provided to `insert_tls13_ticket()`.
+    /// Return a TLS1.3 ticket previously provided to `insert_tls13_ticket()` for this exact key.
     ///
     /// Implementations of this trait must return each value provided to `insert_tls13_ticket()` _at most once_.
     fn take_tls13_ticket(&self, key: &ClientSessionKey<'static>) -> Option<Tls13Session>;
@@ -388,6 +388,13 @@ pub struct ClientSessionKey<'a> {
 
     /// Transport-level identity of the server.
     pub server_name: ServerName<'a>,
+
+    /// The QUIC version for this session, or `None` for TLS over TCP.
+    ///
+    /// Rustls looks up a ticket using the QUIC version in the client's first flight
+    /// and stores new tickets using the version negotiated on the connection.
+    /// A session store must preserve this field when it partitions entries.
+    pub quic_version: Option<quic::Version>,
 }
 
 impl ClientSessionKey<'_> {
@@ -396,10 +403,12 @@ impl ClientSessionKey<'_> {
         let Self {
             config_hash,
             server_name,
+            quic_version,
         } = self;
         ClientSessionKey {
             config_hash: *config_hash,
             server_name: server_name.to_owned(),
+            quic_version: *quic_version,
         }
     }
 }

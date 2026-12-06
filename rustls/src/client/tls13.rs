@@ -1551,6 +1551,9 @@ impl State<ClientSide> for ExpectFinished {
 
         let is_quic = key_schedule_recv.is_quic();
 
+        // Tickets received on this connection are usable from its negotiated version.
+        st.hs.session_key.quic_version = output.quic().map(|quic| quic.version());
+
         let st = ExpectTraffic {
             config: st.hs.config.clone(),
             session_storage: st.hs.config.resumption.store.clone(),

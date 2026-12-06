@@ -1316,6 +1316,7 @@ pub enum PeerMisbehaved {
     WrongGroupForKeyShare,
     UnsolicitedEchExtension,
     IllegalTls13ContentType,
+    QuicTransportParametersDifferedOnRetry,
 }
 
 impl From<PeerMisbehaved> for AlertDescription {
@@ -1790,6 +1791,12 @@ pub enum ApiMisuse {
 
     /// Secret extraction attempted while send data was pending.
     KernelConnectionWithPendingSendData,
+
+    /// Attempt to select a QUIC version outside the initial negotiation.
+    ///
+    /// Select a compatible version only once. On the client, select it after obtaining the first
+    /// `ClientHello` and before processing the server's first handshake bytes.
+    QuicVersionSelectionUnavailable,
 }
 
 impl fmt::Display for ApiMisuse {

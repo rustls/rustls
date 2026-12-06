@@ -32,6 +32,7 @@ use crate::msgs::{
     NewSessionTicketPayloadTls13, PresharedKeyIdentity, Reader, ServerTicketRequestHint,
     SizedPayload,
 };
+use crate::quic::Version;
 use crate::server::ServerSide;
 use crate::suites::PartiallyExtractedSecrets;
 use crate::sync::Arc;
@@ -238,6 +239,17 @@ mod client_hello {
                 return Err(PeerMisbehaved::ServerNameDifferedOnRetry.into());
             }
 
+            if output.quic().is_some_and(|quic| {
+                input
+                    .client_hello
+                    .transport_parameters
+                    .as_ref()
+                    .map(Payload::bytes)
+                    != quic.peer_transport_parameters()
+            }) {
+                return Err(PeerMisbehaved::QuicTransportParametersDifferedOnRetry.into());
+            }
+
             // RFC 9846 section 4.2.4: the server must negotiate the same cipher suite it
             // named in its HelloRetryRequest
             if !input
@@ -354,6 +366,9 @@ mod client_hello {
                 cx.sni.as_ref(),
                 suite,
                 &cx.config,
+                output
+                    .quic()
+                    .map(|quic| quic.original_version()),
             )?;
 
             let send_tickets;
@@ -603,6 +618,7 @@ mod client_hello {
         sni: Option<&DnsName<'_>>,
         suite: Tls13ProtocolSuite,
         config: &ServerConfig,
+        original_quic_version: Option<Version>,
     ) -> Result<Option<PskAcceptance>, Error> {
         let Some(psk_offer) = psk_offer else {
             return Ok(None);
@@ -630,7 +646,8 @@ mod client_hello {
                 continue;
             }
 
-            let Some(mut session) = Tls13ServerSessionValue::from_ticket(psk_id, now, config)
+            let Some(mut session) =
+                Tls13ServerSessionValue::from_ticket(psk_id, now, config, original_quic_version)
             else {
                 continue;
             };
@@ -1422,6 +1439,7 @@ impl<'a> Tls13ServerSessionValue<'a> {
         id: &PresharedKeyIdentity,
         now: UnixTime,
         config: &ServerConfig,
+        original_quic_version: Option<Version>,
     ) -> Option<Tls13ServerSessionValue<'static>> {
         let plain = match config.ticketer.as_deref() {
             Some(ticketer) => ticketer.decrypt(id.identity.bytes())?,
@@ -1430,7 +1448,11 @@ impl<'a> Tls13ServerSessionValue<'a> {
                 .take(ServerSessionKey::new(id.identity.bytes()))?,
         };
 
-        let Ok(ServerSessionValue::Tls13(tls13)) = ServerSessionValue::read_bytes(&plain) else {
+        let encoded = match original_quic_version {
+            Some(version) => plain.strip_prefix(&quic_ticket_marker(version))?,
+            None => plain.as_slice(),
+        };
+        let Ok(ServerSessionValue::Tls13(tls13)) = ServerSessionValue::read_bytes(encoded) else {
             return None;
         };
 
@@ -1507,6 +1529,14 @@ impl<'a> From<Tls13ServerSessionValue<'a>> for ServerSessionValue<'a> {
     }
 }
 
+fn quic_ticket_marker(version: Version) -> [u8; 6] {
+    // The prefix cannot be parsed as the TLS protocol version of an unmarked ticket.
+    match version {
+        Version::V1 => *b"QUIC\x01\x01",
+        Version::V2 => *b"QUIC\x01\x02",
+    }
+}
+
 enum ZeroizingCow<'a> {
     Borrowed(SizedPayload<'a, u8>),
     Owned(Zeroizing<SizedPayload<'static, u8>>),
@@ -1550,6 +1580,7 @@ impl ExpectFinished {
         resumption_data: &[u8],
         resumption: &KeyScheduleResumption,
         config: &ServerConfig,
+        quic_version: Option<Version>,
     ) -> Result<(), Error> {
         let secure_random = config.provider.secure_random;
         let nonce = rand::random_array(secure_random)?;
@@ -1562,7 +1593,7 @@ impl ExpectFinished {
             None => STATEFUL_SESSION_LIFETIME,
         };
         let secret = resumption.derive_ticket_psk(&nonce);
-        let plain = ServerSessionValue::from(Tls13ServerSessionValue::new(
+        let session = ServerSessionValue::from(Tls13ServerSessionValue::new(
             CommonServerSessionValue::new(
                 sni,
                 suite.common.suite,
@@ -1574,8 +1605,15 @@ impl ExpectFinished {
             ),
             secret.as_ref(),
             age_add,
-        ))
-        .encoding();
+        ));
+        let plain = match quic_version {
+            Some(version) => {
+                let mut plain = quic_ticket_marker(version).to_vec();
+                session.encode(&mut plain);
+                plain
+            }
+            None => session.encoding(),
+        };
 
         let (ticket, lifetime) = if let Some(ticketer) = ticketer {
             let Some(ticket) = ticketer.encrypt(&plain) else {
@@ -1658,6 +1696,7 @@ impl State<ServerSide> for ExpectFinished {
         let (key_schedule_traffic, exporter, resumption) =
             key_schedule_before_finished.into_traffic(self.hs.transcript.current_hash());
 
+        let quic_version = output.quic().map(|quic| quic.version());
         let mut flight = HandshakeFlightTls13::new(&mut self.hs.transcript);
         for _ in 0..self.hs.send_tickets {
             Self::emit_ticket(
@@ -1669,6 +1708,7 @@ impl State<ServerSide> for ExpectFinished {
                 &self.hs.resumption_data,
                 &resumption,
                 &self.hs.config,
+                quic_version,
             )?;
         }
         flight.finish(output)?;

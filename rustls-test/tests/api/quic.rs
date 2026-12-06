@@ -3,61 +3,62 @@
 #![allow(clippy::disallowed_types, clippy::duplicate_mod)]
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rustls::client::Resumption;
+use rustls::crypto::cipher::{AeadKey, Iv};
+use rustls::crypto::tls13::{HkdfExpander, OkmBlock, expand};
 use rustls::crypto::{CipherSuite, CryptoProvider};
 use rustls::enums::{HandshakeType, ProtocolVersion};
 use rustls::error::{
     AlertDescription, ApiMisuse, CertificateError, Error, InvalidMessage, PeerIncompatible,
     PeerMisbehaved,
 };
-use rustls::quic::{self, ClientHandshake, Quic, QuicEvent, ServerHandshake, Side, Space};
-use rustls::server::Tls13Tickets;
+use rustls::quic::{
+    self, ClientHandshake, NeedsInput, Quic, QuicEvent, ServerHandshake, Side, Space,
+};
+use rustls::server::{Accepted, Tls13Tickets};
 use rustls::{
-    CipherSuiteCommon, ClientSide, Connection, HandshakeKind, ServerSide, SideData, SliceInput,
-    Tls13CipherSuite,
+    CipherSuiteCommon, ClientConfig, ClientSide, Connection, HandshakeKind, KeyLog, ServerConfig,
+    ServerSide, SideData, SliceInput, SupportedCipherSuite, Tls13CipherSuite,
 };
 use rustls_test::{
-    ClientStorage, KeyType, MultiTest, encoding, make_client_config,
+    ClientStorage, ClientStorageOp, KeyType, MultiTest, encoding, make_client_config,
     make_client_config_with_kx_groups, make_pair_for_arc_configs, make_server_config,
     make_server_config_with_kx_groups, server_name,
 };
 
 use super::provider;
 
+fn equal_packet_keys(x: &dyn quic::PacketKey, y: &dyn quic::PacketKey) -> bool {
+    let mut buf = [0; 32];
+    let (header, payload_tag) = buf.split_at_mut(8);
+    let (payload, tag_buf) = payload_tag.split_at_mut(8);
+    let tag = x
+        .encrypt_in_place(42, header, payload, None)
+        .unwrap();
+    tag_buf.copy_from_slice(tag.as_ref());
+
+    match y.decrypt_in_place(42, header, payload_tag, None) {
+        Ok(payload) => payload == [0; 8],
+        Err(_) => false,
+    }
+}
+
+fn key_change_keys(change: &quic::KeyChange) -> &quic::Keys {
+    match change {
+        quic::KeyChange::Handshake { keys } | quic::KeyChange::OneRtt { keys, .. } => keys,
+    }
+}
+
+fn compatible_keys(x: &quic::KeyChange, y: &quic::KeyChange) -> bool {
+    let (x, y) = (key_change_keys(x), key_change_keys(y));
+    equal_packet_keys(x.local.packet.as_ref(), y.remote.packet.as_ref())
+        && equal_packet_keys(x.remote.packet.as_ref(), y.local.packet.as_ref())
+}
+
 #[test]
 fn test_quic_handshake() {
-    fn equal_packet_keys(x: &dyn quic::PacketKey, y: &dyn quic::PacketKey) -> bool {
-        // Check that these two sets of keys are equal.
-        let mut buf = [0; 32];
-        let (header, payload_tag) = buf.split_at_mut(8);
-        let (payload, tag_buf) = payload_tag.split_at_mut(8);
-        let tag = x
-            .encrypt_in_place(42, header, payload, None)
-            .unwrap();
-        tag_buf.copy_from_slice(tag.as_ref());
-
-        let result = y.decrypt_in_place(42, header, payload_tag, None);
-        match result {
-            Ok(payload) => payload == [0; 8],
-            Err(_) => false,
-        }
-    }
-
-    fn compatible_keys(x: &quic::KeyChange, y: &quic::KeyChange) -> bool {
-        fn keys(kc: &quic::KeyChange) -> &quic::Keys {
-            match kc {
-                quic::KeyChange::Handshake { keys } => keys,
-                quic::KeyChange::OneRtt { keys, .. } => keys,
-            }
-        }
-
-        let (x, y) = (keys(x), keys(y));
-        equal_packet_keys(x.local.packet.as_ref(), y.remote.packet.as_ref())
-            && equal_packet_keys(x.remote.packet.as_ref(), y.local.packet.as_ref())
-    }
-
     let kt = KeyType::default();
     let provider = provider::DEFAULT_TLS13_PROVIDER;
     let mut client_config = make_client_config(kt, &provider);
@@ -251,6 +252,501 @@ fn test_quic_handshake_with_hello_retry_request() {
         server.handshake_kind(),
         Some(HandshakeKind::FullWithHelloRetryRequest)
     );
+}
+
+#[test]
+fn test_quic_compatible_version_handshake() {
+    let aes256 = provider::cipher_suite::TLS13_AES_256_GCM_SHA384;
+    let aes128 = provider::cipher_suite::TLS13_AES_128_GCM_SHA256;
+    let initial_suite = quic::Suite::try_from(aes128).unwrap();
+    let provider = CryptoProvider {
+        tls13_cipher_suites: Cow::Owned(vec![aes256]),
+        ..provider::DEFAULT_TLS13_PROVIDER
+    };
+    let client_params = b"client parameters";
+    let server_params = b"selected server parameters";
+
+    for (original, selected) in [
+        (quic::Version::V1, quic::Version::V2),
+        (quic::Version::V2, quic::Version::V1),
+    ] {
+        for retry in [false, true] {
+            let (mut client_config, server_config) = make_quic_retry_configs(&provider, retry);
+            let key_log = Arc::new(QuicKeyLog::default());
+            client_config.key_log = key_log.clone();
+            let mut client = Arc::new(client_config)
+                .connect(server_name("localhost"))
+                .build_quic_with_initial_suite(original, client_params.to_vec(), initial_suite)
+                .unwrap();
+            assert!(
+                client
+                    .select_quic_version(selected)
+                    .is_err()
+            );
+
+            let accepted = accept_initial(&mut client, original);
+            assert_eq!(
+                accepted.quic_transport_parameters(),
+                Some(client_params.as_slice())
+            );
+            let mut server_flight = vec![];
+            let ServerHandshake::NeedsInput(mut server) = accepted
+                .choose_config_with_version_and_initial_suite(
+                    Arc::new(server_config),
+                    selected,
+                    server_params.to_vec(),
+                    initial_suite,
+                    &mut server_flight,
+                )
+                .unwrap()
+            else {
+                panic!("server should await further handshake input");
+            };
+
+            client
+                .select_quic_version(selected)
+                .unwrap();
+            assert!(
+                client
+                    .select_quic_version(original)
+                    .is_err()
+            );
+            if retry {
+                assert!(matches!(server_flight.as_slice(), [QuicEvent::Message(_)]));
+                quic_insert(core::mem::take(&mut server_flight), &mut client).unwrap();
+                let ServerHandshake::NeedsInput(next) = server
+                    .process(
+                        &mut SliceInput::new(&mut flatten_events(&mut client)),
+                        &mut server_flight,
+                        Space::Initial,
+                    )
+                    .unwrap()
+                else {
+                    panic!("server should await client Finished");
+                };
+                server = next;
+            }
+
+            let server_keys = quic_insert(server_flight, &mut client).unwrap();
+            let (server, client_keys) = complete_selected_server(server, &mut client);
+
+            let kind = if retry {
+                HandshakeKind::FullWithHelloRetryRequest
+            } else {
+                HandshakeKind::Full
+            };
+            assert_eq!(client.handshake_kind(), Some(kind));
+            assert_eq!(server.handshake_kind(), Some(kind));
+            assert_eq!(
+                client.quic_transport_parameters(),
+                Some(server_params.as_slice())
+            );
+            assert_eq!(
+                server.quic_transport_parameters(),
+                Some(client_params.as_slice())
+            );
+            assert_eq!(
+                client.negotiated_cipher_suite(),
+                Some(SupportedCipherSuite::Tls13(aes256))
+            );
+
+            let secrets = key_log.0.lock().unwrap();
+            for (client_change, server_change, client_label, server_label) in [
+                (
+                    client_keys.handshake.unwrap(),
+                    server_keys.handshake.unwrap(),
+                    "CLIENT_HANDSHAKE_TRAFFIC_SECRET",
+                    "SERVER_HANDSHAKE_TRAFFIC_SECRET",
+                ),
+                (
+                    client_keys.one_rtt.unwrap(),
+                    server_keys.one_rtt.unwrap(),
+                    "CLIENT_TRAFFIC_SECRET_0",
+                    "SERVER_TRAFFIC_SECRET_0",
+                ),
+            ] {
+                assert!(compatible_keys(&client_change, &server_change));
+                let keys = key_change_keys(&client_change);
+                for (key, label) in [
+                    (keys.local.packet.as_ref(), client_label),
+                    (keys.remote.packet.as_ref(), server_label),
+                ] {
+                    let (_, secret) = secrets
+                        .iter()
+                        .find(|(name, _)| name == label)
+                        .unwrap();
+                    assert!(equal_packet_keys(
+                        key,
+                        packet_key_for(aes256, secret, selected).as_ref()
+                    ));
+                    assert!(!equal_packet_keys(
+                        key,
+                        packet_key_for(aes256, secret, original).as_ref()
+                    ));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_quic_version_selection_freezes_on_fragmented_input() {
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let kt = KeyType::default();
+    let client_config = Arc::new(make_client_config(kt, &provider));
+    let server_config = Arc::new(make_server_config(kt, &provider));
+    let mut client_initial = vec![];
+    let client = client_config
+        .connect(server_name("localhost"))
+        .start_quic_handshake(quic::Version::V1, vec![], &mut client_initial)
+        .unwrap();
+    let mut server = Connection::new_quic(server_config, quic::Version::V1, vec![]).unwrap();
+    quic_insert(client_initial, &mut server).unwrap();
+
+    let Some(QuicEvent::Message(first_reply)) = server.events().next() else {
+        panic!("expected ServerHello");
+    };
+    let ClientHandshake::NeedsInput(mut client) = client
+        .process(
+            &mut SliceInput::new(&mut [first_reply[0]]),
+            &mut vec![],
+            Space::Initial,
+        )
+        .unwrap()
+    else {
+        panic!("a partial ServerHello should need more input");
+    };
+    assert!(
+        client
+            .select_quic_version(quic::Version::V2)
+            .is_err()
+    );
+}
+
+#[test]
+fn test_quic_rejects_changed_transport_parameters_on_hello_retry() {
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let (client_config, server_config) = make_quic_retry_configs(&provider, true);
+    let params = b"client transport parameters for retry";
+    let mut client = Arc::new(client_config)
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, params.to_vec())
+        .unwrap();
+    let accepted = accept_initial(&mut client, quic::Version::V1);
+    let mut flight = vec![];
+    let ServerHandshake::NeedsInput(server) = accepted
+        .choose_config_with_version(
+            Arc::new(server_config),
+            quic::Version::V2,
+            vec![],
+            &mut flight,
+        )
+        .unwrap()
+    else {
+        panic!("expected HelloRetryRequest");
+    };
+    assert!(matches!(flight.as_slice(), [QuicEvent::Message(_)]));
+    client
+        .select_quic_version(quic::Version::V2)
+        .unwrap();
+    quic_insert(flight, &mut client).unwrap();
+
+    let mut second_hello = flatten_events(&mut client);
+    let offset = second_hello
+        .windows(params.len())
+        .position(|bytes| bytes == params)
+        .unwrap();
+    second_hello[offset] ^= 1;
+    let error = server
+        .process(
+            &mut SliceInput::new(&mut second_hello),
+            &mut vec![],
+            Space::Initial,
+        )
+        .unwrap_err();
+    assert_eq!(
+        error,
+        PeerMisbehaved::QuicTransportParametersDifferedOnRetry.into()
+    );
+    assert_eq!(
+        AlertDescription::try_from(&error).ok(),
+        Some(AlertDescription::IllegalParameter)
+    );
+}
+
+#[test]
+fn test_quic_compatible_version_tickets_and_early_keys() {
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let kt = KeyType::default();
+
+    for stateless in [false, true] {
+        let mut client_config = make_client_config(kt, &provider);
+        client_config.enable_early_data = true;
+        let session_store = Arc::new(ClientStorage::new());
+        client_config.resumption = Resumption::store(session_store.clone());
+        let client_config = Arc::new(client_config);
+        let mut server_config = make_server_config(kt, &provider);
+        server_config.send_tls13_tickets = Tls13Tickets { default: 3, max: 3 };
+        if stateless {
+            server_config.ticketer = Some(
+                provider
+                    .ticketer_factory
+                    .ticketer()
+                    .unwrap(),
+            );
+        } else {
+            server_config.max_early_data_size = u32::MAX;
+        }
+        let server_config = Arc::new(server_config);
+        let client = |version| {
+            client_config
+                .connect(server_name("localhost"))
+                .build_quic(version, vec![])
+                .unwrap()
+        };
+
+        // Seed a shared cache with tickets issued by the V1 to V2 handshake.
+        let mut seed = client(quic::Version::V1);
+        let accepted = accept_initial(&mut seed, quic::Version::V1);
+        let mut flight = vec![];
+        let ServerHandshake::NeedsInput(server) = accepted
+            .choose_config_with_version(
+                server_config.clone(),
+                quic::Version::V2,
+                vec![],
+                &mut flight,
+            )
+            .unwrap()
+        else {
+            panic!("expected ServerHello");
+        };
+        seed.select_quic_version(quic::Version::V2)
+            .unwrap();
+        quic_insert(flight, &mut seed).unwrap();
+        complete_selected_server(server, &mut seed);
+        assert_eq!(seed.tls13_tickets_received(), 3);
+
+        // The same V2 ticket cannot be offered by a V1 client or accepted by a V1 server.
+        session_store.ops_and_reset();
+        let mut wrong_client = client(quic::Version::V1);
+        assert!(
+            session_store
+                .ops_and_reset()
+                .iter()
+                .any(|op| matches!(op, ClientStorageOp::TakeTls13Ticket(_, false)))
+        );
+        let mut server =
+            Connection::new_quic(server_config.clone(), quic::Version::V1, vec![]).unwrap();
+        assert!(wrong_client.zero_rtt_keys().is_none());
+        quic_transfer(&mut wrong_client, &mut server).unwrap();
+        assert_eq!(server.handshake_kind(), Some(HandshakeKind::Full));
+        let mut matching_client = client(quic::Version::V2);
+        assert!(
+            session_store
+                .ops_and_reset()
+                .iter()
+                .any(|op| matches!(op, ClientStorageOp::TakeTls13Ticket(_, true)))
+        );
+        let mut server =
+            Connection::new_quic(server_config.clone(), quic::Version::V1, vec![]).unwrap();
+        quic_transfer(&mut matching_client, &mut server).unwrap();
+        assert_eq!(server.handshake_kind(), Some(HandshakeKind::Full));
+        assert!(server.zero_rtt_keys().is_none());
+
+        // On the reverse switch, resumption uses the initial V2 while handshake keys use V1.
+        let mut resumed = client(quic::Version::V2);
+        let before = resumed.zero_rtt_keys();
+        let accepted = accept_initial(&mut resumed, quic::Version::V2);
+        let mut flight = vec![];
+        let ServerHandshake::NeedsInput(server) = accepted
+            .choose_config_with_version(server_config, quic::Version::V1, vec![], &mut flight)
+            .unwrap()
+        else {
+            panic!("expected resumed ServerHello");
+        };
+        assert_eq!(server.handshake_kind(), Some(HandshakeKind::Resumed));
+        resumed
+            .select_quic_version(quic::Version::V1)
+            .unwrap();
+        if stateless {
+            assert!(before.is_none());
+            assert!(server.zero_rtt_keys().is_none());
+        } else {
+            let before = before.unwrap();
+            let after = resumed.zero_rtt_keys().unwrap();
+            let server_early = server.zero_rtt_keys().unwrap();
+            assert!(equal_packet_keys(
+                before.packet.as_ref(),
+                after.packet.as_ref()
+            ));
+            assert!(equal_packet_keys(
+                before.packet.as_ref(),
+                server_early.packet.as_ref()
+            ));
+        }
+        quic_insert(flight, &mut resumed).unwrap();
+        complete_selected_server(server, &mut resumed);
+        assert_eq!(resumed.handshake_kind(), Some(HandshakeKind::Resumed));
+        assert_eq!(resumed.side().is_early_data_accepted(), !stateless);
+    }
+}
+
+#[test]
+fn test_quic_rejects_non_aes128_initial_suite() {
+    let kt = KeyType::default();
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let client_config = Arc::new(make_client_config(kt, &provider));
+    let server_config = Arc::new(make_server_config(kt, &provider));
+    let wrong_suite =
+        quic::Suite::try_from(provider::cipher_suite::TLS13_AES_256_GCM_SHA384).unwrap();
+
+    assert_eq!(
+        client_config
+            .connect(server_name("localhost"))
+            .start_quic_handshake_with_initial_suite(
+                quic::Version::V1,
+                vec![],
+                wrong_suite,
+                &mut vec![]
+            )
+            .unwrap_err(),
+        ApiMisuse::NoQuicInitialCipherSuite.into()
+    );
+    assert_eq!(
+        Connection::new_quic_with_initial_suite(
+            server_config.clone(),
+            quic::Version::V1,
+            vec![],
+            wrong_suite
+        )
+        .unwrap_err(),
+        ApiMisuse::NoQuicInitialCipherSuite.into()
+    );
+
+    let mut client = client_config
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, vec![])
+        .unwrap();
+    let accepted = accept_initial(&mut client, quic::Version::V1);
+    assert_eq!(
+        accepted
+            .choose_config_with_version_and_initial_suite(
+                server_config,
+                quic::Version::V2,
+                vec![],
+                wrong_suite,
+                &mut vec![]
+            )
+            .unwrap_err(),
+        ApiMisuse::NoQuicInitialCipherSuite.into()
+    );
+}
+
+fn make_quic_retry_configs(provider: &CryptoProvider, retry: bool) -> (ClientConfig, ServerConfig) {
+    let kt = KeyType::default();
+    let groups = vec![provider::kx_group::SECP256R1, provider::kx_group::SECP384R1];
+    let client = make_client_config_with_kx_groups(kt, groups.clone(), provider);
+    let server = make_server_config_with_kx_groups(
+        kt,
+        if retry {
+            vec![provider::kx_group::SECP384R1]
+        } else {
+            groups
+        },
+        provider,
+    );
+    (client, server)
+}
+
+fn accept_initial(
+    client: &mut Connection<ClientSide, Quic>,
+    version: quic::Version,
+) -> Accepted<Quic> {
+    let ServerHandshake::Accepted(accepted) = ServerHandshake::start(version)
+        .process(
+            &mut SliceInput::new(&mut flatten_events(client)),
+            &mut vec![],
+            Space::Initial,
+        )
+        .unwrap()
+    else {
+        panic!("expected complete ClientHello");
+    };
+    accepted
+}
+
+fn complete_selected_server(
+    server: NeedsInput<ServerSide>,
+    client: &mut Connection<ClientSide, Quic>,
+) -> (Connection<ServerSide, Quic>, KeyChanges) {
+    let mut finished = vec![];
+    let client_keys = insert_quic_events(client.events(), |message| {
+        assert_eq!(space(message), Space::Handshake);
+        finished.extend_from_slice(message);
+        Ok(())
+    })
+    .unwrap();
+    let mut tickets = vec![];
+    let ServerHandshake::Complete(server) = server
+        .process(
+            &mut SliceInput::new(&mut finished),
+            &mut tickets,
+            Space::Handshake,
+        )
+        .unwrap()
+    else {
+        panic!("expected server handshake completion");
+    };
+    quic_insert(tickets, client).unwrap();
+    assert!(!client.is_handshaking());
+    (server, client_keys)
+}
+
+#[derive(Debug, Default)]
+struct QuicKeyLog(Mutex<Vec<(String, Vec<u8>)>>);
+
+impl KeyLog for QuicKeyLog {
+    fn log(&self, label: &str, _: &[u8], secret: &[u8]) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((label.into(), secret.into()));
+    }
+}
+
+fn packet_key_for(
+    suite: &Tls13CipherSuite,
+    secret: &[u8],
+    version: quic::Version,
+) -> Box<dyn quic::PacketKey> {
+    let (packet_label, iv_label): (&[u8], &[u8]) = match version {
+        quic::Version::V1 => (b"quic key", b"quic iv"),
+        quic::Version::V2 => (b"quicv2 key", b"quicv2 iv"),
+        _ => unreachable!(),
+    };
+    let expander = suite
+        .hkdf_provider
+        .expander_for_okm(&OkmBlock::new(secret));
+    suite.quic.unwrap().packet_key(
+        expand_quic_label::<AeadKey, 32>(&*expander, packet_label),
+        expand_quic_label::<Iv, 12>(&*expander, iv_label),
+    )
+}
+
+fn expand_quic_label<T: From<[u8; N]>, const N: usize>(
+    expander: &dyn HkdfExpander,
+    label: &[u8],
+) -> T {
+    expand(
+        expander,
+        &[
+            &(N as u16).to_be_bytes(),
+            &[(b"tls13 ".len() + label.len()) as u8],
+            b"tls13 ",
+            label,
+            &[0],
+        ],
+    )
 }
 
 #[test]
@@ -1068,14 +1564,21 @@ fn quic_insert(
     events: Vec<QuicEvent>,
     receiver: &mut Connection<impl SideData, Quic>,
 ) -> Result<KeyChanges, Error> {
+    insert_quic_events(events, |message| {
+        let space = space(message);
+        receiver.read_hs(&mut SliceInput::new(message), space)
+    })
+}
+
+fn insert_quic_events(
+    events: impl IntoIterator<Item = QuicEvent>,
+    mut receive: impl FnMut(&mut [u8]) -> Result<(), Error>,
+) -> Result<KeyChanges, Error> {
     let mut changes = KeyChanges::default();
 
     for e in events {
         match e {
-            QuicEvent::Message(mut m) => {
-                let space = space(&m);
-                receiver.read_hs(&mut SliceInput::new(&mut m), space)?
-            }
+            QuicEvent::Message(mut m) => receive(&mut m)?,
 
             // In a real QUIC implementation, we would handle key changes here
             QuicEvent::KeyChange(kc @ quic::KeyChange::Handshake { .. }) => {
@@ -1762,7 +2265,7 @@ fn quic_client_ignores_stored_session_with_non_quic_suite() {
         storage
             .ops()
             .iter()
-            .any(|op| matches!(op, rustls_test::ClientStorageOp::InsertTls13Ticket(_)))
+            .any(|op| matches!(op, ClientStorageOp::InsertTls13Ticket(_)))
     );
 
     // Now connect over QUIC, sharing the session store.  This provider _does_ offer a

@@ -91,7 +91,29 @@ impl ClientConnectionBuilder {
         params: Vec<u8>,
     ) -> Result<Connection<ClientSide, Quic>, Error> {
         self.config.check_quic()?;
+        self.build_quic_inner(version, params)
+    }
 
+    /// Finalize the builder and create a QUIC connection with an explicit Initial suite.
+    ///
+    /// The QUIC transport uses `initial_suite` for Initial packet protection. The suite must
+    /// provide TLS13_AES_128_GCM_SHA256. The TLS handshake chooses among the QUIC-compatible
+    /// cipher suites in the client configuration.
+    pub fn build_quic_with_initial_suite(
+        self,
+        version: quic::Version,
+        params: Vec<u8>,
+        initial_suite: quic::Suite,
+    ) -> Result<Connection<ClientSide, Quic>, Error> {
+        initial_suite.check_initial(self.config.provider())?;
+        self.build_quic_inner(version, params)
+    }
+
+    fn build_quic_inner(
+        self,
+        version: quic::Version,
+        params: Vec<u8>,
+    ) -> Result<Connection<ClientSide, Quic>, Error> {
         let exts = ClientExtensionsInput {
             transport_parameters: Some(match version {
                 quic::Version::V1 | quic::Version::V2 => {
@@ -105,10 +127,7 @@ impl ClientConnectionBuilder {
             )
         };
 
-        let quic = Quic {
-            version,
-            ..Quic::default()
-        };
+        let quic = Quic::new(version);
 
         let mut tls = Vec::new();
         let conn = Connection::for_client(self.config, self.name, exts, quic, &mut tls)?;
@@ -138,6 +157,22 @@ impl ClientConnectionBuilder {
         output: &mut Vec<quic::QuicEvent>,
     ) -> Result<quic::NeedsInput<ClientSide>, Error> {
         let mut conn = self.build_quic(version, params)?;
+        output.extend(conn.events());
+        Ok(quic::NeedsInput(conn))
+    }
+
+    /// Start a QUIC handshake with a separate Initial packet protection suite.
+    ///
+    /// See [`Self::build_quic_with_initial_suite()`] for the Initial suite requirements.
+    /// As with [`Self::start_quic_handshake()`], the resulting events are appended to `output`.
+    pub fn start_quic_handshake_with_initial_suite(
+        self,
+        version: quic::Version,
+        params: Vec<u8>,
+        initial_suite: quic::Suite,
+        output: &mut Vec<quic::QuicEvent>,
+    ) -> Result<quic::NeedsInput<ClientSide>, Error> {
+        let mut conn = self.build_quic_with_initial_suite(version, params, initial_suite)?;
         output.extend(conn.events());
         Ok(quic::NeedsInput(conn))
     }

@@ -539,6 +539,7 @@ fn test_client_rejects_tls12_server_hello_echoing_compatibility_session_id() {
         ClientSessionKey {
             config_hash: config.config_hash(),
             server_name: server_name.clone(),
+            quic_version: None,
         },
         Tls13Session::new(
             &NewSessionTicketPayloadTls13::new(
@@ -1304,6 +1305,7 @@ fn client_receives_ee_accepting_early_data(
         ClientSessionKey {
             config_hash: config.config_hash(),
             server_name: server_name.clone(),
+            quic_version: None,
         },
         Tls13Session::new(
             &ticket,

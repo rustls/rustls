@@ -129,7 +129,7 @@ impl<T: Transport> TryFrom<Connection<ClientSide, T>> for ClientNext<T> {
 pub struct Accepted<T: Transport> {
     // invariant: `core.inner.state` is `Err(_)` and requires restoring
     pub(crate) conn: Connection<ServerSide, T>,
-    choose_config: Box<ChooseConfig>,
+    pub(crate) choose_config: Box<ChooseConfig>,
 }
 
 impl<T: Transport> Accepted<T> {

@@ -518,14 +518,7 @@ impl ChooseConfig {
     }
 
     pub(crate) fn client_hello(&self) -> ClientHello<'_> {
-        let MessagePayload::Handshake {
-            parsed: HandshakeMessagePayload(HandshakePayload::ClientHello(client_hello)),
-            ..
-        } = &self.client_hello.message.payload
-        else {
-            unreachable!();
-        };
-
+        let client_hello = self.client_hello_payload();
         let server_name = client_hello
             .server_name
             .as_ref()
@@ -533,6 +526,24 @@ impl ChooseConfig {
             .map(Cow::Owned);
 
         ClientHello::new(client_hello, None, server_name, None)
+    }
+
+    pub(crate) fn quic_transport_parameters(&self) -> Option<&[u8]> {
+        self.client_hello_payload()
+            .transport_parameters
+            .as_ref()
+            .map(Payload::bytes)
+    }
+
+    fn client_hello_payload(&self) -> &ClientHelloPayload {
+        let MessagePayload::Handshake {
+            parsed: HandshakeMessagePayload(HandshakePayload::ClientHello(client_hello)),
+            ..
+        } = &self.client_hello.message.payload
+        else {
+            unreachable!();
+        };
+        client_hello
     }
 
     fn set_resumption_data(&mut self, resumption_data: &[u8]) -> Result<(), Error> {

@@ -297,11 +297,16 @@ impl ServerConfig {
     ///
     /// These are the same checks made when creating a QUIC server connection.
     pub fn check_quic(&self) -> Result<quic::Suite, Error> {
+        self.check_quic_early_data()?;
+        self.provider.quic_initial()
+    }
+
+    pub(crate) fn check_quic_early_data(&self) -> Result<(), Error> {
         if self.max_early_data_size != 0 && self.max_early_data_size != 0xffff_ffff {
             return Err(ApiMisuse::QuicRestrictsMaxEarlyDataSize.into());
         }
 
-        self.provider.quic_initial()
+        Ok(())
     }
 
     /// Return the FIPS validation status for connections made with this configuration.

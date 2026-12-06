@@ -505,6 +505,9 @@ impl ClientHelloInput {
         let session_key = ClientSessionKey {
             config_hash: config.config_hash(),
             server_name,
+            quic_version: output
+                .quic()
+                .map(|quic| quic.original_version()),
         };
         let mut resuming = ClientSessionValue::retrieve(&session_key, &config, output);
         let session_id = match &mut resuming {
@@ -1146,7 +1149,9 @@ impl ClientSessionValue {
             .take_tls13_ticket(key)
             .map(ClientSessionValue::Tls13)
             .or_else(|| {
-                if config.resumption.tls12_resumption == Tls12Resumption::Disabled {
+                if key.quic_version.is_some()
+                    || config.resumption.tls12_resumption == Tls12Resumption::Disabled
+                {
                     return None;
                 }
                 config
