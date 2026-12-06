@@ -545,13 +545,13 @@ enum_builder! {
         secp521r1 => 0x0019,
         X25519 => 0x001d,
         X448 => 0x001e,
-        /// <https://www.iana.org/go/rfc8734>
+        /// <https://www.rfc-editor.org/info/rfc8734>
         brainpoolP256r1tls13 => 0x001f,
-        /// <https://www.iana.org/go/rfc8734>
+        /// <https://www.rfc-editor.org/info/rfc8734>
         brainpoolP384r1tls13 => 0x0020,
-        /// <https://www.iana.org/go/rfc8734>
+        /// <https://www.rfc-editor.org/info/rfc8734>
         brainpoolP512r1tls13 => 0x0021,
-        /// <https://www.iana.org/go/rfc8998>
+        /// <https://www.rfc-editor.org/info/rfc8998>
         curveSM2 => 0x0029,
         FFDHE2048 => 0x0100,
         FFDHE3072 => 0x0101,
@@ -564,12 +564,20 @@ enum_builder! {
         MLKEM768 => 0x0201,
         /// <https://datatracker.ietf.org/doc/draft-ietf-tls-mlkem/>
         MLKEM1024 => 0x0202,
-        /// <https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/>
+        /// <https://datatracker.ietf.org/doc/draft-rosomakho-tls-ecdhe-mlkem512/>
+        secp256r1MLKEM512 => 0x11e9,
+        /// <https://datatracker.ietf.org/doc/draft-rosomakho-tls-ecdhe-mlkem512/>
+        MLKEM512X25519 => 0x11ea,
+        /// <https://www.rfc-editor.org/info/rfc10024>
         secp256r1MLKEM768 => 0x11eb,
-        /// <https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/>
+        /// <https://www.rfc-editor.org/info/rfc10024>
         X25519MLKEM768 => 0x11ec,
-        /// <https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/>
+        /// <https://www.rfc-editor.org/info/rfc10024>
         secp384r1MLKEM1024 => 0x11ed,
+        /// <https://datatracker.ietf.org/doc/draft-yang-tls-hybrid-sm2-mlkem/>
+        curveSM2MLKEM768 => 0x11ee,
+        /// <https://datatracker.ietf.org/doc/draft-preussmattsson-tls-mlkem1024-x448/>
+        MLKEM1024X448 => 0x11ef,
     }
 }
 
@@ -598,6 +606,10 @@ impl NamedGroup {
                     | Self::brainpoolP384r1tls13
                     | Self::brainpoolP512r1tls13
                     | Self::curveSM2
+                    | Self::secp256r1MLKEM512
+                    | Self::MLKEM512X25519
+                    | Self::curveSM2MLKEM768
+                    | Self::MLKEM1024X448
             ),
         }
     }
