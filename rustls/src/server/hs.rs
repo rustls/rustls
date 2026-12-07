@@ -7,7 +7,7 @@ use core::fmt;
 use pki_types::DnsName;
 
 use super::config::{CipherSuiteSelector, OfferedKxGroup, VersionSuiteSelector};
-use super::{ClientHello, ServerConfig};
+use super::{AlpnPolicy, ClientHello, ServerConfig};
 use crate::SupportedCipherSuite;
 use crate::common_state::{Event, Output, OutputEvent, Protocol};
 use crate::conn::{ConnectionRandoms, Input, State, VerifySidePeerIdentity};
@@ -133,7 +133,7 @@ impl Tls12Extensions {
         using_ems: bool,
         config: &ServerConfig,
     ) -> Result<Self, Error> {
-        let common = CommonExtensions::new(hello, extra_exts, config)?;
+        let common = CommonExtensions::new(hello, extra_exts, config.alpn_policy, config)?;
 
         // Renegotiation.
         // (We don't do reneg at all, but would support the secure version if we did.)
@@ -222,7 +222,17 @@ impl Tls13Extensions {
         output: &mut dyn Output<'_>,
         config: &ServerConfig,
     ) -> Result<Self, Error> {
-        let common = CommonExtensions::new(hello, extra_exts, config)?;
+        // RFC 9001: "When using ALPN, endpoints MUST immediately close a connection
+        // (...) if an application protocol is not negotiated."
+        let common = CommonExtensions::new(
+            hello,
+            extra_exts,
+            match output.quic() {
+                Some(_) => AlpnPolicy::Strict,
+                None => config.alpn_policy,
+            },
+            config,
+        )?;
 
         let offered_client_types = hello
             .client_certificate_types
@@ -237,14 +247,6 @@ impl Tls13Extensions {
         }
 
         if let Some(quic) = output.quic() {
-            // RFC9001: "When using ALPN, endpoints MUST immediately close a connection
-            // (...) if an application protocol is not negotiated."
-            if !matches!(
-                common.alpn,
-                AlpnDecision::Selected(_) | AlpnDecision::Disabled
-            ) {
-                return Err(Error::NoApplicationProtocol);
-            }
             match hello.transport_parameters.as_ref() {
                 Some(params) => quic.transport_parameters(params.to_owned().into_vec()),
                 None => {
@@ -320,6 +322,7 @@ impl CommonExtensions {
     fn new(
         hello: &ClientHelloPayload,
         extra_exts: ServerExtensionsInput,
+        alpn_policy: AlpnPolicy,
         config: &ServerConfig,
     ) -> Result<Self, Error> {
         // ALPN
@@ -342,6 +345,12 @@ impl CommonExtensions {
             (_, []) => AlpnDecision::NoServerOffer,
             (None, _) => AlpnDecision::NoClientOffer,
         };
+
+        if alpn_policy == AlpnPolicy::Strict
+            && !matches!(alpn, AlpnDecision::Selected(_) | AlpnDecision::Disabled)
+        {
+            return Err(Error::NoApplicationProtocol);
+        }
 
         let ServerExtensionsInput {
             transport_parameters,
