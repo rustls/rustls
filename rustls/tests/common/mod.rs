@@ -14,26 +14,18 @@ pub fn server_config_builder(
 ) -> rustls::ConfigBuilder<ServerConfig, rustls::WantsVerifier> {
     // ensure `ServerConfig::builder()` is covered, even though it is
     // equivalent to `builder_with_provider(provider::provider().into())`.
-    if exactly_one_provider() {
-        rustls::ServerConfig::builder()
-    } else {
-        rustls::ServerConfig::builder_with_provider(provider.clone().into())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-    }
+    rustls::ServerConfig::builder_with_provider(provider.clone().into())
+        .with_safe_default_protocol_versions()
+        .unwrap()
 }
 
 pub fn server_config_builder_with_versions(
     versions: &[&'static rustls::SupportedProtocolVersion],
     provider: &CryptoProvider,
 ) -> rustls::ConfigBuilder<ServerConfig, rustls::WantsVerifier> {
-    if exactly_one_provider() {
-        rustls::ServerConfig::builder_with_protocol_versions(versions)
-    } else {
-        rustls::ServerConfig::builder_with_provider(provider.clone().into())
-            .with_protocol_versions(versions)
-            .unwrap()
-    }
+    rustls::ServerConfig::builder_with_provider(provider.clone().into())
+        .with_protocol_versions(versions)
+        .unwrap()
 }
 
 pub fn client_config_builder(
@@ -41,13 +33,9 @@ pub fn client_config_builder(
 ) -> rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier> {
     // ensure `ClientConfig::builder()` is covered, even though it is
     // equivalent to `builder_with_provider(provider::provider().into())`.
-    if exactly_one_provider() {
-        rustls::ClientConfig::builder()
-    } else {
-        rustls::ClientConfig::builder_with_provider(provider.clone().into())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-    }
+    rustls::ClientConfig::builder_with_provider(provider.clone().into())
+        .with_safe_default_protocol_versions()
+        .unwrap()
 }
 
 pub fn client_config_builder_with_versions(
