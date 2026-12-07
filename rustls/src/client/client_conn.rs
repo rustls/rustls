@@ -314,6 +314,7 @@ impl ClientConfig {
     #[cfg(feature = "std")]
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
     pub fn builder() -> ConfigBuilder<Self, WantsVerifier> {
+        #[allow(deprecated)]
         Self::builder_with_protocol_versions(versions::DEFAULT_VERSIONS)
     }
 
@@ -330,6 +331,7 @@ impl ClientConfig {
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
     #[cfg(feature = "std")]
+    #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
     pub fn builder_with_protocol_versions(
         versions: &[&'static versions::SupportedProtocolVersion],
     ) -> ConfigBuilder<Self, WantsVerifier> {
