@@ -18,7 +18,8 @@ use nix::unistd::Pid;
 use rustls::client::{ClientConfig, EchStatus};
 use rustls::crypto::hpke::Hpke;
 use rustls::crypto::{
-    Credentials, CryptoProvider, Identity, SignatureScheme, WebPkiSupportedAlgorithms,
+    Credentials, CryptoProvider, Identity, SignatureScheme, Signer, SigningKey,
+    WebPkiSupportedAlgorithms,
 };
 use rustls::enums::ProtocolVersion;
 use rustls::error::{
@@ -26,7 +27,7 @@ use rustls::error::{
     PeerMisbehaved,
 };
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, SubjectPublicKeyInfoDer};
 use rustls::server::ServerConfig;
 use rustls::{
     ClientSide, Connection, HandshakeKind, IoState, RootCertStore, ServerSide, SideData, Tcp,
@@ -819,6 +820,26 @@ fn load_root_certs(filename: &str) -> Arc<RootCertStore> {
             .map(|item| item.unwrap()),
     );
     Arc::new(roots)
+}
+
+#[derive(Debug)]
+struct FixedSignatureSchemeSigningKey {
+    key: Box<dyn SigningKey>,
+    scheme: SignatureScheme,
+}
+
+impl SigningKey for FixedSignatureSchemeSigningKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        if offered.contains(&self.scheme) {
+            self.key.choose_scheme(&[self.scheme])
+        } else {
+            self.key.choose_scheme(&[])
+        }
+    }
+
+    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
+        self.key.public_key()
+    }
 }
 
 fn lookup_scheme(scheme: u16) -> SignatureScheme {
