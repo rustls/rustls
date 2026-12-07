@@ -674,7 +674,7 @@ impl RpkCredential {
 struct X509Credential {
     key_file: String,
     cert_file: String,
-    use_signing_scheme: Option<u16>,
+    signing_prefs: Vec<u16>,
     must_match_issuer: bool,
 }
 
@@ -823,18 +823,35 @@ fn load_root_certs(filename: &str) -> Arc<RootCertStore> {
 }
 
 #[derive(Debug)]
-struct FixedSignatureSchemeSigningKey {
+struct FixedSignatureSchemesSigningKey {
     key: Box<dyn SigningKey>,
-    scheme: SignatureScheme,
+    schemes: Vec<SignatureScheme>,
 }
 
-impl SigningKey for FixedSignatureSchemeSigningKey {
-    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-        if offered.contains(&self.scheme) {
-            self.key.choose_scheme(&[self.scheme])
-        } else {
-            self.key.choose_scheme(&[])
+impl FixedSignatureSchemesSigningKey {
+    fn wrap(mut certkey: Credentials, prefs: &[u16]) -> Credentials {
+        if !prefs.is_empty() {
+            certkey.key = Box::new(Self {
+                key: certkey.key,
+                schemes: prefs
+                    .iter()
+                    .copied()
+                    .map(lookup_scheme)
+                    .collect(),
+            });
         }
+        certkey
+    }
+}
+
+impl SigningKey for FixedSignatureSchemesSigningKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        let offered = offered
+            .iter()
+            .copied()
+            .filter(|scheme| self.schemes.contains(scheme))
+            .collect::<Vec<_>>();
+        self.key.choose_scheme(&offered)
     }
 
     fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
