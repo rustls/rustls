@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use pki_types::{DnsName, FipsStatus, SubjectPublicKeyInfoDer, UnixTime};
 use provider::cipher_suite;
-use rustls::client::{EchConfig, EchGreaseConfig, EchMode, EchStatus, Resumption};
+use rustls::client::{AlpnPolicy, EchConfig, EchGreaseConfig, EchMode, EchStatus, Resumption};
 use rustls::crypto::cipher::{EncodableVersion, Payload, Record};
 use rustls::crypto::kx::NamedGroup;
 use rustls::crypto::{
@@ -169,7 +169,7 @@ fn connection_level_alpn_protocols() {
 
 #[test]
 fn server_selects_unoffered_alpn_checked() {
-    let result = unoffered_alpn_test(true);
+    let result = unoffered_alpn_test(AlpnPolicy::Lax);
     assert_eq!(
         result.err(),
         Some(PeerMisbehaved::SelectedUnofferedApplicationProtocol.into())
@@ -178,16 +178,16 @@ fn server_selects_unoffered_alpn_checked() {
 
 #[test]
 fn server_selects_unoffered_alpn_unchecked() {
-    let result = unoffered_alpn_test(false);
+    let result = unoffered_alpn_test(AlpnPolicy::Unchecked);
     assert_ne!(
         result.err(),
         Some(PeerMisbehaved::SelectedUnofferedApplicationProtocol.into())
     );
 }
 
-fn unoffered_alpn_test(check_selected_alpn: bool) -> Result<rustls::IoState, Error> {
+fn unoffered_alpn_test(policy: AlpnPolicy) -> Result<rustls::IoState, Error> {
     let mut config = make_client_config(KeyType::default(), &provider::DEFAULT_PROVIDER);
-    config.check_selected_alpn = check_selected_alpn;
+    config.alpn_policy = policy;
     let mut client_output = Vec::new();
     let mut client = Arc::new(config)
         .connect(server_name("localhost"))

@@ -69,10 +69,12 @@ pub struct ClientConfig {
     /// If empty, no ALPN extension is sent.
     pub alpn_protocols: Vec<ApplicationProtocol<'static>>,
 
-    /// Whether to check the selected ALPN was offered.
+    /// What requirements to place on the server's ALPN choice.
     ///
-    /// The default is true.
-    pub check_selected_alpn: bool,
+    /// QUIC connections always use [`AlpnPolicy::Strict`], as RFC 9001 requires.
+    ///
+    /// The default is [`AlpnPolicy::Lax`].
+    pub alpn_policy: AlpnPolicy,
 
     /// How and when the client can resume a previous session.
     ///
@@ -316,6 +318,21 @@ impl ClientConfig {
     pub(super) fn config_hash(&self) -> [u8; 32] {
         self.domain.config_hash
     }
+}
+
+/// What requirements a client places on the server's ALPN choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum AlpnPolicy {
+    /// The server is allowed to not select a protocol, but any it selects must have been offered.
+    #[default]
+    Lax,
+    /// The server is required to select an offered protocol, if any were offered.
+    ///
+    /// Otherwise the handshake fails with [`Error::NoApplicationProtocol`].
+    Strict,
+    /// The server is allowed to select a protocol which wasn't offered.
+    Unchecked,
 }
 
 struct HashAdapter<'a>(&'a mut dyn hash::Context);
@@ -784,7 +801,7 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
         let require_ems = !matches!(self.provider.fips(), FipsStatus::Unvalidated);
         Ok(ClientConfig {
             alpn_protocols: Vec::new(),
-            check_selected_alpn: true,
+            alpn_policy: AlpnPolicy::default(),
             resumption: Resumption::default(),
             max_fragment_size: None,
             enable_sni: true,
