@@ -33,6 +33,7 @@
     "ServerOCSPCallback*": "ocsp not supported for servers",
     "SendUnsolicitedOCSPOnCertificate-TLS13": "we unconditionally request a stapled OCSP response",
     "DuplicateCertCompressionExt*-TLS12": "RFC8879: if TLS 1.2 or earlier is negotiated, the peers MUST ignore this extension",
+    "SendHelloRetryRequest-2-TLS13": "we prefer the predicted P-384 share over X25519, so don't send HRR",
 #if defined(RING)
     "*-ML-DSA-*": "no ML-DSA verification support in *ring*",
     "TLS-ECH-*": "*ring* has no HPKE provider for ECH",
