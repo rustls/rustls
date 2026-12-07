@@ -42,13 +42,9 @@ pub fn client_config_builder_with_versions(
     versions: &[&'static rustls::SupportedProtocolVersion],
     provider: &CryptoProvider,
 ) -> rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier> {
-    if exactly_one_provider() {
-        rustls::ClientConfig::builder_with_protocol_versions(versions)
-    } else {
-        rustls::ClientConfig::builder_with_provider(provider.clone().into())
-            .with_protocol_versions(versions)
-            .unwrap()
-    }
+    rustls::ClientConfig::builder_with_provider(provider.clone().into())
+        .with_protocol_versions(versions)
+        .unwrap()
 }
 
 pub fn webpki_client_verifier_builder(

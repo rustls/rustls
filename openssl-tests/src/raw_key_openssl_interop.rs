@@ -48,7 +48,9 @@ mod client {
             client_private_key,
         ));
 
-        ClientConfig::builder_with_protocol_versions(&[&TLS13])
+        ClientConfig::builder_with_provider(Arc::new(provider::default_provider()))
+            .with_protocol_versions(&[&TLS13])
+            .unwrap()
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(SimpleRpkServerCertVerifier::new(vec![
                 server_raw_key,
@@ -196,7 +198,9 @@ mod server {
         let client_cert_verifier = Arc::new(SimpleRpkClientCertVerifier::new(vec![client_raw_key]));
         let server_cert_resolver = Arc::new(AlwaysResolvesServerRawPublicKeys::new(certified_key));
 
-        ServerConfig::builder_with_protocol_versions(&[&TLS13])
+        ServerConfig::builder_with_provider(Arc::new(provider::default_provider()))
+            .with_protocol_versions(&[&TLS13])
+            .unwrap()
             .with_client_cert_verifier(client_cert_verifier)
             .with_cert_resolver(server_cert_resolver)
     }
