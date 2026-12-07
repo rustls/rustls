@@ -644,18 +644,17 @@ impl ExpectClientHello {
         .ok_or(PeerIncompatible::NoCipherSuitesInCommon)?;
 
         // Finally, choose a key exchange group that is compatible with the selected cipher suite.
-        let maybe_skxg = supported_groups
-            .iter()
-            .find(|&&skxg| suite.usable_for_kx_algorithm(skxg.name().key_exchange_algorithm()));
+        supported_groups
+            .retain(|skxg| suite.usable_for_kx_algorithm(skxg.name().key_exchange_algorithm()));
 
         if selected_version == ProtocolVersion::TLSv1_3 {
             // This unwrap is structurally guaranteed by the early return for `!ffdhe_possible && !ecdhe_possible`
-            return Ok((*suite, *maybe_skxg.unwrap()));
+            return Ok((*suite, *supported_groups.first().unwrap()));
         }
 
         // For TLS1.2, the server can unilaterally choose a DHE group if it has one and
         // there was no better option.
-        match maybe_skxg {
+        match supported_groups.first() {
             Some(skxg) => Ok((*suite, *skxg)),
             None if suite.usable_for_kx_algorithm(KeyExchangeAlgorithm::DHE) => {
                 // If kx for the selected cipher suite is DHE and no DHE groups are specified in the extension,
