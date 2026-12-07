@@ -259,6 +259,22 @@ enum_builder! {
 }
 
 impl NamedGroup {
+    /// Which named groups servers prefer for key exchange.
+    ///
+    /// Returns a rank as a `u8`, with lower values indicating higher preference.
+    pub(crate) fn rank(self) -> u8 {
+        use NamedGroup::*;
+        match self {
+            // Groups that include a post-quantum key exchange component are ranked lowest.
+            MLKEM512 | MLKEM768 | MLKEM1024 | secp256r1MLKEM768 | X25519MLKEM768 => 0,
+            // Next, rank groups that don't include weakened elliptic curves.
+            secp384r1 | secp521r1 | X448 => 1,
+            // All other groups are ranked lowest.
+            secp256r1 | X25519 | FFDHE2048 | FFDHE3072 | FFDHE4096 | FFDHE6144 | FFDHE8192
+            | Unknown(_) => 2,
+        }
+    }
+
     /// Return the key exchange algorithm associated with this `NamedGroup`
     pub fn key_exchange_algorithm(self) -> KeyExchangeAlgorithm {
         match u16::from(self) {

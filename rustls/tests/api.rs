@@ -6988,20 +6988,20 @@ fn test_client_sends_share_for_less_preferred_group() {
     let shared_storage = Arc::new(ClientStorage::new());
     let provider = provider::default_provider();
 
-    // first, client sends a secp384r1 share and server agrees. secp384r1 is inserted
+    // first, client sends a secp256r1 share and server agrees. secp256r1 is inserted
     //   into kx group cache.
     let mut client_config_1 = make_client_config_with_kx_groups(
         KeyType::Rsa2048,
-        vec![provider::kx_group::SECP384R1],
+        vec![provider::kx_group::SECP256R1],
         &provider,
     );
     client_config_1.resumption = Resumption::store(shared_storage.clone());
 
-    // second, client supports (x25519, secp384r1) and so kx group cache
+    // second, client supports (x25519, secp256r1) and so kx group cache
     //   contains a supported but less-preferred group.
     let mut client_config_2 = make_client_config_with_kx_groups(
         KeyType::Rsa2048,
-        vec![provider::kx_group::X25519, provider::kx_group::SECP384R1],
+        vec![provider::kx_group::X25519, provider::kx_group::SECP256R1],
         &provider,
     );
     client_config_2.resumption = Resumption::store(shared_storage.clone());
@@ -7019,7 +7019,7 @@ fn test_client_sends_share_for_less_preferred_group() {
         client_1
             .negotiated_key_exchange_group()
             .map(|kxg| kxg.name()),
-        Some(NamedGroup::secp384r1)
+        Some(NamedGroup::secp256r1)
     );
     assert_eq!(client_1.handshake_kind(), Some(HandshakeKind::Full));
 
@@ -7028,10 +7028,10 @@ fn test_client_sends_share_for_less_preferred_group() {
     assert_eq!(ops.len(), 7);
     assert!(matches!(
         ops[3],
-        ClientStorageOp::SetKxHint(_, rustls::NamedGroup::secp384r1)
+        ClientStorageOp::SetKxHint(_, rustls::NamedGroup::secp256r1)
     ));
 
-    // second handshake; HRR'd from secp384r1 to X25519
+    // second handshake; HRR'd from secp256r1 to X25519
     let (mut client_2, mut server) = make_pair_for_configs(client_config_2, server_config);
     do_handshake(&mut client_2, &mut server);
     assert_eq!(
@@ -7042,6 +7042,40 @@ fn test_client_sends_share_for_less_preferred_group() {
     );
     assert_eq!(
         client_2.handshake_kind(),
+        Some(HandshakeKind::FullWithHelloRetryRequest)
+    );
+}
+
+#[cfg(feature = "aws_lc_rs")]
+#[test]
+fn test_server_prefers_post_quantum_group() {
+    if !provider_is_aws_lc_rs() {
+        return;
+    }
+
+    // client prefers (and sends a share for) a classical group, but also supports a
+    // post-quantum secure group: the server should select the latter.
+    let provider = provider::default_provider();
+    let client_config = make_client_config_with_kx_groups(
+        KeyType::Rsa2048,
+        vec![
+            provider::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        ],
+        &provider,
+    );
+    let server_config = make_server_config(KeyType::Rsa2048, &provider);
+
+    let (mut client, mut server) = make_pair_for_configs(client_config, server_config);
+    do_handshake(&mut client, &mut server);
+    assert_eq!(
+        client
+            .negotiated_key_exchange_group()
+            .map(|kxg| kxg.name()),
+        Some(NamedGroup::X25519MLKEM768)
+    );
+    assert_eq!(
+        client.handshake_kind(),
         Some(HandshakeKind::FullWithHelloRetryRequest)
     );
 }
