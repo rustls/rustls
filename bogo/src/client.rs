@@ -22,8 +22,8 @@ use rustls::{ClientConfig, DistinguishedName, Error};
 use super::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
 use super::opts::Options;
 use super::{
-    ALL_HPKE_SUITES, Credential, FixedSignatureSchemeSigningKey, GREASE_25519_PUBKEY,
-    GREASE_HPKE_SUITE, KeyLogMemo, load_root_certs, lookup_scheme, quit,
+    ALL_HPKE_SUITES, Credential, FixedSignatureSchemesSigningKey, GREASE_25519_PUBKEY,
+    GREASE_HPKE_SUITE, KeyLogMemo, load_root_certs, quit,
 };
 
 pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientConfig> {
@@ -315,7 +315,7 @@ struct ClientCert {
 }
 
 impl ClientCert {
-    fn new(mut certkey: Credentials, meta: &Credential) -> Self {
+    fn new(certkey: Credentials, meta: &Credential) -> Self {
         let Identity::X509(id) = &*certkey.identity else {
             panic!("only X.509 client certs supported");
         };
@@ -332,12 +332,7 @@ impl ClientCert {
             issuer_names.push(DistinguishedName::in_sequence(parsed_cert.issuer()));
         }
 
-        if let Some(scheme) = meta.use_signing_scheme {
-            certkey.key = Box::new(FixedSignatureSchemeSigningKey {
-                key: certkey.key,
-                scheme: lookup_scheme(scheme),
-            });
-        }
+        let certkey = FixedSignatureSchemesSigningKey::wrap(certkey, &meta.signing_prefs);
 
         Self {
             certkey,

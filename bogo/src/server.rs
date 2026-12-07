@@ -1,21 +1,17 @@
 use std::sync::Arc;
 
 use rustls::client::danger::HandshakeSignatureValid;
-use rustls::crypto::{
-    Credentials, CryptoProvider, SelectedCredential, SignatureScheme, SingleCredential,
-    VerifiedIdentity,
-};
+use rustls::crypto::{CryptoProvider, SignatureScheme, SingleCredential, VerifiedIdentity};
 use rustls::enums::ApplicationProtocol;
-use rustls::error::PeerIncompatible;
 use rustls::server::danger::{ClientIdentity, ClientVerifier, SignatureVerificationInput};
 use rustls::server::{
-    self, ClientHello, PreferClientOrder, PreferServerOrder, ServerSessionKey, Tls13Tickets,
+    self, PreferClientOrder, PreferServerOrder, ServerSessionKey, Tls13Tickets,
     WebPkiClientVerifier,
 };
 use rustls::{DistinguishedName, Error, ServerConfig};
 
 use super::opts::Options;
-use super::{Credential, KeyLogMemo, X509Credential, load_root_certs, lookup_scheme};
+use super::{Credential, FixedSignatureSchemesSigningKey, KeyLogMemo, load_root_certs};
 use crate::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
 
 pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ServerConfig> {
@@ -40,16 +36,10 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ServerCon
     let mut credentials = cred.load_from_file(&provider);
     credentials.ocsp = Some(opts.server_ocsp_response.clone());
 
-    let cert_resolver = match cred {
-        Credential::X509(X509Credential {
-            use_signing_scheme: Some(scheme),
-            ..
-        }) => Arc::new(FixedSignatureSchemeServerCertResolver {
-            credentials,
-            scheme: lookup_scheme(*scheme),
-        }) as Arc<dyn server::ServerCredentialResolver>,
-        _ => Arc::new(SingleCredential::from(credentials)),
-    };
+    if let Credential::X509(x) = cred {
+        credentials = FixedSignatureSchemesSigningKey::wrap(credentials, &x.signing_prefs);
+    }
+    let cert_resolver = Arc::new(SingleCredential::from(credentials));
 
     let mut cfg = ServerConfig::builder(Arc::new(provider))
         .with_client_cert_verifier(client_auth)
@@ -179,31 +169,6 @@ impl ClientVerifier for DummyClientAuth {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.parent.supported_verify_schemes()
-    }
-}
-
-#[derive(Debug)]
-struct FixedSignatureSchemeServerCertResolver {
-    credentials: Credentials,
-    scheme: SignatureScheme,
-}
-
-impl server::ServerCredentialResolver for FixedSignatureSchemeServerCertResolver {
-    fn resolve(&self, client_hello: &ClientHello<'_>) -> Result<SelectedCredential, Error> {
-        if !client_hello
-            .signature_schemes()
-            .contains(&self.scheme)
-        {
-            return Err(Error::PeerIncompatible(
-                PeerIncompatible::NoSignatureSchemesInCommon,
-            ));
-        }
-
-        self.credentials
-            .signer(&[self.scheme])
-            .ok_or(Error::PeerIncompatible(
-                PeerIncompatible::NoSignatureSchemesInCommon,
-            ))
     }
 }
 
