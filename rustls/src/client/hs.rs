@@ -14,6 +14,7 @@ use super::{
     tls13,
 };
 use crate::check::inappropriate_handshake_message;
+use crate::client::config::AlpnPolicy;
 use crate::common_state::{EarlyDataEvent, Event, Output, OutputEvent, Protocol};
 use crate::conn::{Input, State, StateMachine, VerifySidePeerIdentity};
 use crate::crypto::cipher::{EncodableVersion, Payload};
@@ -157,7 +158,7 @@ impl ExpectServerHello {
                     .selected_protocol
                     .as_ref()
                     .map(|s| s.as_ref()),
-                self.input.config.check_selected_alpn,
+                self.input.config.alpn_policy,
             )?;
         }
 
@@ -1107,11 +1108,17 @@ pub(super) fn process_alpn_protocol(
     output: &mut dyn Output<'_>,
     offered_protocols: &[ApplicationProtocol<'_>],
     selected: Option<&ApplicationProtocol<'_>>,
-    check_selected_offered: bool,
+    policy: AlpnPolicy,
 ) -> Result<(), Error> {
     if let Some(alpn_protocol) = selected {
-        if check_selected_offered && !offered_protocols.contains(alpn_protocol) {
+        if policy != AlpnPolicy::Unchecked && !offered_protocols.contains(alpn_protocol) {
             return Err(PeerMisbehaved::SelectedUnofferedApplicationProtocol.into());
+        }
+    }
+
+    if let AlpnPolicy::Strict = policy {
+        if selected.is_none() && !offered_protocols.is_empty() {
+            return Err(Error::NoApplicationProtocol);
         }
     }
 

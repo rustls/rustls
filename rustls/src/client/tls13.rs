@@ -16,6 +16,7 @@ use super::{
     Tls13ClientSessionInput, Tls13Session,
 };
 use crate::check::inappropriate_handshake_message;
+use crate::client::AlpnPolicy;
 use crate::common_state::{
     EarlyDataEvent, Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Protocol, Side,
 };
@@ -558,26 +559,21 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
             .selected_protocol
             .as_ref()
             .map(|protocol| protocol.as_ref());
+
+        // RFC 9001 says: "While ALPN only specifies that servers use this alert, QUIC clients MUST
+        // use error 0x0178 to terminate a connection when ALPN negotiation fails."
+        let alpn_policy = match self.hs.key_schedule.is_quic() {
+            true => AlpnPolicy::Strict,
+            false => self.hs.config.alpn_policy,
+        };
+
         process_alpn_protocol(
             output,
             &self.hello.alpn_protocols,
             selected_alpn,
-            self.hs.config.check_selected_alpn,
+            alpn_policy,
         )?;
         self.hs.alpn_protocol = selected_alpn.cloned();
-
-        // RFC 9001 says: "While ALPN only specifies that servers use this alert, QUIC clients MUST
-        // use error 0x0178 to terminate a connection when ALPN negotiation fails." We judge that
-        // the user intended to use ALPN (rather than some out-of-band protocol negotiation
-        // mechanism) if and only if any ALPN protocols were configured. This defends against badly-behaved
-        // servers which accept a connection that requires an application-layer protocol they do not
-        // understand.
-        if self.hs.key_schedule.is_quic()
-            && selected_alpn.is_none()
-            && !self.hello.alpn_protocols.is_empty()
-        {
-            return Err(Error::NoApplicationProtocol);
-        }
 
         if exts.client_certificate_type.is_some() {
             check_cert_type(
