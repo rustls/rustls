@@ -1,4 +1,5 @@
 #![cfg(any(feature = "ring", feature = "aws_lc_rs"))]
+#![expect(deprecated)]
 
 //! Note that the default test runner builds each test file into a separate
 //! executable, and runs tests in an indeterminate order.  That restricts us

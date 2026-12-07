@@ -13,17 +13,17 @@ use std::sync::Arc;
 
 fn main() {
     env_logger::init();
-    rustls_post_quantum::provider()
-        .install_default()
-        .unwrap();
 
     let root_store = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.into(),
     };
 
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let config =
+        rustls::ClientConfig::builder_with_provider(Arc::new(rustls_post_quantum::provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
 
     let server_name = "pq.cloudflareresearch.com"
         .try_into()
