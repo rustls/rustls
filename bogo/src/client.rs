@@ -10,9 +10,7 @@ use rustls::client::{
 };
 use rustls::crypto::hpke::HpkePublicKey;
 use rustls::crypto::kx::NamedGroup;
-use rustls::crypto::{
-    Credentials, CryptoProvider, SelectedCredential, SignatureScheme, VerifiedIdentity,
-};
+use rustls::crypto::{CryptoProvider, SelectedCredential, SignatureScheme, VerifiedIdentity};
 use rustls::enums::{ApplicationProtocol, CertificateType};
 use rustls::error::{ApiMisuse, CertificateError, EncryptedClientHelloError};
 use rustls::pki_types::ServerName;
@@ -22,8 +20,8 @@ use rustls::{ClientConfig, Error};
 use super::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
 use super::opts::Options;
 use super::{
-    ALL_HPKE_SUITES, Credential, CredentialChoice, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE,
-    KeyLogMemo, LoadedCredential, load_root_certs, quit,
+    ALL_HPKE_SUITES, CredentialChoice, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE, KeyLogMemo,
+    LoadedCredential, load_root_certs, quit,
 };
 
 pub(crate) fn config(
@@ -84,20 +82,23 @@ pub(crate) fn config(
 
     let mut cfg = match opts.credentials.configured() {
         true => {
-            let mut resolver = MultipleClientCredentialResolver {
-                additional: Vec::new(),
-                default: None,
+            let default = opts
+                .credentials
+                .default
+                .configured()
+                .then(|| LoadedCredential::new(&opts.credentials.default, &provider));
+            let additional = opts
+                .credentials
+                .additional
+                .iter()
+                .map(|cred| LoadedCredential::new(cred, &provider))
+                .collect::<Vec<_>>();
+
+            let resolver = MultipleClientCredentialResolver {
+                additional,
+                default,
                 choice: choice.clone(),
             };
-
-            if opts.credentials.default.configured() {
-                let cred = &opts.credentials.default;
-                resolver.set_default(cred.load_from_file(&provider), cred)
-            }
-
-            for cred in opts.credentials.additional.iter() {
-                resolver.add(cred.load_from_file(&provider), cred);
-            }
 
             cfg.with_client_credential_resolver(Arc::new(resolver))
                 .unwrap()
@@ -262,17 +263,6 @@ struct MultipleClientCredentialResolver {
     additional: Vec<LoadedCredential>,
     default: Option<LoadedCredential>,
     choice: Arc<CredentialChoice>,
-}
-
-impl MultipleClientCredentialResolver {
-    fn add(&mut self, key: Credentials, meta: &Credential) {
-        self.additional
-            .push(LoadedCredential::new(key, meta));
-    }
-
-    fn set_default(&mut self, key: Credentials, meta: &Credential) {
-        self.default = Some(LoadedCredential::new(key, meta));
-    }
 }
 
 impl client::ClientCredentialResolver for MultipleClientCredentialResolver {

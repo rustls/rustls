@@ -710,6 +710,27 @@ impl Credential {
             Self::Rpk(x) => x.load_from_file(provider),
         }
     }
+
+    fn signing_prefs(&self) -> &[u16] {
+        match self {
+            Self::X509(x) => &x.signing_prefs,
+            Self::Rpk(x) => &x.signing_prefs,
+        }
+    }
+
+    fn signing_prefs_mut(&mut self) -> &mut Vec<u16> {
+        match self {
+            Self::X509(x) => &mut x.signing_prefs,
+            Self::Rpk(x) => &mut x.signing_prefs,
+        }
+    }
+
+    fn must_match_issuer(&self) -> bool {
+        match self {
+            Self::X509(x) => x.must_match_issuer,
+            Self::Rpk(_) => false,
+        }
+    }
 }
 
 /// A [`Credential`] loaded for use by a credential resolver.
@@ -721,29 +742,24 @@ struct LoadedCredential {
 }
 
 impl LoadedCredential {
-    fn new(certkey: Credentials, meta: &Credential) -> Self {
-        let Identity::X509(id) = &*certkey.identity else {
-            panic!("only X.509 credentials supported");
-        };
-        let Credential::X509(meta) = meta else {
-            panic!("only X.509 credentials supported");
-        };
+    fn new(meta: &Credential, provider: &CryptoProvider) -> Self {
+        let certkey = meta.load_from_file(provider);
 
         let mut issuer_names = Vec::new();
-        for cert in [&id.end_entity]
-            .into_iter()
-            .chain(id.intermediates.iter())
-        {
-            let parsed_cert = webpki::EndEntityCert::try_from(cert).unwrap();
-            issuer_names.push(DistinguishedName::in_sequence(parsed_cert.issuer()));
+        if let Identity::X509(id) = &*certkey.identity {
+            for cert in [&id.end_entity]
+                .into_iter()
+                .chain(id.intermediates.iter())
+            {
+                let parsed_cert = webpki::EndEntityCert::try_from(cert).unwrap();
+                issuer_names.push(DistinguishedName::in_sequence(parsed_cert.issuer()));
+            }
         }
 
-        let certkey = FixedSignatureSchemesSigningKey::wrap(certkey, &meta.signing_prefs);
-
         Self {
-            certkey,
+            certkey: FixedSignatureSchemesSigningKey::wrap(certkey, meta.signing_prefs()),
             issuer_names,
-            must_match_issuer: meta.must_match_issuer,
+            must_match_issuer: meta.must_match_issuer(),
         }
     }
 
@@ -765,6 +781,7 @@ impl Default for Credential {
 #[derive(Clone, Debug, Default)]
 struct RpkCredential {
     key_file: Option<String>,
+    signing_prefs: Vec<u16>,
 }
 
 impl RpkCredential {
