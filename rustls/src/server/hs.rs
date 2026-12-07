@@ -567,7 +567,7 @@ impl ExpectClientHello {
                 .provider
                 .kx_groups
                 .iter()
-                .find(|skxg| {
+                .find(|&&skxg| {
                     skxg.usable_for_version(selected_version) && skxg.name() == *offered_group
                 });
 
@@ -581,7 +581,9 @@ impl ExpectClientHello {
                 }
             }
 
-            supported_groups.push(supported);
+            if let Some(&supported) = supported {
+                supported_groups.push(supported);
+            }
         }
 
         let first_supported_dhe_kxg = if selected_version == ProtocolVersion::TLSv1_2 {
@@ -641,16 +643,10 @@ impl ExpectClientHello {
         }
         .ok_or(PeerIncompatible::NoCipherSuitesInCommon)?;
 
-        // Finally, choose a key exchange group that is compatible with the selected cipher
-        // suite.
+        // Finally, choose a key exchange group that is compatible with the selected cipher suite.
         let maybe_skxg = supported_groups
             .iter()
-            .find_map(|maybe_skxg| match maybe_skxg {
-                Some(skxg) => suite
-                    .usable_for_kx_algorithm(skxg.name().key_exchange_algorithm())
-                    .then_some(*skxg),
-                None => None,
-            });
+            .find(|&&skxg| suite.usable_for_kx_algorithm(skxg.name().key_exchange_algorithm()));
 
         if selected_version == ProtocolVersion::TLSv1_3 {
             // This unwrap is structurally guaranteed by the early return for `!ffdhe_possible && !ecdhe_possible`
