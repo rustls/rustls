@@ -1483,9 +1483,15 @@ fn tls12_client_resumption_does_not_extend_session_lifetime() {
 
 #[test]
 fn server_does_not_resume_unauthenticated_session_with_mandatory_client_auth() {
-    for provider in [
-        provider::DEFAULT_TLS12_PROVIDER,
-        provider::DEFAULT_TLS13_PROVIDER,
+    for (provider, err) in [
+        (
+            provider::DEFAULT_TLS12_PROVIDER,
+            PeerMisbehaved::NoCertificatesPresentedInTls12,
+        ),
+        (
+            provider::DEFAULT_TLS13_PROVIDER,
+            PeerMisbehaved::NoCertificatesPresented,
+        ),
     ] {
         let kt = KeyType::default();
         let client_config = Arc::new(make_client_config(kt, &provider));
@@ -1507,9 +1513,7 @@ fn server_does_not_resume_unauthenticated_session_with_mandatory_client_auth() {
             make_pair_for_arc_configs(&client_config, &Arc::new(mtls_config));
         assert_eq!(
             buf.handshake_until_error(&mut client, &mut server),
-            Err(ErrorFromPeer::Server(Error::PeerMisbehaved(
-                PeerMisbehaved::NoCertificatesPresented
-            )))
+            Err(ErrorFromPeer::Server(Error::PeerMisbehaved(err)))
         );
         assert_eq!(storage.gets() + storage.takes(), 1);
         assert_eq!(server.handshake_kind(), Some(HandshakeKind::Full));

@@ -91,7 +91,6 @@
     "Renegotiate-Client-*": "no renegotiation",
     "Renegotiate-ForbidAfterHandshake": "no renegotiation",
     "Renegotiate-Server-*": "no renegotiation",
-    "RequireAnyClientCertificate-TLS12": "we don't send an alert in this case",
     "Resume-Client-CipherMismatch": "tries to vary to unimplemented CBC-mode cs",
     "Resume-Server-CipherNotPreferred": "first connection requires an unimplemented CBC-mode cs (note the TLS1.3 version of this test passes)",
     "RetainOnlySHA256-*": "test for SSL_CTX_set_retain_only_sha256_of_client_certs api",

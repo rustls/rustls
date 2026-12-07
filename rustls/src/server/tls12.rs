@@ -528,7 +528,7 @@ impl State<ServerSide> for ExpectCertificate {
         trace!("certs {cert_chain:?}");
 
         match Identity::from_peer(cert_chain.0, CertificateType::X509)? {
-            None if mandatory => Err(PeerMisbehaved::NoCertificatesPresented.into()),
+            None if mandatory => Err(PeerMisbehaved::NoCertificatesPresentedInTls12.into()),
             None => {
                 debug!("client auth requested but no certificate supplied");
                 self.hs.transcript.abandon_client_auth();

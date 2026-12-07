@@ -342,11 +342,14 @@ fn test_client_cert_resolve(
         let (mut client, mut server, mut buf) =
             make_pair_for_arc_configs(&Arc::new(client_config), &server_config);
 
+        let err = if version == ProtocolVersion::TLSv1_2 {
+            PeerMisbehaved::NoCertificatesPresentedInTls12
+        } else {
+            PeerMisbehaved::NoCertificatesPresented
+        };
         assert_eq!(
             buf.handshake_until_error(&mut client, &mut server),
-            Err(ErrorFromPeer::Server(Error::PeerMisbehaved(
-                PeerMisbehaved::NoCertificatesPresented
-            )))
+            Err(ErrorFromPeer::Server(Error::PeerMisbehaved(err)))
         );
     }
 }

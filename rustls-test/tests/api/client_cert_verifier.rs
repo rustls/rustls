@@ -94,14 +94,23 @@ fn client_verifier_no_auth_yes_root() {
         .build(&mut buf.client_output)
         .unwrap();
 
+        let (err, alert) = if expect.version == ProtocolVersion::TLSv1_2 {
+            (
+                PeerMisbehaved::NoCertificatesPresentedInTls12,
+                AlertDescription::HandshakeFailure,
+            )
+        } else {
+            (
+                PeerMisbehaved::NoCertificatesPresented,
+                AlertDescription::CertificateRequired,
+            )
+        };
         let errs = buf.handshake_until_both_error(&mut client, &mut server);
         assert_eq!(
             errs,
             Err(vec![
-                ErrorFromPeer::Server(Error::PeerMisbehaved(
-                    PeerMisbehaved::NoCertificatesPresented
-                )),
-                ErrorFromPeer::Client(Error::AlertReceived(AlertDescription::CertificateRequired))
+                ErrorFromPeer::Server(Error::PeerMisbehaved(err)),
+                ErrorFromPeer::Client(Error::AlertReceived(alert))
             ])
         );
     }

@@ -1269,6 +1269,7 @@ pub enum PeerMisbehaved {
     MissingPskModesExtension,
     MissingQuicTransportParameters,
     NoCertificatesPresented,
+    NoCertificatesPresentedInTls12,
     NonEmptyRenegotiationInfo,
     NonEmptySessionIdInQuic,
     OfferedDuplicateCertificateCompressions,
@@ -1349,7 +1350,8 @@ impl From<PeerMisbehaved> for AlertDescription {
 
             PeerMisbehaved::NoCertificatesPresented => Self::CertificateRequired,
 
-            PeerMisbehaved::NonEmptyRenegotiationInfo => Self::HandshakeFailure,
+            PeerMisbehaved::NoCertificatesPresentedInTls12
+            | PeerMisbehaved::NonEmptyRenegotiationInfo => Self::HandshakeFailure,
 
             PeerMisbehaved::IllegalHelloRetryRequestWithWrongLegacyVersion
             | PeerMisbehaved::SelectedTls13UsingLegacyVersionField => Self::ProtocolVersion,

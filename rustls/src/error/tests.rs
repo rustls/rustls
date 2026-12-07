@@ -723,6 +723,10 @@ fn alert_mapping() {
             Ok(AlertDescription::CertificateRequired),
         ),
         (
+            PeerMisbehaved::NoCertificatesPresentedInTls12.into(),
+            Ok(AlertDescription::HandshakeFailure),
+        ),
+        (
             PeerMisbehaved::NonEmptyRenegotiationInfo.into(),
             Ok(AlertDescription::HandshakeFailure),
         ),
