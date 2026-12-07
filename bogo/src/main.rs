@@ -31,8 +31,8 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, SubjectPublicKeyInfoDer};
 use rustls::server::ServerConfig;
 use rustls::{
-    ClientSide, Connection, HandshakeKind, IoState, RootCertStore, ServerSide, SideData, Tcp,
-    TlsInputBuffer, VecInput,
+    ClientSide, Connection, DistinguishedName, HandshakeKind, IoState, RootCertStore, ServerSide,
+    SideData, Tcp, TlsInputBuffer, VecInput,
 };
 use rustls_aws_lc_rs::{
     ECDSA_P256_SHA256, ECDSA_P256_SHA384, ECDSA_P256_SHA512, ECDSA_P384_SHA256, ECDSA_P384_SHA384,
@@ -709,6 +709,49 @@ impl Credential {
             Self::X509(x) => x.load_from_file(provider),
             Self::Rpk(x) => x.load_from_file(provider),
         }
+    }
+}
+
+#[derive(Debug)]
+struct ClientCert {
+    certkey: Credentials,
+    issuer_names: Vec<DistinguishedName>,
+    must_match_issuer: bool,
+}
+
+impl ClientCert {
+    fn new(certkey: Credentials, meta: &Credential) -> Self {
+        let Identity::X509(id) = &*certkey.identity else {
+            panic!("only X.509 client certs supported");
+        };
+        let Credential::X509(meta) = meta else {
+            panic!("only X.509 client certs supported");
+        };
+
+        let mut issuer_names = Vec::new();
+        for cert in [&id.end_entity]
+            .into_iter()
+            .chain(id.intermediates.iter())
+        {
+            let parsed_cert = webpki::EndEntityCert::try_from(cert).unwrap();
+            issuer_names.push(DistinguishedName::in_sequence(parsed_cert.issuer()));
+        }
+
+        let certkey = FixedSignatureSchemesSigningKey::wrap(certkey, &meta.signing_prefs);
+
+        Self {
+            certkey,
+            issuer_names,
+            must_match_issuer: meta.must_match_issuer,
+        }
+    }
+
+    fn any_issuer_matches_hints(&self, hints: &[DistinguishedName]) -> bool {
+        hints.iter().any(|dn| {
+            self.issuer_names
+                .iter()
+                .any(|issuer| dn.as_ref() == issuer.as_ref())
+        })
     }
 }
 

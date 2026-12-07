@@ -11,19 +11,19 @@ use rustls::client::{
 use rustls::crypto::hpke::HpkePublicKey;
 use rustls::crypto::kx::NamedGroup;
 use rustls::crypto::{
-    Credentials, CryptoProvider, Identity, SelectedCredential, SignatureScheme, VerifiedIdentity,
+    Credentials, CryptoProvider, SelectedCredential, SignatureScheme, VerifiedIdentity,
 };
 use rustls::enums::{ApplicationProtocol, CertificateType};
 use rustls::error::{ApiMisuse, CertificateError, EncryptedClientHelloError};
 use rustls::pki_types::ServerName;
 use rustls::server::danger::SignatureVerificationInput;
-use rustls::{ClientConfig, DistinguishedName, Error};
+use rustls::{ClientConfig, Error};
 
 use super::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
 use super::opts::Options;
 use super::{
-    ALL_HPKE_SUITES, Credential, CredentialChoice, FixedSignatureSchemesSigningKey,
-    GREASE_25519_PUBKEY, GREASE_HPKE_SUITE, KeyLogMemo, load_root_certs, quit,
+    ALL_HPKE_SUITES, ClientCert, Credential, CredentialChoice, GREASE_25519_PUBKEY,
+    GREASE_HPKE_SUITE, KeyLogMemo, load_root_certs, quit,
 };
 
 pub(crate) fn config(
@@ -321,49 +321,6 @@ impl client::ClientCredentialResolver for MultipleClientCredentialResolver {
     }
 
     fn hash_config(&self, _: &mut dyn Hasher) {}
-}
-
-#[derive(Debug)]
-struct ClientCert {
-    certkey: Credentials,
-    issuer_names: Vec<DistinguishedName>,
-    must_match_issuer: bool,
-}
-
-impl ClientCert {
-    fn new(certkey: Credentials, meta: &Credential) -> Self {
-        let Identity::X509(id) = &*certkey.identity else {
-            panic!("only X.509 client certs supported");
-        };
-        let Credential::X509(meta) = meta else {
-            panic!("only X.509 client certs supported");
-        };
-
-        let mut issuer_names = Vec::new();
-        for cert in [&id.end_entity]
-            .into_iter()
-            .chain(id.intermediates.iter())
-        {
-            let parsed_cert = webpki::EndEntityCert::try_from(cert).unwrap();
-            issuer_names.push(DistinguishedName::in_sequence(parsed_cert.issuer()));
-        }
-
-        let certkey = FixedSignatureSchemesSigningKey::wrap(certkey, &meta.signing_prefs);
-
-        Self {
-            certkey,
-            issuer_names,
-            must_match_issuer: meta.must_match_issuer,
-        }
-    }
-
-    fn any_issuer_matches_hints(&self, hints: &[DistinguishedName]) -> bool {
-        hints.iter().any(|dn| {
-            self.issuer_names
-                .iter()
-                .any(|issuer| dn.as_ref() == issuer.as_ref())
-        })
-    }
 }
 
 struct ClientCacheWithSpecificKxHints {
