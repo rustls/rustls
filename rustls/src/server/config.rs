@@ -122,6 +122,13 @@ pub struct ServerConfig {
     /// If empty we don't do ALPN at all.  This is the default.
     pub alpn_protocols: Vec<ApplicationProtocol<'static>>,
 
+    /// What requirements to place on ALPN negotiation.
+    ///
+    /// QUIC connections always use [`AlpnPolicy::Strict`], as RFC 9001 requires.
+    ///
+    /// The default is [`AlpnPolicy::Lax`].
+    pub alpn_policy: AlpnPolicy,
+
     /// How to verify client certificates.
     pub(super) verifier: Arc<dyn ClientVerifier>,
 
@@ -685,6 +692,20 @@ impl InvalidSniPolicy {
     }
 }
 
+/// What requirements a server places on ALPN negotiation.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum AlpnPolicy {
+    /// The handshake fails only if both sides offer protocols and none of them match.
+    #[default]
+    Lax,
+    /// A protocol must be negotiated if either side offers any, as RFC 9001 requires for QUIC.
+    ///
+    /// Otherwise the handshake fails with [`Error::NoApplicationProtocol`]. This includes a
+    /// client that offers protocols when [`ServerConfig::alpn_protocols`] is empty.
+    Strict,
+}
+
 impl ConfigBuilder<ServerConfig, WantsVerifier> {
     /// Choose how to verify client certificates.
     pub fn with_client_cert_verifier(
@@ -794,6 +815,7 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             ticketer: None,
             cert_resolver,
             alpn_protocols: Vec::new(),
+            alpn_policy: AlpnPolicy::default(),
             verifier: self.state.verifier,
             key_log: Arc::new(NoKeyLog {}),
             enable_secret_extraction: false,

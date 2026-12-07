@@ -802,6 +802,35 @@ fn test_quic_rejects_missing_alpn() {
 }
 
 #[test]
+fn test_quic_rejects_alpn_without_server_protocols() {
+    let client_params = &b"client params"[..];
+    let server_params = &b"server params"[..];
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+
+    let mut client_config = make_client_config(KeyType::default(), &provider);
+    client_config.alpn_protocols = vec![b"foo".into()];
+    let client_config = Arc::new(client_config);
+
+    let server_config = Arc::new(make_server_config(KeyType::default(), &provider));
+
+    let mut client = client_config
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, client_params.into())
+        .unwrap();
+    let mut server =
+        Connection::new_quic(server_config, quic::Version::V1, server_params.into()).unwrap();
+
+    let err = quic_transfer(&mut client, &mut server)
+        .err()
+        .unwrap();
+    assert_eq!(err, Error::NoApplicationProtocol);
+    assert_eq!(
+        AlertDescription::try_from(&err).ok(),
+        Some(AlertDescription::NoApplicationProtocol)
+    );
+}
+
+#[test]
 fn test_quic_no_tls13_error() {
     let provider = provider::DEFAULT_TLS12_PROVIDER;
     let mut client_config = make_client_config(KeyType::default(), &provider);

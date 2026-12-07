@@ -25,7 +25,8 @@ use rustls::error::{
 };
 use rustls::pki_types::EchConfigListBytes;
 use rustls::server::{
-    ClientHello, ParsedCertificate, PreferServerOrder, ServerCredentialResolver, ServerHandshake,
+    AlpnPolicy as ServerAlpnPolicy, ClientHello, ParsedCertificate, PreferServerOrder,
+    ServerCredentialResolver, ServerHandshake,
 };
 use rustls::{
     ClientConfig, ClientSide, Connection, HandshakeKind, KeyingMaterialExporter, ServerConfig,
@@ -129,6 +130,130 @@ fn alpn_test(
     let error = buf.handshake_until_error(&mut client, &mut server);
     assert_eq!(client.alpn_protocol(), server.alpn_protocol());
     error.map(|_| client.alpn_protocol().cloned())
+}
+
+#[test]
+fn client_alpn_policy() {
+    for (client_config, server_config, _) in MultiTest::new(provider::DEFAULT_PROVIDER) {
+        let test = |server_protos, client_protos, client_policy| {
+            alpn_policy_test(
+                server_protos,
+                client_protos,
+                ServerAlpnPolicy::Lax,
+                client_policy,
+                &server_config,
+                &client_config,
+            )
+        };
+
+        // server doesn't select a protocol
+        assert_eq!(
+            test(vec![], vec![b"proto".into()], AlpnPolicy::Lax),
+            Ok(None)
+        );
+        assert_eq!(
+            test(vec![], vec![b"proto".into()], AlpnPolicy::Strict),
+            Err(vec![
+                ErrorFromPeer::Client(Error::NoApplicationProtocol),
+                ErrorFromPeer::Server(Error::AlertReceived(
+                    AlertDescription::NoApplicationProtocol
+                )),
+            ])
+        );
+
+        // client doesn't offer a protocol
+        assert_eq!(
+            test(vec![b"proto".into()], vec![], AlpnPolicy::Strict),
+            Ok(None)
+        );
+
+        // protocol negotiated
+        assert_eq!(
+            test(
+                vec![b"proto".into()],
+                vec![b"proto".into()],
+                AlpnPolicy::Strict
+            ),
+            Ok(Some(b"proto".into()))
+        );
+    }
+}
+
+#[test]
+fn server_alpn_policy() {
+    for (client_config, server_config, _) in MultiTest::new(provider::DEFAULT_PROVIDER) {
+        let test = |server_protos, client_protos, server_policy| {
+            alpn_policy_test(
+                server_protos,
+                client_protos,
+                server_policy,
+                AlpnPolicy::Lax,
+                &server_config,
+                &client_config,
+            )
+        };
+        let rejected = Err(vec![
+            ErrorFromPeer::Server(Error::NoApplicationProtocol),
+            ErrorFromPeer::Client(Error::AlertReceived(
+                AlertDescription::NoApplicationProtocol,
+            )),
+        ]);
+
+        // client doesn't offer a protocol
+        assert_eq!(
+            test(vec![b"proto".into()], vec![], ServerAlpnPolicy::Lax),
+            Ok(None)
+        );
+        assert_eq!(
+            test(vec![b"proto".into()], vec![], ServerAlpnPolicy::Strict),
+            rejected
+        );
+
+        // server doesn't support any protocol
+        assert_eq!(
+            test(vec![], vec![b"proto".into()], ServerAlpnPolicy::Lax),
+            Ok(None)
+        );
+        assert_eq!(
+            test(vec![], vec![b"proto".into()], ServerAlpnPolicy::Strict),
+            rejected
+        );
+
+        // neither side does ALPN
+        assert_eq!(test(vec![], vec![], ServerAlpnPolicy::Strict), Ok(None));
+
+        // protocol negotiated
+        assert_eq!(
+            test(
+                vec![b"proto".into()],
+                vec![b"proto".into()],
+                ServerAlpnPolicy::Strict
+            ),
+            Ok(Some(b"proto".into()))
+        );
+    }
+}
+
+fn alpn_policy_test(
+    server_protos: Vec<ApplicationProtocol<'static>>,
+    client_protos: Vec<ApplicationProtocol<'static>>,
+    server_policy: ServerAlpnPolicy,
+    client_policy: AlpnPolicy,
+    server_config: &Arc<ServerConfig>,
+    client_config: &Arc<ClientConfig>,
+) -> Result<Option<ApplicationProtocol<'static>>, Vec<ErrorFromPeer>> {
+    let mut server_config = Arc::unwrap_or_clone(server_config.clone());
+    server_config.alpn_protocols = server_protos;
+    server_config.alpn_policy = server_policy;
+
+    let mut client_config = Arc::unwrap_or_clone(client_config.clone());
+    client_config.alpn_protocols = client_protos;
+    client_config.alpn_policy = client_policy;
+
+    let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
+    buf.handshake_until_both_error(&mut client, &mut server)?;
+    assert_eq!(client.alpn_protocol(), server.alpn_protocol());
+    Ok(client.alpn_protocol().cloned())
 }
 
 #[test]

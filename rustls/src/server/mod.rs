@@ -17,8 +17,8 @@ pub use crate::webpki::{
 
 pub(crate) mod config;
 pub use config::{
-    CipherSuiteSelector, ClientHello, InvalidSniPolicy, KeyExchangeSelector, OfferedKxGroup,
-    PreferClientOrder, PreferServerOrder, ServerConfig, ServerCredentialResolver,
+    AlpnPolicy, CipherSuiteSelector, ClientHello, InvalidSniPolicy, KeyExchangeSelector,
+    OfferedKxGroup, PreferClientOrder, PreferServerOrder, ServerConfig, ServerCredentialResolver,
     StoresServerSessions, Tls13Tickets, WantsServerCert,
 };
 
