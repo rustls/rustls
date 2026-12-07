@@ -25,11 +25,9 @@ zeroize = { workspace = true }
 [dev-dependencies]
 bencher = { workspace = true }
 criterion = { workspace = true }
-hex = { workspace = true }
 rcgen = { workspace = true, features = ["aws_lc_rs"] }
+rustls-provider-test = { workspace = true }
 rustls-test = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 tracing-subscriber = { workspace = true }
 webpki-roots = { workspace = true }
 

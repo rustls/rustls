@@ -155,37 +155,6 @@ static TICKETER_AEAD: &aead::Algorithm = &aead::CHACHA20_POLY1305;
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
-    use rustls::crypto::TicketerFactory;
-
-    use crate::Ring;
-
-    #[test]
-    fn basic_pairwise_test() {
-        let t = Ring.ticketer().unwrap();
-        let cipher = t.encrypt(b"hello world").unwrap();
-        let plain = t.decrypt(&cipher).unwrap();
-        assert_eq!(plain, b"hello world");
-    }
-
-    #[test]
-    fn refuses_decrypt_before_encrypt() {
-        let t = Ring.ticketer().unwrap();
-        assert_eq!(t.decrypt(b"hello"), None);
-    }
-
-    #[test]
-    fn refuses_decrypt_larger_than_largest_encryption() {
-        let t = Ring.ticketer().unwrap();
-        let mut cipher = t.encrypt(b"hello world").unwrap();
-        assert_eq!(t.decrypt(&cipher), Some(b"hello world".to_vec()));
-
-        // obviously this would never work anyway, but this
-        // and `cannot_decrypt_before_encrypt` exercise the
-        // first branch in `decrypt()`
-        cipher.push(0);
-        assert_eq!(t.decrypt(&cipher), None);
-    }
-
     #[test]
     fn aeadticketer_is_debug_and_producestickets() {
         use alloc::format;

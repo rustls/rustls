@@ -20,5 +20,8 @@ ring = { workspace = true }
 subtle = { workspace = true }
 zeroize = { workspace = true }
 
+[dev-dependencies]
+rustls-provider-test = { workspace = true }
+
 [lints]
 workspace = true

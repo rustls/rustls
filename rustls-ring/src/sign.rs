@@ -414,212 +414,60 @@ const DER_OCTET_STRING_TAG: u8 = 0x04;
 mod tests {
     use alloc::format;
 
-    use pki_types::{PrivatePkcs1KeyDer, PrivateSec1KeyDer};
-
     use super::*;
     use crate::DEFAULT_PROVIDER;
 
     #[test]
-    fn can_load_ecdsa_nistp256_pkcs8() {
-        let key = PrivatePkcs8KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/nistp256key.pkcs8.der")[..],
-        );
-        assert!(Ed25519Signer::try_from(&key).is_err());
-        let key = PrivateKeyDer::Pkcs8(key);
-        assert!(load_key(&DEFAULT_PROVIDER, key.clone_key()).is_ok());
-        assert!(EcdsaSigner::try_from(&key).is_ok());
-    }
-
-    #[test]
-    fn can_load_ecdsa_nistp256_sec1() {
-        let key = PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/nistp256key.der")[..],
-        ));
-        assert!(load_key(&DEFAULT_PROVIDER, key.clone_key()).is_ok());
-        assert!(EcdsaSigner::try_from(&key).is_ok());
-    }
-
-    #[test]
-    fn can_sign_ecdsa_nistp256() {
-        let key = PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/nistp256key.der")[..],
-        ));
-
-        let k = load_key(&DEFAULT_PROVIDER, key.clone_key()).unwrap();
-        assert_eq!(
-            format!("{k:?}"),
-            "EcdsaSigner { scheme: ECDSA_NISTP256_SHA256, .. }"
-        );
-
-        assert!(
-            k.choose_scheme(&[SignatureScheme::RSA_PKCS1_SHA256])
-                .is_none()
-        );
-        assert!(
-            k.choose_scheme(&[SignatureScheme::ECDSA_NISTP384_SHA384])
-                .is_none()
-        );
-        let s = k
-            .choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
-            .unwrap();
-        assert_eq!(
-            format!("{s:?}"),
-            "EcdsaSigner { scheme: ECDSA_NISTP256_SHA256, .. }"
-        );
-        assert_eq!(s.scheme(), SignatureScheme::ECDSA_NISTP256_SHA256);
-        // nb. signature is variable length and asn.1-encoded
-        assert!(
-            s.sign(b"hello")
-                .unwrap()
-                .starts_with(&[0x30])
+    fn ecdsa_nistp256_debug() {
+        check_debug(
+            &include_bytes!("../../rustls-provider-test/src/testdata/nistp256key.pkcs8.der")[..],
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            "EcdsaSigner { scheme: ECDSA_NISTP256_SHA256, .. }",
+            "EcdsaSigner { scheme: ECDSA_NISTP256_SHA256, .. }",
         );
     }
 
     #[test]
-    fn can_load_ecdsa_nistp384_pkcs8() {
-        let key = PrivatePkcs8KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/nistp384key.pkcs8.der")[..],
-        );
-        assert!(Ed25519Signer::try_from(&key).is_err());
-        let key = PrivateKeyDer::Pkcs8(key);
-        assert!(load_key(&DEFAULT_PROVIDER, key.clone_key()).is_ok());
-        assert!(EcdsaSigner::try_from(&key).is_ok());
-    }
-
-    #[test]
-    fn can_load_ecdsa_nistp384_sec1() {
-        let key = PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/nistp384key.der")[..],
-        ));
-        assert!(load_key(&DEFAULT_PROVIDER, key.clone_key()).is_ok());
-        assert!(EcdsaSigner::try_from(&key).is_ok());
-    }
-
-    #[test]
-    fn can_sign_ecdsa_nistp384() {
-        let key = PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/nistp384key.der")[..],
-        ));
-
-        let k = load_key(&DEFAULT_PROVIDER, key.clone_key()).unwrap();
-        assert_eq!(
-            format!("{k:?}"),
-            "EcdsaSigner { scheme: ECDSA_NISTP384_SHA384, .. }"
-        );
-
-        assert!(
-            k.choose_scheme(&[SignatureScheme::RSA_PKCS1_SHA256])
-                .is_none()
-        );
-        assert!(
-            k.choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
-                .is_none()
-        );
-        let s = k
-            .choose_scheme(&[SignatureScheme::ECDSA_NISTP384_SHA384])
-            .unwrap();
-        assert_eq!(
-            format!("{s:?}"),
-            "EcdsaSigner { scheme: ECDSA_NISTP384_SHA384, .. }"
-        );
-        assert_eq!(s.scheme(), SignatureScheme::ECDSA_NISTP384_SHA384);
-        // nb. signature is variable length and asn.1-encoded
-        assert!(
-            s.sign(b"hello")
-                .unwrap()
-                .starts_with(&[0x30])
+    fn ecdsa_nistp384_debug() {
+        check_debug(
+            &include_bytes!("../../rustls-provider-test/src/testdata/nistp384key.pkcs8.der")[..],
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            "EcdsaSigner { scheme: ECDSA_NISTP384_SHA384, .. }",
+            "EcdsaSigner { scheme: ECDSA_NISTP384_SHA384, .. }",
         );
     }
 
     #[test]
-    fn can_load_eddsa_pkcs8() {
-        let key =
-            PrivatePkcs8KeyDer::from(&include_bytes!("../../rustls/src/testdata/eddsakey.der")[..]);
-        assert!(Ed25519Signer::try_from(&key).is_ok());
-        let key = PrivateKeyDer::Pkcs8(key);
-        assert!(load_key(&DEFAULT_PROVIDER, key.clone_key()).is_ok());
-        assert!(EcdsaSigner::try_from(&key).is_err());
+    fn eddsa_debug() {
+        check_debug(
+            &include_bytes!("../../rustls-provider-test/src/testdata/eddsakey.der")[..],
+            SignatureScheme::ED25519,
+            "Ed25519Signer { scheme: ED25519, .. }",
+            "Ed25519Signer { scheme: ED25519, .. }",
+        );
     }
 
     #[test]
-    fn can_sign_eddsa() {
-        let key =
-            PrivatePkcs8KeyDer::from(&include_bytes!("../../rustls/src/testdata/eddsakey.der")[..]);
-
-        let k = Ed25519Signer::try_from(&key).unwrap();
-        assert_eq!(format!("{k:?}"), "Ed25519Signer { scheme: ED25519, .. }");
-
-        assert!(
-            k.choose_scheme(&[SignatureScheme::RSA_PKCS1_SHA256])
-                .is_none()
-        );
-        assert!(
-            k.choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
-                .is_none()
-        );
-        let s = k
-            .choose_scheme(&[SignatureScheme::ED25519])
-            .unwrap();
-        assert_eq!(format!("{s:?}"), "Ed25519Signer { scheme: ED25519, .. }");
-        assert_eq!(s.scheme(), SignatureScheme::ED25519);
-        assert_eq!(s.sign(b"hello").unwrap().len(), 64);
-    }
-
-    #[test]
-    fn can_load_rsa2048_pkcs8() {
-        let key = PrivatePkcs8KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/rsa2048key.pkcs8.der")[..],
-        );
-        assert!(Ed25519Signer::try_from(&key).is_err());
-        let key = PrivateKeyDer::Pkcs8(key);
-        assert!(load_key(&DEFAULT_PROVIDER, key.clone_key()).is_ok());
-        assert!(EcdsaSigner::try_from(&key).is_err());
-    }
-
-    #[test]
-    fn can_load_rsa2048_pkcs1() {
-        let key = PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/rsa2048key.pkcs1.der")[..],
-        ));
-        assert!(load_key(&DEFAULT_PROVIDER, key.clone_key()).is_ok());
-        assert!(EcdsaSigner::try_from(&key).is_err());
-    }
-
-    #[test]
-    fn can_sign_rsa2048() {
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/rsa2048key.pkcs8.der")[..],
-        ));
-
-        let k = load_key(&DEFAULT_PROVIDER, key.clone_key()).unwrap();
-        assert_eq!(format!("{k:?}"), "RsaSigningKey { .. }");
-
-        assert!(
-            k.choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
-                .is_none()
-        );
-        assert!(
-            k.choose_scheme(&[SignatureScheme::ED25519])
-                .is_none()
-        );
-
-        let s = k
-            .choose_scheme(&[SignatureScheme::RSA_PSS_SHA256])
-            .unwrap();
-        assert_eq!(format!("{s:?}"), "RsaSigner { scheme: RSA_PSS_SHA256, .. }");
-        assert_eq!(s.scheme(), SignatureScheme::RSA_PSS_SHA256);
-        assert_eq!(s.sign(b"hello").unwrap().len(), 256);
-
-        for scheme in &[
-            SignatureScheme::RSA_PKCS1_SHA256,
-            SignatureScheme::RSA_PKCS1_SHA384,
-            SignatureScheme::RSA_PKCS1_SHA512,
+    fn rsa2048_debug() {
+        check_debug(
+            &include_bytes!("../../rustls-provider-test/src/testdata/rsa2048key.pkcs8.der")[..],
             SignatureScheme::RSA_PSS_SHA256,
-            SignatureScheme::RSA_PSS_SHA384,
-            SignatureScheme::RSA_PSS_SHA512,
-        ] {
-            k.choose_scheme(&[*scheme]).unwrap();
-        }
+            "RsaSigningKey { .. }",
+            "RsaSigner { scheme: RSA_PSS_SHA256, .. }",
+        );
+    }
+
+    fn check_debug(
+        pkcs8: &'static [u8],
+        scheme: SignatureScheme,
+        key_debug: &str,
+        signer_debug: &str,
+    ) {
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8));
+        let k = load_key(&DEFAULT_PROVIDER, key).unwrap();
+        assert_eq!(format!("{k:?}"), key_debug);
+        let s = k.choose_scheme(&[scheme]).unwrap();
+        assert_eq!(format!("{s:?}"), signer_debug);
     }
 
     #[test]
@@ -654,7 +502,7 @@ mod benchmarks {
     #[bench]
     fn bench_rsa2048_pkcs1_sha256(b: &mut test::Bencher) {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/rsa2048key.pkcs8.der")[..],
+            &include_bytes!("../../rustls-provider-test/src/testdata/rsa2048key.pkcs8.der")[..],
         ));
 
         let signer = RsaSigningKey::try_from(&key)
@@ -673,7 +521,7 @@ mod benchmarks {
     #[bench]
     fn bench_rsa2048_pss_sha256(b: &mut test::Bencher) {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/rsa2048key.pkcs8.der")[..],
+            &include_bytes!("../../rustls-provider-test/src/testdata/rsa2048key.pkcs8.der")[..],
         ));
 
         let signer = RsaSigningKey::try_from(&key)
@@ -691,8 +539,9 @@ mod benchmarks {
 
     #[bench]
     fn bench_eddsa(b: &mut test::Bencher) {
-        let key =
-            PrivatePkcs8KeyDer::from(&include_bytes!("../../rustls/src/testdata/eddsakey.der")[..]);
+        let key = PrivatePkcs8KeyDer::from(
+            &include_bytes!("../../rustls-provider-test/src/testdata/eddsakey.der")[..],
+        );
         let signer = Ed25519Signer::try_from(&key).unwrap();
 
         b.iter(|| {
@@ -707,7 +556,7 @@ mod benchmarks {
     #[bench]
     fn bench_ecdsa_p256_sha256(b: &mut test::Bencher) {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/nistp256key.pkcs8.der")[..],
+            &include_bytes!("../../rustls-provider-test/src/testdata/nistp256key.pkcs8.der")[..],
         ));
 
         let signer = EcdsaSigner::try_from(&key).unwrap();
@@ -723,7 +572,7 @@ mod benchmarks {
     #[bench]
     fn bench_ecdsa_p384_sha384(b: &mut test::Bencher) {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/nistp384key.pkcs8.der")[..],
+            &include_bytes!("../../rustls-provider-test/src/testdata/nistp384key.pkcs8.der")[..],
         ));
 
         let signer = EcdsaSigner::try_from(&key).unwrap();
@@ -739,7 +588,7 @@ mod benchmarks {
     #[bench]
     fn bench_load_and_validate_rsa2048(b: &mut test::Bencher) {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/rsa2048key.pkcs8.der")[..],
+            &include_bytes!("../../rustls-provider-test/src/testdata/rsa2048key.pkcs8.der")[..],
         ));
 
         b.iter(|| {
@@ -750,7 +599,7 @@ mod benchmarks {
     #[bench]
     fn bench_load_and_validate_rsa4096(b: &mut test::Bencher) {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/rsa4096key.pkcs8.der")[..],
+            &include_bytes!("../../rustls-provider-test/src/testdata/rsa4096key.pkcs8.der")[..],
         ));
 
         b.iter(|| {
@@ -761,7 +610,7 @@ mod benchmarks {
     #[bench]
     fn bench_load_and_validate_p256(b: &mut test::Bencher) {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/nistp256key.pkcs8.der")[..],
+            &include_bytes!("../../rustls-provider-test/src/testdata/nistp256key.pkcs8.der")[..],
         ));
 
         b.iter(|| {
@@ -772,7 +621,7 @@ mod benchmarks {
     #[bench]
     fn bench_load_and_validate_p384(b: &mut test::Bencher) {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            &include_bytes!("../../rustls/src/testdata/nistp384key.pkcs8.der")[..],
+            &include_bytes!("../../rustls-provider-test/src/testdata/nistp384key.pkcs8.der")[..],
         ));
 
         b.iter(|| {
@@ -782,8 +631,9 @@ mod benchmarks {
 
     #[bench]
     fn bench_load_and_validate_eddsa(b: &mut test::Bencher) {
-        let key =
-            PrivatePkcs8KeyDer::from(&include_bytes!("../../rustls/src/testdata/eddsakey.der")[..]);
+        let key = PrivatePkcs8KeyDer::from(
+            &include_bytes!("../../rustls-provider-test/src/testdata/eddsakey.der")[..],
+        );
 
         b.iter(|| {
             test::black_box(Ed25519Signer::try_from(&key).unwrap());

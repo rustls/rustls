@@ -1761,13 +1761,11 @@ dependencies = [
  "aws-lc-rs",
  "bencher",
  "criterion",
- "hex",
  "rcgen",
  "rustls 0.24.0-dev.3",
  "rustls-pki-types",
+ "rustls-provider-test",
  "rustls-test",
- "serde",
- "serde_json",
  "subtle",
  "tracing-subscriber",
  "webpki-roots",
@@ -1881,11 +1879,12 @@ dependencies = [
 
 [[package]]
 name = "rustls-provider-test"
-version = "0.1.0"
+version = "0.24.0-dev.3"
 dependencies = [
  "hex",
  "rustls 0.24.0-dev.3",
  "rustls-aws-lc-rs",
+ "rustls-ring",
  "serde",
  "serde_json",
 ]
@@ -1897,6 +1896,7 @@ dependencies = [
  "ring",
  "rustls 0.24.0-dev.3",
  "rustls-pki-types",
+ "rustls-provider-test",
  "subtle",
  "zeroize",
 ]

@@ -7,6 +7,7 @@ describes how each file applies to an implementation.
 
 Only the DHKEM(X25519, HKDF-SHA256) vectors are vendored. The upstream ML-KEM
 vectors cover KEMs that no rustls HPKE implementation supports. The vectors
-are exercised by the `rustls-aws-lc-rs` HPKE unit tests.
+are embedded in `rustls-provider-test` by `Report::test_hpke()`, and are also
+read by the `rustls-aws-lc-rs` HPKE unit tests.
 
 [Wycheproof]: https://github.com/C2SP/wycheproof
