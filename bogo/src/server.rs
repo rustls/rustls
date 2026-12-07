@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use rustls::client::danger::HandshakeSignatureValid;
-use rustls::crypto::{
-    Credentials, CryptoProvider, SelectedCredential, SignatureScheme, VerifiedIdentity,
-};
+use rustls::crypto::{CryptoProvider, SelectedCredential, SignatureScheme, VerifiedIdentity};
 use rustls::enums::{ApplicationProtocol, CertificateType};
 use rustls::error::{CertificateError, PeerIncompatible};
 use rustls::server::danger::{ClientIdentity, ClientVerifier, SignatureVerificationInput};
@@ -14,7 +12,7 @@ use rustls::server::{
 use rustls::{DistinguishedName, Error, ServerConfig};
 
 use super::opts::Options;
-use super::{Credential, CredentialChoice, KeyLogMemo, LoadedCredential, load_root_certs};
+use super::{CredentialChoice, KeyLogMemo, LoadedCredential, load_root_certs};
 use crate::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
 
 pub(crate) fn config(
@@ -37,26 +35,25 @@ pub(crate) fn config(
             WebPkiClientVerifier::no_client_auth()
         };
 
-    let mut cert_resolver = MultipleServerCredentialResolver {
-        additional: Vec::new(),
-        default: None,
+    let mut default = opts
+        .credentials
+        .default
+        .configured()
+        .then(|| LoadedCredential::new(&opts.credentials.default, &provider));
+    if let Some(default) = &mut default {
+        default.certkey.ocsp = Some(opts.server_ocsp_response.clone());
+    }
+    let additional = opts
+        .credentials
+        .additional
+        .iter()
+        .map(|cred| LoadedCredential::new(cred, &provider))
+        .collect::<Vec<_>>();
+    let cert_resolver = MultipleServerCredentialResolver {
+        additional,
+        default,
         choice: choice.clone(),
     };
-
-    if opts.credentials.default.configured() {
-        let cred = &opts.credentials.default;
-        cert_resolver.set_default(cred.load_from_file(&provider), cred);
-        cert_resolver
-            .default
-            .as_mut()
-            .unwrap()
-            .certkey
-            .ocsp = Some(opts.server_ocsp_response.clone());
-    }
-
-    for cred in opts.credentials.additional.iter() {
-        cert_resolver.add(cred.load_from_file(&provider), cred);
-    }
 
     let mut cfg = ServerConfig::builder(Arc::new(provider))
         .with_client_cert_verifier(client_auth)
@@ -210,17 +207,6 @@ struct MultipleServerCredentialResolver {
     additional: Vec<LoadedCredential>,
     default: Option<LoadedCredential>,
     choice: Arc<CredentialChoice>,
-}
-
-impl MultipleServerCredentialResolver {
-    fn add(&mut self, key: Credentials, meta: &Credential) {
-        self.additional
-            .push(LoadedCredential::new(key, meta));
-    }
-
-    fn set_default(&mut self, key: Credentials, meta: &Credential) {
-        self.default = Some(LoadedCredential::new(key, meta));
-    }
 }
 
 impl ServerCredentialResolver for MultipleServerCredentialResolver {
