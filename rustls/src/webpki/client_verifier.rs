@@ -271,6 +271,10 @@ impl WebPkiClientVerifier {
     /// Use [`Self::builder_with_provider`] if you wish to specify an explicit provider.
     ///
     /// For more information, see the [`ClientCertVerifierBuilder`] documentation.
+    #[deprecated(
+        since = "0.23.49",
+        note = "use `builder_with_provider()` to specify an explicit CryptoProvider"
+    )]
     pub fn builder(roots: Arc<RootCertStore>) -> ClientCertVerifierBuilder {
         Self::builder_with_provider(
             roots,

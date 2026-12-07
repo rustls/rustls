@@ -55,22 +55,14 @@ pub fn webpki_client_verifier_builder(
     roots: Arc<RootCertStore>,
     provider: &CryptoProvider,
 ) -> ClientCertVerifierBuilder {
-    if exactly_one_provider() {
-        WebPkiClientVerifier::builder(roots)
-    } else {
-        WebPkiClientVerifier::builder_with_provider(roots, provider.clone().into())
-    }
+    WebPkiClientVerifier::builder_with_provider(roots, provider.clone().into())
 }
 
 pub fn webpki_server_verifier_builder(
     roots: Arc<RootCertStore>,
     provider: &CryptoProvider,
 ) -> ServerCertVerifierBuilder {
-    if exactly_one_provider() {
-        WebPkiServerVerifier::builder(roots)
-    } else {
-        WebPkiServerVerifier::builder_with_provider(roots, provider.clone().into())
-    }
+    WebPkiServerVerifier::builder_with_provider(roots, provider.clone().into())
 }
 
 fn exactly_one_provider() -> bool {

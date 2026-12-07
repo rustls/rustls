@@ -29,6 +29,7 @@ use clap::{Parser, Subcommand};
 use log::{debug, error};
 use mio::net::{TcpListener, TcpStream};
 use rustls::RootCertStore;
+use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::crypto::{CryptoProvider, aws_lc_rs as provider};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer};
@@ -552,16 +553,22 @@ fn make_config(args: &Args) -> Arc<rustls::ServerConfig> {
         }
         let crls = load_crls(args.crl.iter());
         if args.require_auth {
-            WebPkiClientVerifier::builder(client_auth_roots.into())
-                .with_crls(crls)
-                .build()
-                .unwrap()
+            WebPkiClientVerifier::builder_with_provider(
+                client_auth_roots.into(),
+                Arc::new(default_provider()),
+            )
+            .with_crls(crls)
+            .build()
+            .unwrap()
         } else {
-            WebPkiClientVerifier::builder(client_auth_roots.into())
-                .with_crls(crls)
-                .allow_unauthenticated()
-                .build()
-                .unwrap()
+            WebPkiClientVerifier::builder_with_provider(
+                client_auth_roots.into(),
+                Arc::new(default_provider()),
+            )
+            .with_crls(crls)
+            .allow_unauthenticated()
+            .build()
+            .unwrap()
         }
     } else {
         WebPkiClientVerifier::no_client_auth()
