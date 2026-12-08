@@ -5,15 +5,39 @@
 
 set -xe
 
-case ${BOGO_SHIM_PROVIDER:-aws-lc-rs} in
+shim_path=../../../../../target/debug/bogo
+shim_provider=${BOGO_SHIM_PROVIDER:-aws-lc-rs}
+
+build_shim() {
+    local aws_lc_target=$1 shim_build library_path fallback_path
+    shift
+
+    if [[ $OSTYPE == darwin* ]]; then
+        # Pass Cargo's dylib search path to the shim that BoGo starts.
+        shim_build=$(
+            set -o pipefail
+            cargo build "$@" --message-format=json-render-diagnostics |
+                python3 ./build-paths.py "$aws_lc_target"
+        )
+        shim_path=${shim_build%%$'\n'*}
+        library_path=${shim_build#*$'\n'}
+        fallback_path=${DYLD_FALLBACK_LIBRARY_PATH-"${HOME:+$HOME/lib:}/usr/local/lib:/usr/lib"}
+        export DYLD_FALLBACK_LIBRARY_PATH="$library_path${fallback_path:+:$fallback_path}"
+        "$shim_path" -print-rustls-provider
+    else
+        cargo run "$@" -- -print-rustls-provider
+    fi
+}
+
+case $shim_provider in
   aws-lc-rs)
       cpp -P -DAWS_LC_RS config.json.in > config.json
       export AWS_LC_SYS_NO_JITTER_ENTROPY=1
-      cargo run -- -print-rustls-provider
+      build_shim aws_lc_sys
       ;;
   aws-lc-rs-fips)
       cpp -P -DAWS_LC_RS -DFIPS config.json.in > config.json
-      cargo run --features fips -- -print-rustls-provider
+      build_shim aws_lc_fips_sys --features fips
       ;;
   existing)
       ;;
@@ -54,17 +78,18 @@ if $changed || [ ! -e bogo/ssl/test/runner/runner.test ] ; then
   (cd bogo/ssl/test/runner && go test -c)
 fi
 
-# Best effort on OS-X
-case $OSTYPE in darwin*) set +e ;; esac
-
 # Set default timeout unless -wait-for-debugger flag is present.
 # When this flag is set the shim will pause itself, and the runner will
 # print the PID to attach to in order to continue.
 runner_args="-pipe -allow-unimplemented"
 [[ ! "$*" =~ "-wait-for-debugger" ]] && runner_args+=" -test.timeout 60s"
 
-( cd bogo/ssl/test/runner && ./runner.test -shim-path ../../../../../target/debug/bogo \
+# Pass -test "Foo;Bar" to run specific tests.
+( cd bogo/ssl/test/runner && ./runner.test -shim-path "$shim_path" \
      -shim-config ../../../../config.json \
      $runner_args \
-     "$@") # you can pass in `-test "Foo;Bar"` to run specific tests
-true
+     "$@") || {
+    runner_status=$?
+    # Keep other macOS providers best-effort.
+    [[ $OSTYPE == darwin* && $shim_provider != aws-lc-rs-fips ]] || exit "$runner_status"
+}
