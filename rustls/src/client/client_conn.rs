@@ -191,7 +191,7 @@ pub struct ClientConfig {
 
     /// How to choose the key shares sent in the initial TLS 1.3 `ClientHello`.
     ///
-    /// The default is [`SingleKeyShare`].
+    /// The default is [`PostQuantumAndClassical`].
     pub kx_selector: &'static dyn KeyShareSelector,
 
     /// The maximum size of plaintext input to be emitted in a single TLS record.
@@ -569,19 +569,44 @@ impl KeyShareSelection {
     pub const CAPACITY: usize = u64::BITS as usize;
 }
 
-/// A [`KeyShareSelector`] that sends one key share.
+/// A [`KeyShareSelector`] that sends a post-quantum and a classical key share.
 ///
-/// This is for the `hint` group if there is one, otherwise the most preferred group.
+/// If there is a `hint`, only that group is selected.  Otherwise, this selects the most
+/// preferred group for which [`NamedGroup::post_quantum_secure()`] is true, and the most
+/// preferred group for which it is false.
+///
+/// This is the default.
 #[derive(Debug)]
-pub struct SingleKeyShare;
+pub struct PostQuantumAndClassical;
 
-impl KeyShareSelector for SingleKeyShare {
+impl KeyShareSelector for PostQuantumAndClassical {
     fn select_key_shares(
         &self,
         hint: Option<usize>,
-        _supported: &[&'static dyn SupportedKxGroup],
+        supported: &[&'static dyn SupportedKxGroup],
     ) -> KeyShareSelection {
-        KeyShareSelection::new().with(hint.unwrap_or(0))
+        if let Some(hint) = hint {
+            // Accept any hint. The caller guarantees it is a valid index.
+            return KeyShareSelection::new().with(hint);
+        }
+
+        let mut selection = KeyShareSelection::new();
+
+        if let Some(index) = supported
+            .iter()
+            .position(|&group| group.name().post_quantum_secure())
+        {
+            selection.insert(index);
+        }
+
+        if let Some(index) = supported
+            .iter()
+            .position(|&group| !group.name().post_quantum_secure())
+        {
+            selection.insert(index);
+        }
+
+        selection
     }
 }
 

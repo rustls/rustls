@@ -65,15 +65,7 @@
     "CheckClientCertificateTypes": "we don't check TLS1.2 CertificateRequest.certificate_types",
     "*-RSA_PKCS1_SHA256_LEGACY-*": "NYI on our side https://datatracker.ietf.org/doc/draft-ietf-tls-tls13-pkcs1/01/",
     "NoCommonSignatureAlgorithms-TLS12-Fallback": "requires TLS_RSA_WITH_AES_128_GCM_SHA256",
-#if defined(AWS_LC_RS)
-    "MLKEMKeyShareIncludedSecond-MLKEM1024": "we only include a share for the first configured group",
-    "MLKEMKeyShareIncludedSecond-X25519MLKEM768": "we only include a share for the first configured group",
-    "MLKEMKeyShareIncludedThird-MLKEM1024": "we only include a share for the first configured group",
-    "MLKEMKeyShareIncludedThird-X25519MLKEM768": "we only include a share for the first configured group",
-    "MultiplePQGroups-MLKEM1024": "we only include a share for the first configured group",
-    "NotJustMLKEMKeyShare-MLKEM1024": "we only include a share for the first configured group",
-    "TwoMLKEMs": "we only include a share for the first configured group",
-#else
+#ifndef AWS_LC_RS
     "*MLKEM*": "not implemented",
 #endif
 #ifndef AWS_LC_RS
