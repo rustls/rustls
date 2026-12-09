@@ -18,7 +18,7 @@ use crate::client::connection::ClientConnectionBuilder;
 use crate::common_state::Protocol;
 #[cfg(doc)]
 use crate::crypto;
-use crate::crypto::kx::NamedGroup;
+use crate::crypto::kx::{NamedGroup, SupportedKxGroup};
 use crate::crypto::{CipherSuite, CryptoProvider, SelectedCredential, SignatureScheme, hash};
 #[cfg(feature = "webpki")]
 use crate::crypto::{Credentials, Identity, SingleCredential};
@@ -101,6 +101,11 @@ pub struct ClientConfig {
     ///
     /// [`ServerVerifier::hash_config()`]: crate::verify::ServerVerifier::hash_config()
     pub resumption: Resumption,
+
+    /// How to choose the key shares sent in the initial TLS 1.3 `ClientHello`.
+    ///
+    /// The default is [`SingleKeyShare`].
+    pub kx_selector: &'static dyn KeyShareSelector,
 
     /// The maximum size of TLS record to be emitted.
     ///
@@ -367,8 +372,8 @@ pub trait ClientSessionStore: fmt::Debug + Send + Sync {
 
     /// Value most recently passed to `set_kx_hint` for the given `key`.
     ///
-    /// If `None` is returned, the caller chooses the first configured group, and an extra round
-    /// trip might happen if that choice is unsatisfactory to the server.
+    /// This is passed to [`ClientConfig::kx_selector`] when choosing key shares.  An extra
+    /// round trip might happen if the resulting choice is unsatisfactory to the server.
     fn kx_hint(&self, key: &ClientSessionKey<'_>) -> Option<NamedGroup>;
 
     /// Remember a TLS1.2 session, allowing resumption of this connection in the future.
@@ -807,6 +812,7 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
             alpn_protocols: Vec::new(),
             alpn_policy: AlpnPolicy::default(),
             resumption: Resumption::default(),
+            kx_selector: &SingleKeyShare,
             max_fragment_size: None,
             enable_sni: true,
             key_log: Arc::new(NoKeyLog {}),
@@ -825,6 +831,99 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
             cert_compression_cache: Arc::new(compress::CompressionCache::default()),
             ech_mode: self.state.client_ech_mode,
         })
+    }
+}
+
+/// Chooses the key shares a client sends in its initial TLS 1.3 `ClientHello`.
+pub trait KeyShareSelector: fmt::Debug + Send + Sync {
+    /// Choose the groups to send key shares for, given the client's options.
+    ///
+    /// `supported` is the [`CryptoProvider`]'s `kx_groups`, in preference order.
+    /// `hint` is the position in `supported` of the group the server chose in an
+    /// earlier connection (see [`ClientSessionStore::kx_hint`]), if there is one.
+    ///
+    /// The result holds positions in `supported`.  Key shares are sent in the order
+    /// of `supported`.
+    ///
+    /// Starting a hybrid group whose component group is in `supported` also sends a
+    /// key share for that component, at no extra cost.
+    ///
+    /// Selecting no groups is allowed: the server must then send a `HelloRetryRequest`
+    /// naming its choice, at the cost of an extra round trip.
+    fn select_key_shares(
+        &self,
+        hint: Option<usize>,
+        supported: &[&'static dyn SupportedKxGroup],
+    ) -> KeyShareSelection;
+}
+
+/// A set of positions in [`CryptoProvider::kx_groups`], for which key shares are sent.
+///
+/// Only the first [`KeyShareSelection::CAPACITY`] positions can be selected: inserting
+/// a later position does nothing.  Such positions correspond to extremely de-prioritized
+/// groups.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct KeyShareSelection(u64);
+
+impl KeyShareSelection {
+    /// An empty selection.
+    ///
+    /// No key shares are sent.
+    pub const fn new() -> Self {
+        Self(0)
+    }
+
+    /// Returns this selection, with `index` added.
+    #[must_use]
+    pub const fn with(self, index: usize) -> Self {
+        match index < Self::CAPACITY {
+            true => Self(self.0 | (1 << index)),
+            false => self,
+        }
+    }
+
+    /// Adds `index` to this selection.
+    pub fn insert(&mut self, index: usize) {
+        *self = self.with(index);
+    }
+
+    /// Returns whether `index` is selected.
+    pub const fn contains(&self, index: usize) -> bool {
+        index < Self::CAPACITY && self.0 & (1 << index) != 0
+    }
+
+    /// Returns whether no positions are selected.
+    pub const fn is_empty(&self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns the number of selected positions.
+    pub const fn len(&self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = usize> {
+        (0..Self::CAPACITY).filter(move |&index| self.contains(index))
+    }
+
+    /// The number of positions that can be selected.
+    pub const CAPACITY: usize = u64::BITS as usize;
+}
+
+/// A [`KeyShareSelector`] that sends one key share.
+///
+/// This is for the `hint` group if there is one, otherwise the most preferred group.
+#[expect(clippy::exhaustive_structs)]
+#[derive(Debug)]
+pub struct SingleKeyShare;
+
+impl KeyShareSelector for SingleKeyShare {
+    fn select_key_shares(
+        &self,
+        hint: Option<usize>,
+        _supported: &[&'static dyn SupportedKxGroup],
+    ) -> KeyShareSelection {
+        KeyShareSelection::new().with(hint.unwrap_or(0))
     }
 }
 

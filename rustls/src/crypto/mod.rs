@@ -156,8 +156,8 @@ pub struct CryptoProvider {
     /// List of supported key exchange groups, in preference order -- the
     /// first element is the highest priority.
     ///
-    /// The first element in this list is the _default key share algorithm_,
-    /// and in TLS1.3 a key share for it is sent in the client hello.
+    /// In TLS1.3, a client sends key shares for the groups chosen from this list by
+    /// [`ClientConfig::kx_selector`][crate::client::ClientConfig::kx_selector].
     ///
     /// The `SupportedKxGroup` type carries both configuration and implementation.
     pub kx_groups: Cow<'static, [&'static dyn SupportedKxGroup]>,

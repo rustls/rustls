@@ -13,7 +13,8 @@ use super::handy::FailResolveClientCert;
 use super::{Tls12Session, Tls13ClientSessionInput, Tls13Session};
 use crate::client::{
     ClientConfig, ClientCredentialResolver, ClientSessionKey, ClientSessionMemoryCache,
-    ClientSessionStore, CredentialRequest, Resumption, Tls12Resumption,
+    ClientSessionStore, CredentialRequest, KeyShareSelection, KeyShareSelector, Resumption,
+    Tls12Resumption,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload, Record, RecordEncrypter};
 use crate::crypto::kx::{self, NamedGroup, SharedSecret, StartedKeyExchange, SupportedKxGroup};
@@ -1695,6 +1696,89 @@ fn hybrid_kx_component_not_offered_after_hrr_but_server_chooses_it() {
         PeerMisbehaved::WrongGroupForKeyShare.into()
     );
 }
+
+#[test]
+fn selected_key_shares_are_sent_in_supported_groups_order() {
+    for (selector, expected) in [
+        (&const { fixed(&[]) }, &[][..]),
+        (&const { fixed(&[2]) }, &[0xfe02]),
+        (&const { fixed(&[2, 0]) }, &[0xfe00, 0xfe01, 0xfe02]),
+        (&const { fixed(&[1, 2]) }, &[0xfe01, 0xfe02]),
+        (&const { fixed(&[0, 1]) }, &[0xfe00, 0xfe01]),
+        (&const { fixed(&[3, 2]) }, &[0xfe02]),
+        (
+            &const { fixed(&[KeyShareSelection::CAPACITY, 2]) },
+            &[0xfe02],
+        ),
+    ] {
+        assert_eq!(
+            key_shares_sent(&[FAKE_HYBRID as _, FAKE_KX_GROUP, OTHER_KX_GROUP], selector),
+            expected
+        );
+    }
+}
+
+#[test]
+fn hybrid_component_share_not_repeated_when_selected_first() {
+    assert_eq!(
+        key_shares_sent(
+            &[FAKE_KX_GROUP, FAKE_HYBRID as _],
+            &const { fixed(&[0, 1]) }
+        ),
+        &[0xfe01, 0xfe00]
+    );
+}
+
+fn key_shares_sent(
+    groups: &[&'static dyn SupportedKxGroup],
+    selector: &'static dyn KeyShareSelector,
+) -> Vec<u16> {
+    let config = ClientConfig {
+        kx_selector: selector,
+        ..ClientConfig::builder(Arc::new(CryptoProvider {
+            kx_groups: Cow::Owned(groups.to_vec()),
+            ..HYBRID_PROVIDER
+        }))
+        .with_root_certificates(roots())
+        .with_no_client_auth()
+        .unwrap()
+    };
+
+    client_hello_sent_for_config(config)
+        .unwrap()
+        .extensions
+        .key_shares
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|share| share.group.0)
+        .collect()
+}
+
+const fn fixed(selected: &[usize]) -> FixedKeyShares {
+    let mut selection = KeyShareSelection::new();
+    let mut i = 0;
+    while i < selected.len() {
+        selection = selection.with(selected[i]);
+        i += 1;
+    }
+    FixedKeyShares(selection)
+}
+
+#[derive(Debug)]
+struct FixedKeyShares(KeyShareSelection);
+
+impl KeyShareSelector for FixedKeyShares {
+    fn select_key_shares(
+        &self,
+        _hint: Option<usize>,
+        _supported: &[&'static dyn SupportedKxGroup],
+    ) -> KeyShareSelection {
+        self.0
+    }
+}
+
+const OTHER_KX_GROUP: &dyn SupportedKxGroup = &FakeKeyExchangeGroup(NamedGroup(0xfe02));
 
 fn client_hello_sent_for_config(config: ClientConfig) -> Result<ClientHelloPayload, Error> {
     let mut bytes = Vec::new();
