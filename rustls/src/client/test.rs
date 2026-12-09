@@ -1580,9 +1580,8 @@ impl KeyLog for FakeServerCrypto {
     }
 }
 
-// invalid with fips, as we can't offer X25519 separately
 #[test]
-fn hybrid_kx_component_share_offered_if_supported_separately() {
+fn hybrid_kx_component_share_not_offered_by_default() {
     let ch = client_hello_sent_for_config(
         ClientConfig::builder(Arc::new(HYBRID_PROVIDER.clone()))
             .with_root_certificates(roots())
@@ -1596,9 +1595,8 @@ fn hybrid_kx_component_share_offered_if_supported_separately() {
         .key_shares
         .as_ref()
         .unwrap();
-    assert_eq!(key_shares.len(), 2);
+    assert_eq!(key_shares.len(), 1);
     assert_eq!(key_shares[0].group, NamedGroup(0xfe00));
-    assert_eq!(key_shares[1].group, NamedGroup(0xfe01));
 }
 
 #[test]
@@ -1702,7 +1700,8 @@ fn selected_key_shares_are_sent_in_supported_groups_order() {
     for (selector, expected) in [
         (&const { fixed(&[]) }, &[][..]),
         (&const { fixed(&[2]) }, &[0xfe02]),
-        (&const { fixed(&[2, 0]) }, &[0xfe00, 0xfe01, 0xfe02]),
+        (&const { fixed(&[0]) }, &[0xfe00]),
+        (&const { fixed(&[2, 0]) }, &[0xfe00, 0xfe02]),
         (&const { fixed(&[1, 2]) }, &[0xfe01, 0xfe02]),
         (&const { fixed(&[0, 1]) }, &[0xfe00, 0xfe01]),
         (&const { fixed(&[3, 2]) }, &[0xfe02]),

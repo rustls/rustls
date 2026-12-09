@@ -845,8 +845,9 @@ pub trait KeyShareSelector: fmt::Debug + Send + Sync {
     /// The result holds positions in `supported`.  Key shares are sent in the order
     /// of `supported`.
     ///
-    /// Starting a hybrid group whose component group is in `supported` also sends a
-    /// key share for that component, at no extra cost.
+    /// If a hybrid group and its component group are both selected, and the hybrid group
+    /// comes first in `supported`, the component's key share is taken from the hybrid's
+    /// at no extra cost.  Otherwise, each selected group has its own key exchange.
     ///
     /// Selecting no groups is allowed: the server must then send a `HelloRetryRequest`
     /// naming its choice, at the cost of an extra round trip.

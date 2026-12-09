@@ -464,29 +464,33 @@ pub trait ActiveKeyExchange: Send + Sync {
 ///    This optimization is permitted and described in
 ///    <https://www.ietf.org/archive/id/draft-ietf-tls-hybrid-design-11.html#section-3.2>
 ///
-/// Both of these only happen if the hybrid algorithm is the one chosen for the
-/// client's initial key share (usually the first item in
-/// [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups]), and the classical
-/// algorithm also appears separately in that list.
+/// Both of these only happen if
+/// [`ClientConfig::kx_selector`][crate::client::ClientConfig::kx_selector] selects both
+/// the hybrid group and its classical component group, and the hybrid group comes first in
+/// [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups].
 ///
 /// # How it works
-/// This is only used by rustls for TLS1.3 clients.  When constructing a `ClientHello`,
-/// rustls calls [`SupportedKxGroup::start()`] for the chosen group, then follows these steps:
+/// This is only used by rustls for TLS1.3 clients.  When constructing the initial
+/// `ClientHello`, rustls calls [`SupportedKxGroup::start()`] for each group chosen by
+/// [`ClientConfig::kx_selector`][crate::client::ClientConfig::kx_selector], in the order of
+/// [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups], and for each one:
 ///
 /// 1. If that returns [`StartedKeyExchange::Single`], nothing further happens.
 /// 2. If it returns [`StartedKeyExchange::Hybrid`], rustls calls
 ///    [`HybridKeyExchange::component()`].  If the returned [`NamedGroup`] is not usable
-///    with TLS1.3, or does not appear in
-///    [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups], nothing further happens.
-/// 3. Otherwise, the returned key share is added to the `ClientHello`, after the hybrid entry.
-///    This is skipped if the `ClientHello` is a reply to a `HelloRetryRequest` that
-///    named a specific group.
+///    with TLS1.3, was not also chosen by the selector, or already has a key share,
+///    nothing further happens.
+/// 3. Otherwise, the returned key share is also added to the `ClientHello`, instead of
+///    starting a separate key exchange for the component group.
+///
+/// The key shares are sent in the order of
+/// [`CryptoProvider::kx_groups`][super::CryptoProvider::kx_groups].
 ///
 /// Then, one of three things may happen when the server replies to the `ClientHello`:
 ///
-/// 1. The server sends a `HelloRetryRequest`.  If it names a different group, the key
-///    exchange is discarded and the process starts again with that group.  Otherwise,
-///    the same key exchange is offered again in the next `ClientHello`.
+/// 1. The server sends a `HelloRetryRequest`.  If it names a group, the key exchanges
+///    are discarded and the next `ClientHello` has a key share for only that group.
+///    Otherwise, the same key shares are offered again in the next `ClientHello`.
 /// 2. The server agrees to our hybrid key exchange: rustls calls
 ///    [`HybridKeyExchange::into_key_exchange()`] and then
 ///    [`ActiveKeyExchange::complete()`] on the result.

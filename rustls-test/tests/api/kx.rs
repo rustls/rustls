@@ -396,7 +396,7 @@ fn test_client_key_shares_with_default_provider() {
                 false => &[
                     OfferedKxGroup::new(provider::kx_group::X25519MLKEM768, true),
                     OfferedKxGroup::new(provider::kx_group::SECP384R1, false),
-                    OfferedKxGroup::new(provider::kx_group::X25519, true),
+                    OfferedKxGroup::new(provider::kx_group::X25519, false),
                     OfferedKxGroup::new(provider::kx_group::SECP256R1, false),
                 ],
             },
@@ -491,6 +491,29 @@ fn test_client_selects_hybrid_and_its_component() {
                 provider::kx_group::X25519,
             ],
             return_value: Some(provider::kx_group::X25519),
+        }],
+        count: AtomicUsize::new(0),
+    };
+    check_key_shares(&KEY_SHARE_SELECTOR, &KX_SELECTOR, HandshakeKind::Full);
+}
+
+#[test]
+fn test_client_selects_hybrid_without_its_component() {
+    static KEY_SHARE_SELECTOR: MockKeyShareSelector = MockKeyShareSelector {
+        hint: None,
+        selection: KeyShareSelection::new().with(0),
+    };
+    static KX_SELECTOR: MockKxSelector = MockKxSelector {
+        calls: &[MockKxSelectCall {
+            client: &[
+                OfferedKxGroup::new(provider::kx_group::X25519MLKEM768, true),
+                OfferedKxGroup::new(provider::kx_group::X25519, false),
+            ],
+            server: &[
+                provider::kx_group::X25519MLKEM768,
+                provider::kx_group::X25519,
+            ],
+            return_value: Some(provider::kx_group::X25519MLKEM768),
         }],
         count: AtomicUsize::new(0),
     };
