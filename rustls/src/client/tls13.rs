@@ -348,10 +348,20 @@ impl KeyShares {
             }
 
             let kx = group.start()?;
-            let component = kx
-                .as_hybrid_checked(supported, ProtocolVersion::TLSv1_3)
-                .map(|(_, component)| component)
-                .filter(|component| !shares.offers(component.name()));
+
+            let component = match kx.as_hybrid_checked(supported, ProtocolVersion::TLSv1_3) {
+                Some((_, component))
+                    if !shares.offers(component.name())
+                        && supported
+                            .iter()
+                            .position(|group| group.name() == component.name())
+                            .is_some_and(|index| selection.contains(index)) =>
+                {
+                    Some(component)
+                }
+                _ => None,
+            };
+
             shares.0.push(KeyShare {
                 group,
                 kx,
