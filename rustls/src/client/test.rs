@@ -6,7 +6,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use pki_types::{CertificateDer, ServerName};
 
-use crate::client::{ClientConfig, ClientConnection, Resumption, Tls12Resumption};
+use crate::client::{
+    ClientConfig, ClientConnection, KeyShareSelection, Resumption, Tls12Resumption,
+};
 use crate::crypto::CryptoProvider;
 use crate::enums::{CipherSuite, ProtocolVersion, SignatureScheme};
 use crate::msgs::base::PayloadU16;
@@ -732,6 +734,129 @@ fn hybrid_kx_component_share_not_offered_unless_supported_separately() {
         .unwrap();
     assert_eq!(key_shares.len(), 1);
     assert_eq!(key_shares[0].group, NamedGroup::X25519MLKEM768);
+}
+
+#[test]
+fn test_key_share_selection() {
+    let last = KeyShareSelection::CAPACITY - 1;
+    let mut selection = KeyShareSelection::new()
+        .with(0)
+        .with(last)
+        .with(KeyShareSelection::CAPACITY);
+    selection.insert(usize::MAX);
+    assert_eq!(selection.len(), 2);
+    assert!(selection.contains(0));
+    assert!(selection.contains(last));
+    assert!(!selection.contains(1));
+    assert!(!selection.contains(KeyShareSelection::CAPACITY));
+    assert!(
+        KeyShareSelection::default()
+            .iter()
+            .next()
+            .is_none()
+    );
+}
+
+#[cfg(all(feature = "aws-lc-rs", not(feature = "fips")))]
+mod key_shares {
+    use super::*;
+    use crate::client::{KeyShareSelection, KeyShareSelector};
+    use crate::crypto::SupportedKxGroup;
+    use crate::crypto::aws_lc_rs::{self, kx_group};
+
+    #[test]
+    fn selected_key_shares_are_sent_in_supported_groups_order() {
+        const HYBRID: NamedGroup = NamedGroup::X25519MLKEM768;
+        const COMPONENT: NamedGroup = NamedGroup::X25519;
+        const OTHER: NamedGroup = NamedGroup::secp256r1;
+
+        for (selector, expected) in [
+            (&const { fixed(&[]) }, &[][..]),
+            (&const { fixed(&[2]) }, &[OTHER]),
+            (&const { fixed(&[2, 0]) }, &[HYBRID, COMPONENT, OTHER]),
+            (&const { fixed(&[1, 2]) }, &[COMPONENT, OTHER]),
+            (&const { fixed(&[0, 1]) }, &[HYBRID, COMPONENT]),
+            (&const { fixed(&[3, 2]) }, &[OTHER]),
+            (
+                &const { fixed(&[KeyShareSelection::CAPACITY, 2]) },
+                &[OTHER],
+            ),
+        ] {
+            assert_eq!(
+                key_shares_sent(
+                    &[
+                        kx_group::X25519MLKEM768,
+                        kx_group::X25519,
+                        kx_group::SECP256R1
+                    ],
+                    selector
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn hybrid_component_share_not_repeated_when_selected_first() {
+        assert_eq!(
+            key_shares_sent(
+                &[kx_group::X25519, kx_group::X25519MLKEM768],
+                &const { fixed(&[0, 1]) }
+            ),
+            &[NamedGroup::X25519, NamedGroup::X25519MLKEM768]
+        );
+    }
+
+    fn key_shares_sent(
+        groups: &[&'static dyn SupportedKxGroup],
+        selector: &'static dyn KeyShareSelector,
+    ) -> Vec<NamedGroup> {
+        let mut config = ClientConfig::builder_with_provider(
+            CryptoProvider {
+                kx_groups: groups.to_vec(),
+                ..aws_lc_rs::default_provider()
+            }
+            .into(),
+        )
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots())
+        .with_no_client_auth();
+        config.kx_selector = selector;
+
+        client_hello_sent_for_config(config)
+            .unwrap()
+            .extensions
+            .key_shares
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|share| share.group)
+            .collect()
+    }
+
+    const fn fixed(selected: &[usize]) -> FixedKeyShares {
+        let mut selection = KeyShareSelection::new();
+        let mut i = 0;
+        while i < selected.len() {
+            selection = selection.with(selected[i]);
+            i += 1;
+        }
+        FixedKeyShares(selection)
+    }
+
+    #[derive(Debug)]
+    struct FixedKeyShares(KeyShareSelection);
+
+    impl KeyShareSelector for FixedKeyShares {
+        fn select_key_shares(
+            &self,
+            _hint: Option<usize>,
+            _supported: &[&'static dyn SupportedKxGroup],
+        ) -> KeyShareSelection {
+            self.0
+        }
+    }
 }
 
 fn client_hello_sent_for_config(config: ClientConfig) -> Result<ClientHelloPayload, Error> {

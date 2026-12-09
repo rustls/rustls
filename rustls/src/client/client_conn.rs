@@ -48,9 +48,8 @@ pub trait ClientSessionStore: fmt::Debug + Send + Sync {
     /// This should return the value most recently passed to `set_kx_hint`
     /// for the given `server_name`.
     ///
-    /// If `None` is returned, the caller chooses the first configured group,
-    /// and an extra round trip might happen if that choice is unsatisfactory
-    /// to the server.
+    /// This is passed to [`ClientConfig::kx_selector`] when choosing key shares.  An extra
+    /// round trip might happen if the resulting choice is unsatisfactory to the server.
     fn kx_hint(&self, server_name: &ServerName<'_>) -> Option<NamedGroup>;
 
     /// Remember a TLS1.2 session.
@@ -189,6 +188,11 @@ pub struct ClientConfig {
     /// store, and then resumed by `A`.  This would give a false impression to the user
     /// of `A` that the server certificate is fully validated.
     pub resumption: Resumption,
+
+    /// How to choose the key shares sent in the initial TLS 1.3 `ClientHello`.
+    ///
+    /// The default is [`SingleKeyShare`].
+    pub kx_selector: &'static dyn KeyShareSelector,
 
     /// The maximum size of plaintext input to be emitted in a single TLS record.
     /// A value of None is equivalent to the [TLS maximum] of 16 kB.
@@ -486,6 +490,97 @@ impl ClientConfig {
         self.time_provider
             .current_time()
             .ok_or(Error::FailedToGetCurrentTime)
+    }
+}
+
+/// Chooses the key shares a client sends in its initial TLS 1.3 `ClientHello`.
+pub trait KeyShareSelector: fmt::Debug + Send + Sync {
+    /// Choose the groups to send key shares for, given the client's options.
+    ///
+    /// `supported` is the [`CryptoProvider`]'s `kx_groups`, in preference order.
+    /// `hint` is the position in `supported` of the group the server chose in an
+    /// earlier connection (see [`ClientSessionStore::kx_hint`]), if there is one.
+    ///
+    /// The result holds positions in `supported`.  Key shares are sent in the order
+    /// of `supported`.
+    ///
+    /// Starting a hybrid group whose component group is in `supported` also sends a
+    /// key share for that component, at no extra cost.
+    /// See [`ActiveKeyExchange::hybrid_component()`] for more documentation on this mechanism.
+    ///
+    /// Selecting no groups is allowed: the server must then send a `HelloRetryRequest`
+    /// naming its choice, at the cost of an extra round trip.
+    ///
+    /// [`ActiveKeyExchange::hybrid_component()`]: crate::crypto::ActiveKeyExchange::hybrid_component
+    fn select_key_shares(
+        &self,
+        hint: Option<usize>,
+        supported: &[&'static dyn SupportedKxGroup],
+    ) -> KeyShareSelection;
+}
+
+/// A set of positions in [`CryptoProvider::kx_groups`], for which key shares are sent.
+///
+/// Only the first [`KeyShareSelection::CAPACITY`] positions can be selected: inserting
+/// a later position does nothing.  Such positions correspond to extremely de-prioritized
+/// groups.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct KeyShareSelection(u64);
+
+impl KeyShareSelection {
+    /// An empty selection.
+    ///
+    /// No key shares are sent.
+    pub const fn new() -> Self {
+        Self(0)
+    }
+
+    /// Returns this selection, with `index` added.
+    #[must_use]
+    pub const fn with(self, index: usize) -> Self {
+        match index < Self::CAPACITY {
+            true => Self(self.0 | (1 << index)),
+            false => self,
+        }
+    }
+
+    /// Adds `index` to this selection.
+    pub fn insert(&mut self, index: usize) {
+        *self = self.with(index);
+    }
+
+    /// Iterate over positions.
+    pub(crate) fn iter(self) -> impl Iterator<Item = usize> {
+        (0..Self::CAPACITY).filter(move |&index| self.contains(index))
+    }
+
+    /// Returns whether `index` is selected.
+    pub(crate) const fn contains(&self, index: usize) -> bool {
+        index < Self::CAPACITY && self.0 & (1 << index) != 0
+    }
+
+    /// Returns the number of selected positions.
+    pub(crate) const fn len(&self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    /// The number of positions that can be selected.
+    pub const CAPACITY: usize = u64::BITS as usize;
+}
+
+/// A [`KeyShareSelector`] that sends one key share.
+///
+/// This is for the `hint` group if there is one, otherwise the most preferred group.
+#[derive(Debug)]
+pub struct SingleKeyShare;
+
+impl KeyShareSelector for SingleKeyShare {
+    fn select_key_shares(
+        &self,
+        hint: Option<usize>,
+        _supported: &[&'static dyn SupportedKxGroup],
+    ) -> KeyShareSelection {
+        KeyShareSelection::new().with(hint.unwrap_or(0))
     }
 }
 
