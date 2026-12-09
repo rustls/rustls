@@ -16,8 +16,8 @@ use rcgen::{
     CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
 };
 use rustls::client::{
-    KeyShareSelection, KeyShareSelector, ResolvesClientCert, Resumption, TicketRequest,
-    verify_server_cert_signed_by_trust_anchor,
+    KeyShareSelection, KeyShareSelector, PostQuantumAndClassical, ResolvesClientCert, Resumption,
+    TicketRequest, verify_server_cert_signed_by_trust_anchor,
 };
 use rustls::crypto::cipher::{AeadKey, InboundOpaqueMessage, Iv};
 use rustls::crypto::tls13::{HkdfExpander, OkmBlock, expand};
@@ -5155,7 +5155,7 @@ fn tls13_stateful_resumption() {
 
     // full handshake
     let (mut client, mut server) = make_pair_for_arc_configs(&client_config, &server_config);
-    let (full_c2s, full_s2c) = do_handshake(&mut client, &mut server);
+    let (_, full_s2c) = do_handshake(&mut client, &mut server);
     assert_eq!(client.tls13_tickets_received(), 2);
     assert_eq!(storage.puts(), 2);
     assert_eq!(storage.gets(), 0);
@@ -5172,7 +5172,6 @@ fn tls13_stateful_resumption() {
     // resumed
     let (mut client, mut server) = make_pair_for_arc_configs(&client_config, &server_config);
     let (resume_c2s, resume_s2c) = do_handshake(&mut client, &mut server);
-    assert!(resume_c2s > full_c2s);
     assert!(resume_s2c < full_s2c);
     assert_eq!(storage.puts(), 4);
     assert_eq!(storage.gets(), 0);
@@ -7075,10 +7074,7 @@ fn test_server_prefers_post_quantum_group() {
             .map(|kxg| kxg.name()),
         Some(NamedGroup::X25519MLKEM768)
     );
-    assert_eq!(
-        client.handshake_kind(),
-        Some(HandshakeKind::FullWithHelloRetryRequest)
-    );
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
 }
 
 #[cfg(feature = "tls12")]
@@ -9654,7 +9650,7 @@ fn large_client_hello_acceptor() {
 fn test_client_key_shares_with_default_provider() {
     let client_config = make_client_config(KeyType::Rsa2048, &provider::default_provider());
     let expected: &[NamedGroup] = match (provider_is_aws_lc_rs(), provider_is_fips()) {
-        (true, _) => &[NamedGroup::X25519MLKEM768],
+        (true, _) => &[NamedGroup::X25519MLKEM768, NamedGroup::secp384r1],
         (false, _) => &[NamedGroup::secp384r1],
     };
     assert_eq!(key_shares_sent(client_config), expected);
@@ -9670,6 +9666,60 @@ fn key_shares_sent(client_config: ClientConfig) -> Vec<NamedGroup> {
     let mut flight = Vec::new();
     client.write_tls(&mut flight).unwrap();
     encoding::client_hello_key_share_groups(&flight)
+}
+
+#[cfg(feature = "aws_lc_rs")]
+#[test]
+fn test_default_key_shares_are_post_quantum_and_classical() {
+    if !provider_is_aws_lc_rs() {
+        return;
+    }
+
+    check_key_shares(
+        &PostQuantumAndClassical,
+        &[
+            provider::kx_group::SECP256R1,
+            provider::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            rustls::crypto::aws_lc_rs::kx_group::MLKEM768,
+        ],
+        &[rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
+        &[NamedGroup::secp256r1, NamedGroup::X25519MLKEM768],
+        NamedGroup::X25519MLKEM768,
+        HandshakeKind::Full,
+    );
+}
+
+#[test]
+fn test_default_key_shares_without_post_quantum_groups() {
+    check_key_shares(
+        &PostQuantumAndClassical,
+        &[provider::kx_group::X25519, provider::kx_group::SECP256R1],
+        &[provider::kx_group::X25519, provider::kx_group::SECP256R1],
+        &[NamedGroup::X25519],
+        NamedGroup::X25519,
+        HandshakeKind::Full,
+    );
+}
+
+#[cfg(feature = "aws_lc_rs")]
+#[test]
+fn test_default_key_shares_with_only_post_quantum_groups() {
+    if !provider_is_aws_lc_rs() {
+        return;
+    }
+
+    check_key_shares(
+        &PostQuantumAndClassical,
+        &[
+            rustls::crypto::aws_lc_rs::kx_group::MLKEM768,
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        ],
+        &[rustls::crypto::aws_lc_rs::kx_group::MLKEM768],
+        &[NamedGroup::MLKEM768],
+        NamedGroup::MLKEM768,
+        HandshakeKind::Full,
+    );
 }
 
 #[test]

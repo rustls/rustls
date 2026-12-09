@@ -275,6 +275,18 @@ impl NamedGroup {
         }
     }
 
+    /// Whether this `NamedGroup` is believed to be secure against a quantum computer.
+    pub const fn post_quantum_secure(&self) -> bool {
+        matches!(
+            *self,
+            Self::MLKEM512
+                | Self::MLKEM768
+                | Self::MLKEM1024
+                | Self::secp256r1MLKEM768
+                | Self::X25519MLKEM768
+        )
+    }
+
     /// Return the key exchange algorithm associated with this `NamedGroup`
     pub fn key_exchange_algorithm(self) -> KeyExchangeAlgorithm {
         match u16::from(self) {
@@ -475,6 +487,26 @@ pub(crate) mod tests {
             CertificateStatusType::OCSP,
             CertificateStatusType::OCSP,
         );
+    }
+
+    #[test]
+    fn test_is_post_quantum() {
+        for group in [
+            NamedGroup::MLKEM768,
+            NamedGroup::X25519MLKEM768,
+            NamedGroup::secp256r1MLKEM768,
+        ] {
+            assert!(group.post_quantum_secure(), "{group:?}");
+        }
+
+        for group in [
+            NamedGroup::X25519,
+            NamedGroup::secp256r1,
+            NamedGroup::FFDHE2048,
+            NamedGroup::Unknown(0xfe00),
+        ] {
+            assert!(!group.post_quantum_secure(), "{group:?}");
+        }
     }
 
     pub(crate) fn test_enum8<T: for<'a> Codec<'a>>(first: T, last: T) {

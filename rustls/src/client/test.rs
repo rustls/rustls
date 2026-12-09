@@ -704,8 +704,9 @@ fn hybrid_kx_component_share_not_offered_by_default() {
         .key_shares
         .as_ref()
         .unwrap();
-    assert_eq!(key_shares.len(), 1);
+    assert_eq!(key_shares.len(), 2);
     assert_eq!(key_shares[0].group, NamedGroup::X25519MLKEM768);
+    assert_eq!(key_shares[1].group, NamedGroup::secp384r1);
 }
 
 #[cfg(feature = "aws-lc-rs")]

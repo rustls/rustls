@@ -49,8 +49,9 @@ fn tls12_handshake_fragmented() {
     let mut expected_server = TLS12_SERVER_TRANSCRIPT_FRAGMENTED.to_vec();
     if provider_is_aws_lc_rs() {
         // client hello is larger for X25519MLKEM768
-        expected_client.splice(0..0, ["EncodeTlsData", "EncodeTlsData"]);
-        expected_server.splice(0..0, ["BlockedHandshake", "BlockedHandshake"]);
+        let extra = if provider_is_fips() { 2 } else { 3 };
+        expected_client.splice(0..0, ["EncodeTlsData"].repeat(extra));
+        expected_server.splice(0..0, ["BlockedHandshake"].repeat(extra));
     }
     assert_eq!(
         outcome.client_transcript, expected_client,
@@ -89,12 +90,16 @@ fn tls13_handshake_fragmented() {
 
     if provider_is_aws_lc_rs() {
         // client hello is larger for X25519MLKEM768
-        expected_client.splice(0..0, ["EncodeTlsData", "EncodeTlsData"]);
-        expected_server.splice(0..0, ["BlockedHandshake", "BlockedHandshake"]);
+        let extra = if provider_is_fips() { 2 } else { 3 };
+        expected_client.splice(0..0, ["EncodeTlsData"].repeat(extra));
+        expected_server.splice(0..0, ["BlockedHandshake"].repeat(extra));
 
         // and server flight
-        expected_client.splice(4..4, ["BlockedHandshake", "BlockedHandshake"]);
-        expected_server.splice(4..4, ["EncodeTlsData", "EncodeTlsData"]);
+        expected_client.splice(
+            extra + 2..extra + 2,
+            ["BlockedHandshake", "BlockedHandshake"],
+        );
+        expected_server.splice(extra + 2..extra + 2, ["EncodeTlsData", "EncodeTlsData"]);
     }
 
     assert_eq!(

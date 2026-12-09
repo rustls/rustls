@@ -385,7 +385,15 @@ impl SelectedProvider {
                 // this includes rustls-post-quantum, which just returns an altered
                 // version of `aws_lc_rs::default_provider()`
                 CryptoProvider {
-                    kx_groups: aws_lc_rs::ALL_KX_GROUPS.to_vec(),
+                    kx_groups: vec![
+                        aws_lc_rs::kx_group::X25519MLKEM768,
+                        aws_lc_rs::kx_group::SECP256R1MLKEM768,
+                        aws_lc_rs::kx_group::X25519,
+                        aws_lc_rs::kx_group::SECP384R1,
+                        aws_lc_rs::kx_group::SECP256R1,
+                        aws_lc_rs::kx_group::MLKEM768,
+                        aws_lc_rs::kx_group::MLKEM1024,
+                    ],
                     cipher_suites: aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
                     signature_verification_algorithms: SUPPORTED_SIG_ALGS,
                     ..aws_lc_rs::default_provider()
