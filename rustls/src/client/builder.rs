@@ -3,7 +3,7 @@ use core::marker::PhantomData;
 
 use pki_types::{CertificateDer, PrivateKeyDer};
 
-use super::client_conn::Resumption;
+use super::client_conn::{Resumption, SingleKeyShare};
 use crate::builder::{ConfigBuilder, WantsVerifier};
 use crate::client::{ClientConfig, EchMode, ResolvesClientCert, handy};
 use crate::error::Error;
@@ -170,6 +170,7 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
             alpn_protocols: Vec::new(),
             check_selected_alpn: true,
             resumption: Resumption::default(),
+            kx_selector: &SingleKeyShare,
             max_fragment_size: None,
             client_auth_cert_resolver,
             versions: self.state.versions,

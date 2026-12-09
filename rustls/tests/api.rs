@@ -16,7 +16,8 @@ use rcgen::{
     CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
 };
 use rustls::client::{
-    ResolvesClientCert, Resumption, TicketRequest, verify_server_cert_signed_by_trust_anchor,
+    KeyShareSelection, KeyShareSelector, ResolvesClientCert, Resumption, TicketRequest,
+    verify_server_cert_signed_by_trust_anchor,
 };
 use rustls::crypto::cipher::{AeadKey, InboundOpaqueMessage, Iv};
 use rustls::crypto::tls13::{HkdfExpander, OkmBlock, expand};
@@ -9670,6 +9671,268 @@ fn key_shares_sent(client_config: ClientConfig) -> Vec<NamedGroup> {
     let mut flight = Vec::new();
     client.write_tls(&mut flight).unwrap();
     encoding::client_hello_key_share_groups(&flight)
+}
+
+#[test]
+fn test_client_sends_selected_key_shares() {
+    static KEY_SHARE_SELECTOR: MockKeyShareSelector = MockKeyShareSelector {
+        hint: None,
+        selection: KeyShareSelection::new().with(0).with(1),
+    };
+    check_key_shares(
+        &KEY_SHARE_SELECTOR,
+        &[
+            provider::kx_group::X25519,
+            provider::kx_group::SECP256R1,
+            provider::kx_group::SECP384R1,
+        ],
+        &[provider::kx_group::SECP256R1, provider::kx_group::SECP384R1],
+        &[NamedGroup::X25519, NamedGroup::secp256r1],
+        NamedGroup::secp384r1,
+        HandshakeKind::FullWithHelloRetryRequest,
+    );
+}
+
+#[test]
+fn test_client_sends_no_key_shares() {
+    static KEY_SHARE_SELECTOR: MockKeyShareSelector = MockKeyShareSelector {
+        hint: None,
+        selection: KeyShareSelection::new(),
+    };
+    check_key_shares(
+        &KEY_SHARE_SELECTOR,
+        &[
+            provider::kx_group::X25519,
+            provider::kx_group::SECP256R1,
+            provider::kx_group::SECP384R1,
+        ],
+        &[provider::kx_group::SECP384R1],
+        &[],
+        NamedGroup::secp384r1,
+        HandshakeKind::FullWithHelloRetryRequest,
+    );
+}
+
+#[cfg(feature = "aws_lc_rs")]
+#[test]
+fn test_client_selects_hybrid_and_its_component() {
+    if !provider_is_aws_lc_rs() {
+        return;
+    }
+
+    static KEY_SHARE_SELECTOR: MockKeyShareSelector = MockKeyShareSelector {
+        hint: None,
+        selection: KeyShareSelection::new().with(0).with(1),
+    };
+    check_key_shares(
+        &KEY_SHARE_SELECTOR,
+        &[
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            provider::kx_group::X25519,
+        ],
+        &[provider::kx_group::X25519],
+        &[NamedGroup::X25519MLKEM768, NamedGroup::X25519],
+        NamedGroup::X25519,
+        HandshakeKind::Full,
+    );
+}
+
+#[cfg(feature = "aws_lc_rs")]
+#[test]
+fn test_client_selects_component_before_hybrid() {
+    if !provider_is_aws_lc_rs() {
+        return;
+    }
+
+    static KEY_SHARE_SELECTOR: MockKeyShareSelector = MockKeyShareSelector {
+        hint: None,
+        selection: KeyShareSelection::new().with(0).with(1),
+    };
+    check_key_shares(
+        &KEY_SHARE_SELECTOR,
+        &[
+            provider::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        ],
+        &[provider::kx_group::X25519],
+        &[NamedGroup::X25519, NamedGroup::X25519MLKEM768],
+        NamedGroup::X25519,
+        HandshakeKind::Full,
+    );
+}
+
+#[test]
+fn test_client_key_share_selector_receives_hint() {
+    let provider = provider::default_provider();
+    let resumption = Resumption::store(Arc::new(rustls::client::ClientSessionMemoryCache::new(32)));
+
+    let mut client_config_1 = make_client_config_with_kx_groups(
+        KeyType::Rsa2048,
+        vec![provider::kx_group::SECP384R1],
+        &provider,
+    );
+    client_config_1.resumption = resumption.clone();
+    static KEY_SHARE_SELECTOR_1: MockKeyShareSelector = MockKeyShareSelector {
+        hint: None,
+        selection: KeyShareSelection::new().with(0),
+    };
+    client_config_1.kx_selector = &KEY_SHARE_SELECTOR_1;
+
+    let mut client_config_2 = make_client_config_with_kx_groups(
+        KeyType::Rsa2048,
+        vec![provider::kx_group::X25519, provider::kx_group::SECP384R1],
+        &provider,
+    );
+    client_config_2.resumption = resumption;
+    static KEY_SHARE_SELECTOR_2: MockKeyShareSelector = MockKeyShareSelector {
+        hint: Some(1),
+        selection: KeyShareSelection::new().with(1),
+    };
+    client_config_2.kx_selector = &KEY_SHARE_SELECTOR_2;
+
+    let server_config = Arc::new(make_server_config_with_kx_groups(
+        KeyType::Rsa2048,
+        vec![provider::kx_group::SECP384R1],
+        &provider,
+    ));
+
+    for client_config in [client_config_1, client_config_2] {
+        let (mut client, mut server) =
+            make_pair_for_arc_configs(&Arc::new(client_config), &server_config);
+        do_handshake(&mut client, &mut server);
+        assert_eq!(
+            client
+                .negotiated_key_exchange_group()
+                .map(|kxg| kxg.name()),
+            Some(NamedGroup::secp384r1)
+        );
+        assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+    }
+}
+
+#[test]
+fn test_client_rejects_hrr_for_any_offered_key_share() {
+    let provider = provider::default_provider();
+    let groups = vec![provider::kx_group::X25519, provider::kx_group::SECP256R1];
+    let mut client_config =
+        make_client_config_with_kx_groups(KeyType::Rsa2048, groups.clone(), &provider);
+    static KEY_SHARE_SELECTOR: MockKeyShareSelector = MockKeyShareSelector {
+        hint: None,
+        selection: KeyShareSelection::new().with(0).with(1),
+    };
+    client_config.kx_selector = &KEY_SHARE_SELECTOR;
+
+    // the other client sends only an X25519 share, so the server retries for secp256r1
+    assert_eq!(
+        reply_to_other_client_hello(
+            client_config,
+            make_client_config_with_kx_groups(KeyType::Rsa2048, groups, &provider),
+            make_server_config_with_kx_groups(
+                KeyType::Rsa2048,
+                vec![provider::kx_group::SECP256R1],
+                &provider,
+            ),
+        ),
+        PeerMisbehaved::IllegalHelloRetryRequestWithOfferedGroup.into()
+    );
+}
+
+#[test]
+fn test_client_rejects_server_hello_for_unoffered_key_share() {
+    let provider = provider::default_provider();
+    let groups = vec![provider::kx_group::X25519, provider::kx_group::SECP256R1];
+    let mut client_config =
+        make_client_config_with_kx_groups(KeyType::Rsa2048, groups.clone(), &provider);
+    static KEY_SHARE_SELECTOR: MockKeyShareSelector = MockKeyShareSelector {
+        hint: None,
+        selection: KeyShareSelection::new().with(1),
+    };
+    client_config.kx_selector = &KEY_SHARE_SELECTOR;
+
+    // the other client sends an X25519 share, which the server accepts
+    assert_eq!(
+        reply_to_other_client_hello(
+            client_config,
+            make_client_config_with_kx_groups(KeyType::Rsa2048, groups.clone(), &provider),
+            make_server_config_with_kx_groups(KeyType::Rsa2048, groups, &provider),
+        ),
+        PeerMisbehaved::WrongGroupForKeyShare.into()
+    );
+}
+
+/// Handshakes with `selector` on a client supporting `client_groups`, and a server
+/// supporting `server_groups`.
+///
+/// Checks the client sent key shares for `expected_shares`, then negotiated `expected_group`.
+fn check_key_shares(
+    selector: &'static dyn KeyShareSelector,
+    client_groups: &[&'static dyn SupportedKxGroup],
+    server_groups: &[&'static dyn SupportedKxGroup],
+    expected_shares: &[NamedGroup],
+    expected_group: NamedGroup,
+    expected_hs_kind: HandshakeKind,
+) {
+    let provider = provider::default_provider();
+    let mut client_config =
+        make_client_config_with_kx_groups(KeyType::Rsa2048, client_groups.to_vec(), &provider);
+    client_config.kx_selector = selector;
+    let server_config =
+        make_server_config_with_kx_groups(KeyType::Rsa2048, server_groups.to_vec(), &provider);
+    let (mut client, mut server) = make_pair_for_configs(client_config, server_config);
+
+    let mut flight = Vec::new();
+    client.write_tls(&mut flight).unwrap();
+    assert_eq!(
+        encoding::client_hello_key_share_groups(&flight),
+        expected_shares
+    );
+    server
+        .read_tls(&mut flight.as_slice())
+        .unwrap();
+    server.process_new_packets().unwrap();
+
+    do_handshake(&mut client, &mut server);
+    assert_eq!(
+        client
+            .negotiated_key_exchange_group()
+            .map(|kxg| kxg.name()),
+        Some(expected_group)
+    );
+    assert_eq!(client.handshake_kind(), Some(expected_hs_kind));
+}
+
+/// Gives `client_config`'s client the server's reply to `other_config`'s `ClientHello`.
+fn reply_to_other_client_hello(
+    client_config: ClientConfig,
+    other_config: ClientConfig,
+    server_config: ServerConfig,
+) -> Error {
+    let (mut client, mut server) = make_pair_for_configs(client_config, server_config.clone());
+    let (mut other, _) = make_pair_for_configs(other_config, server_config);
+
+    transfer(&mut other, &mut server);
+    server.process_new_packets().unwrap();
+    transfer(&mut server, &mut client);
+    client
+        .process_new_packets()
+        .unwrap_err()
+}
+
+#[derive(Debug)]
+struct MockKeyShareSelector {
+    hint: Option<usize>,
+    selection: KeyShareSelection,
+}
+
+impl KeyShareSelector for MockKeyShareSelector {
+    fn select_key_shares(
+        &self,
+        hint: Option<usize>,
+        _supported: &[&'static dyn SupportedKxGroup],
+    ) -> KeyShareSelection {
+        assert_eq!(hint, self.hint, "unexpected hint to select_key_shares()");
+        self.selection
+    }
 }
 
 #[test]
