@@ -687,10 +687,9 @@ mod tests {
     }
 }
 
-// invalid with fips, as we can't offer X25519 separately
-#[cfg(all(feature = "aws-lc-rs", not(feature = "fips")))]
+#[cfg(feature = "aws-lc-rs")]
 #[test]
-fn hybrid_kx_component_share_offered_if_supported_separately() {
+fn hybrid_kx_component_share_not_offered_by_default() {
     let ch = client_hello_sent_for_config(
         ClientConfig::builder_with_provider(crate::crypto::aws_lc_rs::default_provider().into())
             .with_safe_default_protocol_versions()
@@ -705,9 +704,8 @@ fn hybrid_kx_component_share_offered_if_supported_separately() {
         .key_shares
         .as_ref()
         .unwrap();
-    assert_eq!(key_shares.len(), 2);
+    assert_eq!(key_shares.len(), 1);
     assert_eq!(key_shares[0].group, NamedGroup::X25519MLKEM768);
-    assert_eq!(key_shares[1].group, NamedGroup::X25519);
 }
 
 #[cfg(feature = "aws-lc-rs")]
@@ -773,7 +771,8 @@ mod key_shares {
         for (selector, expected) in [
             (&const { fixed(&[]) }, &[][..]),
             (&const { fixed(&[2]) }, &[OTHER]),
-            (&const { fixed(&[2, 0]) }, &[HYBRID, COMPONENT, OTHER]),
+            (&const { fixed(&[0]) }, &[HYBRID]),
+            (&const { fixed(&[2, 0]) }, &[HYBRID, OTHER]),
             (&const { fixed(&[1, 2]) }, &[COMPONENT, OTHER]),
             (&const { fixed(&[0, 1]) }, &[HYBRID, COMPONENT]),
             (&const { fixed(&[3, 2]) }, &[OTHER]),
