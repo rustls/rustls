@@ -9654,8 +9654,7 @@ fn large_client_hello_acceptor() {
 fn test_client_key_shares_with_default_provider() {
     let client_config = make_client_config(KeyType::Rsa2048, &provider::default_provider());
     let expected: &[NamedGroup] = match (provider_is_aws_lc_rs(), provider_is_fips()) {
-        (true, false) => &[NamedGroup::X25519MLKEM768, NamedGroup::X25519],
-        (true, true) => &[NamedGroup::X25519MLKEM768],
+        (true, _) => &[NamedGroup::X25519MLKEM768],
         (false, _) => &[NamedGroup::secp384r1],
     };
     assert_eq!(key_shares_sent(client_config), expected);
@@ -9734,6 +9733,30 @@ fn test_client_selects_hybrid_and_its_component() {
         &[NamedGroup::X25519MLKEM768, NamedGroup::X25519],
         NamedGroup::X25519,
         HandshakeKind::Full,
+    );
+}
+
+#[cfg(feature = "aws_lc_rs")]
+#[test]
+fn test_client_selects_hybrid_without_its_component() {
+    if !provider_is_aws_lc_rs() {
+        return;
+    }
+
+    static KEY_SHARE_SELECTOR: MockKeyShareSelector = MockKeyShareSelector {
+        hint: None,
+        selection: KeyShareSelection::new().with(0),
+    };
+    check_key_shares(
+        &KEY_SHARE_SELECTOR,
+        &[
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            provider::kx_group::X25519,
+        ],
+        &[provider::kx_group::X25519],
+        &[NamedGroup::X25519MLKEM768],
+        NamedGroup::X25519,
+        HandshakeKind::FullWithHelloRetryRequest,
     );
 }
 
