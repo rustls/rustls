@@ -594,6 +594,23 @@ impl NamedGroup {
         }
     }
 
+    /// Whether this `NamedGroup` is believed to be secure against a quantum computer.
+    pub const fn post_quantum_secure(&self) -> bool {
+        matches!(
+            *self,
+            Self::MLKEM512
+                | Self::MLKEM768
+                | Self::MLKEM1024
+                | Self::secp256r1MLKEM512
+                | Self::MLKEM512X25519
+                | Self::secp256r1MLKEM768
+                | Self::X25519MLKEM768
+                | Self::secp384r1MLKEM1024
+                | Self::curveSM2MLKEM768
+                | Self::MLKEM1024X448
+        )
+    }
+
     /// Returns whether this `NamedGroup` is usable for the given protocol version.
     pub fn usable_for_version(&self, version: ProtocolVersion) -> bool {
         match version {
@@ -708,5 +725,26 @@ mod tests {
     #[test]
     fn test_enums() {
         test_enum16::<NamedGroup>(NamedGroup::secp256r1, NamedGroup::FFDHE8192);
+    }
+
+    #[test]
+    fn test_is_post_quantum() {
+        for group in [
+            NamedGroup::MLKEM768,
+            NamedGroup::X25519MLKEM768,
+            NamedGroup::secp256r1MLKEM768,
+            NamedGroup::secp384r1MLKEM1024,
+        ] {
+            assert!(group.post_quantum_secure(), "{group:?}");
+        }
+
+        for group in [
+            NamedGroup::X25519,
+            NamedGroup::secp256r1,
+            NamedGroup::FFDHE2048,
+            NamedGroup(0xfe00),
+        ] {
+            assert!(!group.post_quantum_secure(), "{group:?}");
+        }
     }
 }

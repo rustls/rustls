@@ -77,8 +77,6 @@
     "GREASE-*": "not implemented",
     "IgnoreExtensionsOnIntermediates-TLS13": "assumes SCT support",
     "LargeMessage-Reject": "not supported as a runtime option (cert size limit is compile-time constant)",
-    "MLKEMKeyShareIncludedSecond-X25519MLKEM768": "we only include a share for the first configured group",
-    "MLKEMKeyShareIncludedThird-X25519MLKEM768": "we only include a share for the first configured group",
     "MTU*": "dtls only",
     "NPN-*": "no NPN support, never",
     "NoCommonCurves": "nothing to fall back to",
@@ -124,7 +122,6 @@
     "TLS13-Client-*TicketFlags*": "no flags extension support (on tickets or elsewhere)",
     "TrustAnchorGroups-*": "no TrustAnchor draft support",
     "TrustAnchors-*": "no TrustAnchor draft support",
-    "TwoMLKEMs": "we only include a share for the first configured group",
     "VerifyPreferences-Enforced": "we validate but don't actually implement -verify-prefs",
     "VerifyPreferences-NoCommonAlgorithms": "we validate but don't actually implement -verify-prefs",
 #if defined(AWS_LC_RS) && defined(FIPS)
@@ -143,12 +140,7 @@
     "TLS-ECH-GREASE-Client-TLS12-RejectRetryConfigs": "we disable TLS1.2 w/ ECH",
     "TLS-ECH-Server*": "ECH server support NYI",
 #endif
-#if defined(AWS_LC_RS)
-    "MLKEMKeyShareIncludedSecond-MLKEM1024": "we only include a share for the first configured group",
-    "MLKEMKeyShareIncludedThird-MLKEM1024": "we only include a share for the first configured group",
-    "MultiplePQGroups-MLKEM1024": "we only include a share for the first configured group",
-    "NotJustMLKEMKeyShare-MLKEM1024": "we only include a share for the first configured group",
-#else
+#if !defined(AWS_LC_RS)
     "*MLKEM*": "not implemented",
 #endif
 #ifndef AWS_LC_RS

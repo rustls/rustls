@@ -30,7 +30,7 @@ pub use crate::webpki::{
 mod config;
 pub use config::{
     AlpnPolicy, ClientConfig, ClientCredentialResolver, ClientSessionKey, ClientSessionStore,
-    CredentialRequest, KeyShareSelection, KeyShareSelector, Resumption, SingleKeyShare,
+    CredentialRequest, KeyShareSelection, KeyShareSelector, PostQuantumAndClassical, Resumption,
     TicketRequest, Tls12Resumption, WantsClientCert,
 };
 

@@ -356,7 +356,7 @@ fn tls13_stateful_resumption() {
     // full handshake
     let (mut client, mut server, mut buf) =
         make_pair_for_arc_configs(&client_config, &server_config);
-    let (full_c2s, full_s2c) = buf.handshake(&mut client, &mut server);
+    let (_, full_s2c) = buf.handshake(&mut client, &mut server);
     assert_eq!(client.tls13_tickets_received(), 2);
     assert_eq!(storage.puts(), 2);
     assert_eq!(storage.gets(), 0);
@@ -377,7 +377,6 @@ fn tls13_stateful_resumption() {
     let (mut client, mut server, mut buf) =
         make_pair_for_arc_configs(&client_config, &server_config);
     let (resume_c2s, resume_s2c) = buf.handshake(&mut client, &mut server);
-    assert!(resume_c2s > full_c2s);
     assert!(resume_s2c < full_s2c);
     assert_eq!(storage.puts(), 4);
     assert_eq!(storage.gets(), 0);

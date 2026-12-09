@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::io::{IoSlice, Write};
 use std::sync::Arc;
 
-use rustls::client::{KeyShareSelection, KeyShareSelector, Resumption};
+use rustls::client::{KeyShareSelection, KeyShareSelector, PostQuantumAndClassical, Resumption};
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::kx::{
     ActiveKeyExchange, HybridKeyExchange, NamedGroup, SharedSecret, StartedKeyExchange,
@@ -390,12 +390,12 @@ fn test_client_key_shares_with_default_provider() {
             client: match provider_is_fips() {
                 true => &[
                     OfferedKxGroup::new(provider::kx_group::X25519MLKEM768, true),
-                    OfferedKxGroup::new(provider::kx_group::SECP384R1, false),
+                    OfferedKxGroup::new(provider::kx_group::SECP384R1, true),
                     OfferedKxGroup::new(provider::kx_group::SECP256R1, false),
                 ],
                 false => &[
                     OfferedKxGroup::new(provider::kx_group::X25519MLKEM768, true),
-                    OfferedKxGroup::new(provider::kx_group::SECP384R1, false),
+                    OfferedKxGroup::new(provider::kx_group::SECP384R1, true),
                     OfferedKxGroup::new(provider::kx_group::X25519, false),
                     OfferedKxGroup::new(provider::kx_group::SECP256R1, false),
                 ],
@@ -418,6 +418,64 @@ fn test_client_key_shares_with_default_provider() {
     );
     assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
     KX_SELECTOR.assert_exhausted();
+}
+
+#[test]
+fn test_default_key_shares_are_post_quantum_and_classical() {
+    static KX_SELECTOR: MockKxSelector = MockKxSelector {
+        calls: &[MockKxSelectCall {
+            client: &[
+                OfferedKxGroup::new(provider::kx_group::SECP256R1, true),
+                OfferedKxGroup::new(provider::kx_group::X25519, false),
+                OfferedKxGroup::new(provider::kx_group::X25519MLKEM768, true),
+                OfferedKxGroup::new(provider::kx_group::MLKEM768, false),
+            ],
+            server: &[
+                provider::kx_group::SECP256R1,
+                provider::kx_group::X25519,
+                provider::kx_group::X25519MLKEM768,
+                provider::kx_group::MLKEM768,
+            ],
+            return_value: Some(provider::kx_group::X25519MLKEM768),
+        }],
+        count: AtomicUsize::new(0),
+    };
+    check_key_shares(&PostQuantumAndClassical, &KX_SELECTOR, HandshakeKind::Full);
+}
+
+#[test]
+fn test_default_key_shares_without_post_quantum_groups() {
+    static KX_SELECTOR: MockKxSelector = MockKxSelector {
+        calls: &[MockKxSelectCall {
+            client: &[
+                OfferedKxGroup::new(provider::kx_group::X25519, true),
+                OfferedKxGroup::new(provider::kx_group::SECP256R1, false),
+            ],
+            server: &[provider::kx_group::X25519, provider::kx_group::SECP256R1],
+            return_value: Some(provider::kx_group::X25519),
+        }],
+        count: AtomicUsize::new(0),
+    };
+    check_key_shares(&PostQuantumAndClassical, &KX_SELECTOR, HandshakeKind::Full);
+}
+
+#[test]
+fn test_default_key_shares_with_only_post_quantum_groups() {
+    static KX_SELECTOR: MockKxSelector = MockKxSelector {
+        calls: &[MockKxSelectCall {
+            client: &[
+                OfferedKxGroup::new(provider::kx_group::MLKEM768, true),
+                OfferedKxGroup::new(provider::kx_group::X25519MLKEM768, false),
+            ],
+            server: &[
+                provider::kx_group::MLKEM768,
+                provider::kx_group::X25519MLKEM768,
+            ],
+            return_value: Some(provider::kx_group::MLKEM768),
+        }],
+        count: AtomicUsize::new(0),
+    };
+    check_key_shares(&PostQuantumAndClassical, &KX_SELECTOR, HandshakeKind::Full);
 }
 
 #[test]

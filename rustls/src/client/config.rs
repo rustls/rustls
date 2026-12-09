@@ -104,7 +104,7 @@ pub struct ClientConfig {
 
     /// How to choose the key shares sent in the initial TLS 1.3 `ClientHello`.
     ///
-    /// The default is [`SingleKeyShare`].
+    /// The default is [`PostQuantumAndClassical`].
     pub kx_selector: &'static dyn KeyShareSelector,
 
     /// The maximum size of TLS record to be emitted.
@@ -812,7 +812,7 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
             alpn_protocols: Vec::new(),
             alpn_policy: AlpnPolicy::default(),
             resumption: Resumption::default(),
-            kx_selector: &SingleKeyShare,
+            kx_selector: &PostQuantumAndClassical,
             max_fragment_size: None,
             enable_sni: true,
             key_log: Arc::new(NoKeyLog {}),
@@ -910,20 +910,45 @@ impl KeyShareSelection {
     pub const CAPACITY: usize = u64::BITS as usize;
 }
 
-/// A [`KeyShareSelector`] that sends one key share.
+/// A [`KeyShareSelector`] that sends one post-quantum and one classical key share.
 ///
-/// This is for the `hint` group if there is one, otherwise the most preferred group.
+/// If there is a `hint`, only that group is selected.  Otherwise, this selects the most
+/// preferred group for which [`NamedGroup::post_quantum_secure()`] is true, and the most
+/// preferred group for which it is false.
+///
+/// This is the default.
 #[expect(clippy::exhaustive_structs)]
 #[derive(Debug)]
-pub struct SingleKeyShare;
+pub struct PostQuantumAndClassical;
 
-impl KeyShareSelector for SingleKeyShare {
+impl KeyShareSelector for PostQuantumAndClassical {
     fn select_key_shares(
         &self,
         hint: Option<usize>,
-        _supported: &[&'static dyn SupportedKxGroup],
+        supported: &[&'static dyn SupportedKxGroup],
     ) -> KeyShareSelection {
-        KeyShareSelection::new().with(hint.unwrap_or(0))
+        if let Some(hint) = hint {
+            // Accept any hint. The caller guarantees it is a valid index.
+            return KeyShareSelection::new().with(hint);
+        }
+
+        let mut selection = KeyShareSelection::new();
+
+        if let Some(index) = supported
+            .iter()
+            .position(|&group| group.name().post_quantum_secure())
+        {
+            selection.insert(index);
+        }
+
+        if let Some(index) = supported
+            .iter()
+            .position(|&group| !group.name().post_quantum_secure())
+        {
+            selection.insert(index);
+        }
+
+        selection
     }
 }
 
