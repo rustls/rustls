@@ -1904,4 +1904,55 @@ pub mod encoding {
         }
         body
     }
+
+    /// Return the groups of the key shares in the `ClientHello` that starts `flight`
+    ///
+    /// `flight` must start with a record containing the whole `ClientHello`.
+    pub fn client_hello_key_share_groups(flight: &[u8]) -> Vec<NamedGroup> {
+        assert_eq!(flight[0], u8::from(ContentType::Handshake));
+        assert_eq!(flight[5], u8::from(HandshakeType::ClientHello));
+
+        // record header, handshake header, legacy_version, random
+        let mut input = &flight[5 + 4 + 2 + 32..];
+        let session_id_len = usize::from(take(&mut input, 1)[0]);
+        take(&mut input, session_id_len);
+        let cipher_suites_len = take_u16(&mut input);
+        take(&mut input, cipher_suites_len);
+        let compression_methods_len = usize::from(take(&mut input, 1)[0]);
+        take(&mut input, compression_methods_len);
+
+        let extensions_len = take_u16(&mut input);
+        let mut extensions = take(&mut input, extensions_len);
+        while !extensions.is_empty() {
+            let typ = take_u16(&mut extensions);
+            let len = take_u16(&mut extensions);
+            let mut body = take(&mut extensions, len);
+            if typ != usize::from(u16::from(ExtensionType::KeyShare)) {
+                continue;
+            }
+
+            let list_len = take_u16(&mut body);
+            let mut list = take(&mut body, list_len);
+            let mut groups = Vec::new();
+            while !list.is_empty() {
+                groups.push(NamedGroup::from(take_u16(&mut list) as u16));
+                let key_len = take_u16(&mut list);
+                take(&mut list, key_len);
+            }
+            return groups;
+        }
+
+        panic!("no key_share extension in ClientHello");
+    }
+
+    fn take<'a>(input: &mut &'a [u8], len: usize) -> &'a [u8] {
+        let (head, tail) = input.split_at(len);
+        *input = tail;
+        head
+    }
+
+    fn take_u16(input: &mut &[u8]) -> usize {
+        let bytes = take(input, 2);
+        usize::from(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
 }
