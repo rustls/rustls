@@ -42,9 +42,9 @@ use crate::key_log::KeyLog;
 use crate::msgs::{
     CERTIFICATE_MAX_SIZE_LIMIT, CertificatePayloadTls13, ChangeCipherSpecPayload, ClientExtensions,
     Codec, EchConfigPayload, EncryptedExtensions, ExtensionType, HandshakeMessagePayload,
-    HandshakePayload, HelloRetryRequest, KeyShareEntry, KeyUpdateRequest, MaybeEmpty, Message,
-    MessagePayload, NewSessionTicketPayloadTls13, PresharedKeyBinder, PresharedKeyIdentity,
-    PresharedKeyOffer, ServerHelloPayload, SizedPayload,
+    HandshakePayload, KeyShareEntry, KeyUpdateRequest, MaybeEmpty, Message, MessagePayload,
+    NewSessionTicketPayloadTls13, PresharedKeyBinder, PresharedKeyIdentity, PresharedKeyOffer,
+    ServerHelloPayload, SizedPayload,
 };
 use crate::sealed::Sealed;
 use crate::suites::{ConnectionTrafficSecrets, PartiallyExtractedSecrets};
@@ -140,11 +140,11 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
             return Err(PeerMisbehaved::WrongGroupForKeyShare.into());
         }
 
-        // We always send a key share when TLS 1.3 is enabled.
-        let our_key_share = st.offered_key_share.unwrap();
-        let our_key_share = our_key_share
-            .take(&config, output, their_key_share)
-            .map_err(|_| PeerMisbehaved::WrongGroupForKeyShare)?;
+        let (group, our_key_share) = st
+            .key_shares
+            .and_then(|shares| shares.take(their_key_share.group))
+            .ok_or(PeerMisbehaved::WrongGroupForKeyShare)?;
+        output.output(OutputEvent::KeyExchangeGroup(group));
 
         let suite = match protocol {
             Protocol::Tcp => Tls13ProtocolSuite::Tcp(suite),
@@ -314,14 +314,13 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
 
 impl Sealed for Handler {}
 
-/// The key exchange started for the key share of a `ClientHello`.
-pub(super) struct KeyShares {
-    pub(super) group: &'static dyn SupportedKxGroup,
-    pub(super) share: StartedKeyExchange,
-}
+/// The key exchanges started for the key shares of a `ClientHello`.
+pub(super) struct KeyShares(Vec<KeyShare>);
 
 impl KeyShares {
     /// Starts a key exchange for the hinted group, or else the most preferred group.
+    ///
+    /// The hybrid component of that group is also offered, if it is supported separately.
     pub(super) fn initial(
         session_key: &ClientSessionKey<'_>,
         config: &ClientConfig,
@@ -336,7 +335,7 @@ impl KeyShares {
             None => None,
         };
 
-        Self::single(match hint_group {
+        let group = match hint_group {
             Some(group) => group,
             None => provider
                 .kx_groups
@@ -344,77 +343,80 @@ impl KeyShares {
                 .copied()
                 .next()
                 .expect("No kx groups configured"),
-        })
+        };
+
+        let kx = group.start()?;
+        let component = kx
+            .as_hybrid_checked(&provider.kx_groups, ProtocolVersion::TLSv1_3)
+            .map(|(_, component)| component);
+        Ok(Self(vec![KeyShare {
+            group,
+            kx,
+            component,
+        }]))
     }
 
     /// Starts a key exchange for `group` alone.
     pub(super) fn single(group: &'static dyn SupportedKxGroup) -> Result<Self, Error> {
-        Ok(Self {
+        Ok(Self(vec![KeyShare {
             group,
-            share: group.start()?,
-        })
+            kx: group.start()?,
+            component: None,
+        }]))
     }
 
-    /// Returns the key share entries.
+    /// Returns the key share entries, in the order of `supported`.
+    ///
+    /// RFC 9846 section 4.3.8 requires this to match the order of `supported_groups`.
     pub(super) fn entries(
         &self,
-        config: &ClientConfig,
-        retryreq: Option<&HelloRetryRequest>,
+        supported: &[&'static dyn SupportedKxGroup],
     ) -> Vec<KeyShareEntry> {
-        let mut shares = vec![KeyShareEntry::new(self.share.group(), self.share.pub_key())];
-
-        if !retryreq
-            .map(|rr| rr.key_share.is_some())
-            .unwrap_or_default()
-        {
-            // Only for the initial client hello, or a HRR that does not specify a kx group,
-            // see if we can send a second KeyShare for "free".  We only do this if the same
-            // algorithm is also supported separately by our provider for this version
-            // (via `component_separately_supported`).
-            if let Some((hybrid, _)) = self
-                .share
-                .as_hybrid_checked(&config.provider().kx_groups, ProtocolVersion::TLSv1_3)
-            {
-                let (component_group, component_share) = hybrid.component();
-                shares.push(KeyShareEntry::new(component_group, component_share));
+        let mut entries = Vec::with_capacity(self.0.len());
+        for share in &self.0 {
+            entries.push(KeyShareEntry::new(share.kx.group(), share.kx.pub_key()));
+            if let (Some(_), StartedKeyExchange::Hybrid(hybrid)) = (share.component, &share.kx) {
+                let (group, pub_key) = hybrid.component();
+                entries.push(KeyShareEntry::new(group, pub_key));
             }
         }
 
-        shares
+        entries.sort_unstable_by_key(|entry| {
+            supported
+                .iter()
+                .position(|group| group.name() == entry.group)
+        });
+        entries
     }
 
-    /// Decide between `self` or `self.hybrid_component()`
-    /// based on the selection of the server expressed in `their_key_share`.
-    fn take(
-        self,
-        config: &Arc<ClientConfig>,
-        output: &mut dyn Output<'_>,
-        their_key_share: &KeyShareEntry,
-    ) -> Result<KeyExchangeChoice, ()> {
-        if self.share.group() == their_key_share.group {
-            output.output(OutputEvent::KeyExchangeGroup(self.group));
-            return Ok(KeyExchangeChoice::Whole(self.share.into_single()));
+    /// Takes the key exchange for the server's chosen group `name`.
+    fn take(self, name: NamedGroup) -> Option<(&'static dyn SupportedKxGroup, KeyExchangeChoice)> {
+        for share in self.0 {
+            if share.kx.group() == name {
+                return Some((
+                    share.group,
+                    KeyExchangeChoice::Whole(share.kx.into_single()),
+                ));
+            }
+
+            if let (Some(component), StartedKeyExchange::Hybrid(hybrid)) =
+                (share.component, share.kx)
+            {
+                if component.name() == name {
+                    return Some((component, KeyExchangeChoice::Component(hybrid)));
+                }
+            }
         }
 
-        let (hybrid_key_share, actual_skxg) = self
-            .share
-            .as_hybrid_checked(&config.provider().kx_groups, ProtocolVersion::TLSv1_3)
-            .ok_or(())?;
-
-        if hybrid_key_share.component().0 != their_key_share.group {
-            return Err(());
-        }
-
-        let StartedKeyExchange::Hybrid(hybrid_key_share) = self.share else {
-            return Err(()); // unreachable due to `as_hybrid_checked`
-        };
-
-        // correct the record for the benefit of accuracy of
-        // `negotiated_key_exchange_group()`
-        output.output(OutputEvent::KeyExchangeGroup(actual_skxg));
-
-        Ok(KeyExchangeChoice::Component(hybrid_key_share))
+        None
     }
+}
+
+struct KeyShare {
+    group: &'static dyn SupportedKxGroup,
+    kx: StartedKeyExchange,
+    /// The hybrid component group of `kx`, if its key share is also offered.
+    component: Option<&'static dyn SupportedKxGroup>,
 }
 
 enum KeyExchangeChoice {
