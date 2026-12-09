@@ -1120,6 +1120,7 @@ mod tests {
                     supported_versions: Some(SupportedProtocolVersions {
                         tls13: true,
                         tls12: false,
+                        grease: None,
                     }),
                     ..Default::default()
                 }),

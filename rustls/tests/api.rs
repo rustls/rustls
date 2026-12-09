@@ -16,7 +16,8 @@ use rcgen::{
     CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
 };
 use rustls::client::{
-    ResolvesClientCert, Resumption, TicketRequest, verify_server_cert_signed_by_trust_anchor,
+    Grease, ResolvesClientCert, Resumption, TicketRequest,
+    verify_server_cert_signed_by_trust_anchor,
 };
 use rustls::crypto::cipher::{AeadKey, InboundOpaqueMessage, Iv};
 use rustls::crypto::tls13::{HkdfExpander, OkmBlock, expand};
@@ -9816,6 +9817,288 @@ fn tls13_ticket_request_not_sent_when_none() {
         .filter(|op| matches!(op, ClientStorageOp::InsertTls13Ticket(_)))
         .count();
     assert_eq!(ticket_inserts, 2);
+}
+
+#[test]
+fn grease_not_sent_by_default() {
+    let provider = provider::default_provider();
+    let client_config = make_client_config(KeyType::Rsa2048, &provider);
+    assert_eq!(client_config.grease, Grease::NONE);
+
+    let mut client =
+        ClientConnection::new(Arc::new(client_config), server_name("localhost")).unwrap();
+    let hello = ClientHelloView::from_flight(&write_flight(&mut client));
+    assert_eq!(hello.grease_values(), Vec::<u16>::new());
+}
+
+#[test]
+fn grease_sent_in_all_positions() {
+    let provider = provider::default_provider();
+    let mut client_config = make_client_config(KeyType::Rsa2048, &provider);
+    client_config.grease = Grease::ALL;
+    let server_config = make_server_config(KeyType::Rsa2048, &provider);
+    let (mut client, mut server) = make_pair_for_configs(client_config, server_config);
+
+    let flight = write_flight(&mut client);
+    let hello = ClientHelloView::from_flight(&flight);
+
+    assert!(is_grease(hello.cipher_suites[0]));
+    let (first_type, first_body) = hello.extensions.first().unwrap();
+    assert!(is_grease(*first_type));
+    assert!(first_body.is_empty());
+    let (last_type, last_body) = hello.extensions.last().unwrap();
+    assert!(is_grease(*last_type));
+    assert_eq!(last_body, &[0]);
+    assert_ne!(first_type, last_type);
+    let groups = hello.supported_groups();
+    assert!(is_grease(groups[0]));
+    assert_eq!(hello.key_shares()[0], (groups[0], 1));
+    assert!(is_grease(hello.supported_versions()[0]));
+    // one value in each of the six positions, and nowhere else
+    assert_eq!(hello.grease_values().len(), 6);
+
+    // a rustls server ignores them all
+    read_flight(&flight, &mut server);
+    server.process_new_packets().unwrap();
+    do_handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+}
+
+#[test]
+fn grease_repeated_after_hello_retry_request() {
+    let provider = provider::default_provider();
+    let mut client_config = make_client_config_with_kx_groups(
+        KeyType::Rsa2048,
+        vec![provider::kx_group::SECP384R1, provider::kx_group::X25519],
+        &provider,
+    );
+    client_config.grease = Grease::ALL;
+    let server_config = make_server_config_with_kx_groups(
+        KeyType::Rsa2048,
+        vec![provider::kx_group::X25519],
+        &provider,
+    );
+    let (mut client, mut server) = make_pair_for_configs(client_config, server_config);
+
+    let flight = write_flight(&mut client);
+    let first = ClientHelloView::from_flight(&flight);
+    read_flight(&flight, &mut server);
+    server.process_new_packets().unwrap();
+    transfer(&mut server, &mut client);
+    client.process_new_packets().unwrap();
+    assert_eq!(
+        client.handshake_kind(),
+        Some(HandshakeKind::FullWithHelloRetryRequest)
+    );
+
+    let flight = write_flight(&mut client);
+    let second = ClientHelloView::from_flight(&flight);
+    assert_eq!(second.cipher_suites, first.cipher_suites);
+    assert_eq!(second.extensions.first(), first.extensions.first());
+    assert_eq!(second.extensions.last(), first.extensions.last());
+    assert_eq!(second.supported_groups(), first.supported_groups());
+    assert_eq!(second.supported_versions(), first.supported_versions());
+    // the retry names X25519, so the GREASE key share is dropped
+    assert!(is_grease(first.key_shares()[0].0));
+    assert_eq!(
+        second.key_shares(),
+        vec![(u16::from(NamedGroup::X25519), 32)]
+    );
+
+    read_flight(&flight, &mut server);
+    server.process_new_packets().unwrap();
+    do_handshake(&mut client, &mut server);
+}
+
+#[test]
+fn grease_selected_or_echoed_by_server_is_rejected() {
+    let provider = provider::default_provider();
+    let mut client_config = make_client_config(KeyType::Rsa2048, &provider);
+    client_config.grease = Grease::ALL;
+    let client_config = Arc::new(client_config);
+
+    let server_hello = |cipher_suite: CipherSuite, extra: Vec<encoding::Extension>| {
+        let mut extensions = vec![
+            encoding::Extension::new_versions_server_tls13(),
+            encoding::Extension::new_dummy_key_share_server(),
+        ];
+        extensions.extend(extra);
+        encoding::message_framing(
+            ContentType::Handshake,
+            ProtocolVersion::TLSv1_2,
+            encoding::server_hello(
+                ProtocolVersion::TLSv1_2,
+                &[0x12; 32],
+                &[0],
+                cipher_suite,
+                extensions,
+            ),
+        )
+    };
+
+    // the server selects the GREASE cipher suite
+    let mut client =
+        ClientConnection::new(client_config.clone(), server_name("localhost")).unwrap();
+    let hello = ClientHelloView::from_flight(&write_flight(&mut client));
+    let grease_suite = CipherSuite::from(hello.cipher_suites[0]);
+    read_flight(&server_hello(grease_suite, vec![]), &mut client);
+    assert_eq!(
+        client
+            .process_new_packets()
+            .unwrap_err(),
+        PeerMisbehaved::SelectedUnofferedCipherSuite.into()
+    );
+
+    // the server echoes the first GREASE extension
+    let mut client = ClientConnection::new(client_config, server_name("localhost")).unwrap();
+    let hello = ClientHelloView::from_flight(&write_flight(&mut client));
+    let echo = encoding::Extension {
+        typ: ExtensionType::from(hello.extensions[0].0),
+        body: vec![],
+    };
+    read_flight(
+        &server_hello(CipherSuite::TLS13_AES_128_GCM_SHA256, vec![echo]),
+        &mut client,
+    );
+    assert_eq!(
+        client
+            .process_new_packets()
+            .unwrap_err(),
+        PeerMisbehaved::UnsolicitedServerHelloExtension.into()
+    );
+}
+
+/// The positions of a ClientHello that may carry RFC 8701 GREASE values,
+/// read from the encoding so unknown values are kept.
+#[derive(Debug)]
+struct ClientHelloView {
+    cipher_suites: Vec<u16>,
+    extensions: Vec<(u16, Vec<u8>)>,
+}
+
+impl ClientHelloView {
+    /// Reads the ClientHello in `flight`, skipping a ChangeCipherSpec record.
+    fn from_flight(flight: &[u8]) -> Self {
+        let record = split_records(flight)
+            .into_iter()
+            .find(|record| ContentType::from(record[0]) == ContentType::Handshake)
+            .unwrap();
+        let mut rd = &record[5..];
+        assert_eq!(
+            HandshakeType::from(take(&mut rd, 1)[0]),
+            HandshakeType::ClientHello
+        );
+        take(&mut rd, 3 + 2 + 32); // length, legacy_version, random
+        let session_id_len = take(&mut rd, 1)[0] as usize;
+        take(&mut rd, session_id_len);
+        let cipher_suites = u16s(take_u16_prefixed(&mut rd));
+        let compression_len = take(&mut rd, 1)[0] as usize;
+        take(&mut rd, compression_len);
+
+        let mut list = take_u16_prefixed(&mut rd);
+        let mut extensions = Vec::new();
+        while !list.is_empty() {
+            let typ = u16s(take(&mut list, 2))[0];
+            extensions.push((typ, take_u16_prefixed(&mut list).to_vec()));
+        }
+
+        Self {
+            cipher_suites,
+            extensions,
+        }
+    }
+
+    fn extension(&self, typ: ExtensionType) -> &[u8] {
+        let typ = u16::from(typ);
+        &self
+            .extensions
+            .iter()
+            .find(|(t, _)| *t == typ)
+            .unwrap()
+            .1
+    }
+
+    fn supported_groups(&self) -> Vec<u16> {
+        let mut body = self.extension(ExtensionType::EllipticCurves);
+        u16s(take_u16_prefixed(&mut body))
+    }
+
+    /// The group and key length of each key share.
+    fn key_shares(&self) -> Vec<(u16, usize)> {
+        let mut body = self.extension(ExtensionType::KeyShare);
+        let mut list = take_u16_prefixed(&mut body);
+        let mut shares = Vec::new();
+        while !list.is_empty() {
+            let group = u16s(take(&mut list, 2))[0];
+            shares.push((group, take_u16_prefixed(&mut list).len()));
+        }
+        shares
+    }
+
+    fn supported_versions(&self) -> Vec<u16> {
+        let mut body = self.extension(ExtensionType::SupportedVersions);
+        let len = take(&mut body, 1)[0] as usize;
+        u16s(take(&mut body, len))
+    }
+
+    /// Every GREASE value, in any position.
+    fn grease_values(&self) -> Vec<u16> {
+        let mut values = self.cipher_suites.clone();
+        values.extend(
+            self.extensions
+                .iter()
+                .map(|(typ, _)| *typ),
+        );
+        values.extend(self.supported_groups());
+        values.extend(
+            self.key_shares()
+                .iter()
+                .map(|(group, _)| *group),
+        );
+        values.extend(self.supported_versions());
+        values.retain(|v| is_grease(*v));
+        values
+    }
+}
+
+/// One of the sixteen reserved `0x?A?A` values of RFC 8701.
+fn is_grease(value: u16) -> bool {
+    value & 0x0f0f == 0x0a0a && value >> 8 == value & 0xff
+}
+
+fn take<'a>(rd: &mut &'a [u8], n: usize) -> &'a [u8] {
+    let (head, tail) = rd.split_at(n);
+    *rd = tail;
+    head
+}
+
+fn take_u16_prefixed<'a>(rd: &mut &'a [u8]) -> &'a [u8] {
+    let len = u16s(take(rd, 2))[0] as usize;
+    take(rd, len)
+}
+
+fn u16s(bytes: &[u8]) -> Vec<u16> {
+    bytes
+        .chunks(2)
+        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .collect()
+}
+
+fn write_flight(conn: &mut impl DerefMut<Target = ConnectionCommon<impl SideData>>) -> Vec<u8> {
+    let mut flight = Vec::new();
+    while conn.wants_write() {
+        conn.write_tls(&mut flight).unwrap();
+    }
+    flight
+}
+
+fn read_flight(
+    mut flight: &[u8],
+    conn: &mut impl DerefMut<Target = ConnectionCommon<impl SideData>>,
+) {
+    while !flight.is_empty() {
+        conn.read_tls(&mut flight).unwrap();
+    }
 }
 
 #[cfg(feature = "aws_lc_rs")]

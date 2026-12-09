@@ -8,7 +8,7 @@ use pki_types::ServerName;
 
 #[cfg(feature = "tls12")]
 use super::tls12;
-use super::{ResolvesClientCert, Tls12Resumption};
+use super::{Grease, ResolvesClientCert, Tls12Resumption};
 use crate::SupportedCipherSuite;
 #[cfg(feature = "logging")]
 use crate::bs_debug;
@@ -19,7 +19,7 @@ use crate::client::ech::EchState;
 use crate::client::{ClientConfig, EchMode, EchStatus, tls13};
 use crate::common_state::{CommonState, HandshakeKind, KxState, State};
 use crate::conn::ConnectionRandoms;
-use crate::crypto::{ActiveKeyExchange, KeyExchangeAlgorithm};
+use crate::crypto::{ActiveKeyExchange, KeyExchangeAlgorithm, SecureRandom};
 use crate::enums::{
     AlertDescription, CertificateType, CipherSuite, ContentType, HandshakeType, ProtocolVersion,
 };
@@ -27,7 +27,7 @@ use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHashBuffer;
 use crate::log::{debug, trace};
 use crate::msgs::base::Payload;
-use crate::msgs::enums::{Compression, ExtensionType};
+use crate::msgs::enums::{Compression, ExtensionType, NamedGroup};
 use crate::msgs::handshake::{
     CertificateStatusRequest, ClientExtensions, ClientExtensionsInput, ClientHelloPayload,
     ClientSessionTicket, ClientTicketRequest, EncryptedClientHello, HandshakeMessagePayload,
@@ -75,6 +75,59 @@ pub(super) struct ClientHelloInput {
     pub(super) session_id: SessionId,
     pub(super) server_name: ServerName<'static>,
     pub(super) prev_ech_ext: Option<EncryptedClientHello>,
+    pub(super) grease: GreaseValues,
+}
+
+/// The RFC 8701 GREASE values of one connection's ClientHello, drawn once so a
+/// ClientHello sent after a HelloRetryRequest repeats them.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct GreaseValues {
+    cipher_suite: Option<CipherSuite>,
+    first_extension: Option<ExtensionType>,
+    last_extension: Option<ExtensionType>,
+    group: Option<NamedGroup>,
+    key_share: bool,
+    version: Option<ProtocolVersion>,
+}
+
+impl GreaseValues {
+    fn new(grease: &Grease, secure_random: &dyn SecureRandom) -> Result<Self, Error> {
+        if *grease == Grease::NONE {
+            return Ok(Self::default());
+        }
+
+        let mut seed = [0u8; 5];
+        secure_random.fill(&mut seed)?;
+        // One of the sixteen reserved 0x?A?A values (RFC 8701 section 2).
+        let value = |b: u8| {
+            let half = u16::from((b & 0xf0) | 0x0a);
+            (half << 8) | half
+        };
+        let first_extension = value(seed[1]);
+        let mut last_extension = value(seed[2]);
+        if last_extension == first_extension {
+            // Two extensions of one type would be a duplicate.
+            last_extension ^= 0x1010;
+        }
+
+        Ok(Self {
+            cipher_suite: grease
+                .cipher_suite
+                .then(|| CipherSuite::from(value(seed[0]))),
+            first_extension: grease
+                .first_extension
+                .then(|| ExtensionType::from(first_extension)),
+            last_extension: grease
+                .last_extension
+                .then(|| ExtensionType::from(last_extension)),
+            group: (grease.supported_groups || grease.key_share)
+                .then(|| NamedGroup::from(value(seed[3]))),
+            key_share: grease.key_share,
+            version: grease
+                .supported_versions
+                .then(|| ProtocolVersion::from(value(seed[4]))),
+        })
+    }
 }
 
 impl ClientHelloInput {
@@ -135,6 +188,7 @@ impl ClientHelloInput {
             session_id,
             server_name,
             prev_ech_ext: None,
+            grease: GreaseValues::new(&config.grease, config.provider.secure_random)?,
             config,
         })
     }
@@ -207,6 +261,7 @@ fn emit_client_hello_for_retry(
         tls12: config.supports_version(ProtocolVersion::TLSv1_2, cx.common.protocol)
             && !forbids_tls12,
         tls13: config.supports_version(ProtocolVersion::TLSv1_3, cx.common.protocol),
+        grease: None,
     };
 
     // should be unreachable thanks to config builder
@@ -215,15 +270,24 @@ fn emit_client_hello_for_retry(
     let mut exts = Box::new(ClientExtensions {
         // offer groups which are usable for any offered version
         named_groups: Some(
-            config
-                .provider
-                .kx_groups
-                .iter()
-                .filter(|skxg| supported_versions.any(|v| skxg.usable_for_version(v)))
-                .map(|skxg| skxg.name())
+            input
+                .grease
+                .group
+                .into_iter()
+                .chain(
+                    config
+                        .provider
+                        .kx_groups
+                        .iter()
+                        .filter(|skxg| supported_versions.any(|v| skxg.usable_for_version(v)))
+                        .map(|skxg| skxg.name()),
+                )
                 .collect(),
         ),
-        supported_versions: Some(supported_versions),
+        supported_versions: Some(SupportedProtocolVersions {
+            grease: input.grease.version,
+            ..supported_versions
+        }),
         signature_schemes: Some(
             config
                 .verifier
@@ -311,6 +375,18 @@ fn emit_client_hello_for_retry(
             }
         }
 
+        // A GREASE key share goes first, except in a ClientHello answering a
+        // HelloRetryRequest that names a group: that one carries only the
+        // named group's share (RFC 8446 section 4.1.2).
+        if let (true, Some(group)) = (input.grease.key_share, input.grease.group) {
+            if !retryreq
+                .map(|rr| rr.key_share.is_some())
+                .unwrap_or_default()
+            {
+                shares.insert(0, KeyShareEntry::new(group, &[0u8][..]));
+            }
+        }
+
         exts.key_shares = Some(shares);
     }
 
@@ -377,15 +453,23 @@ fn emit_client_hello_for_retry(
     // Extensions MAY be randomized
     // but they also need to keep the same order as the previous ClientHello
     exts.order_seed = input.hello.extension_order_seed;
+    exts.grease_first = input.grease.first_extension;
+    exts.grease_last = input.grease.last_extension;
 
-    let mut cipher_suites: Vec<_> = config
-        .provider
-        .cipher_suites
-        .iter()
-        .filter_map(|cs| match cs.usable_for_protocol(cx.common.protocol) {
-            true => Some(cs.suite()),
-            false => None,
-        })
+    let mut cipher_suites: Vec<_> = input
+        .grease
+        .cipher_suite
+        .into_iter()
+        .chain(
+            config
+                .provider
+                .cipher_suites
+                .iter()
+                .filter_map(|cs| match cs.usable_for_protocol(cx.common.protocol) {
+                    true => Some(cs.suite()),
+                    false => None,
+                }),
+        )
         .collect();
 
     if supported_versions.tls12 {

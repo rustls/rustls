@@ -294,6 +294,64 @@ pub struct ClientConfig {
     ///
     /// [RFC 9149]: https://datatracker.ietf.org/doc/html/rfc9149
     pub send_ticket_request: Option<TicketRequest>,
+
+    /// Where to send [RFC 8701] GREASE values in the ClientHello.
+    ///
+    /// The default sends none. The values are drawn from the provider's
+    /// `secure_random` for every connection, and a ClientHello sent in
+    /// response to a HelloRetryRequest repeats the first one's values.
+    ///
+    /// [RFC 8701]: https://datatracker.ietf.org/doc/html/rfc8701
+    pub grease: Grease,
+}
+
+/// Where the ClientHello carries [RFC 8701] GREASE values.
+///
+/// Each GREASE value is one of the sixteen reserved `0x?A?A` code points,
+/// chosen at random for every connection. A server that selects or echoes
+/// one fails the handshake, as RFC 8701 section 3 requires of the client.
+///
+/// [RFC 8701]: https://datatracker.ietf.org/doc/html/rfc8701
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Grease {
+    /// A GREASE cipher suite first in `cipher_suites`.
+    pub cipher_suite: bool,
+    /// An empty GREASE extension first in the extension list.
+    pub first_extension: bool,
+    /// A GREASE extension with a one-byte body (`0x00`) last in the
+    /// extension list, before `encrypted_client_hello` and
+    /// `pre_shared_key`. Its type differs from the first one's.
+    pub last_extension: bool,
+    /// A GREASE group first in `supported_groups`.
+    pub supported_groups: bool,
+    /// A GREASE key share with a one-byte key (`0x00`) first in `key_share`,
+    /// in the same group as the `supported_groups` one when both are sent.
+    pub key_share: bool,
+    /// A GREASE version first in `supported_versions`.
+    pub supported_versions: bool,
+}
+
+impl Grease {
+    /// GREASE in every position this type knows.
+    pub const ALL: Self = Self {
+        cipher_suite: true,
+        first_extension: true,
+        last_extension: true,
+        supported_groups: true,
+        key_share: true,
+        supported_versions: true,
+    };
+
+    /// No GREASE (the default).
+    pub const NONE: Self = Self {
+        cipher_suite: false,
+        first_extension: false,
+        last_extension: false,
+        supported_groups: false,
+        key_share: false,
+        supported_versions: false,
+    };
 }
 
 /// Desired session ticket counts for the RFC 9149 `ticket_request` extension.

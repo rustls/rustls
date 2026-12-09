@@ -698,6 +698,8 @@ impl TlsListElement for KeyShareEntry {
 pub(crate) struct SupportedProtocolVersions {
     pub(crate) tls13: bool,
     pub(crate) tls12: bool,
+    /// An RFC 8701 GREASE version sent first (client only; never set when read).
+    pub(crate) grease: Option<ProtocolVersion>,
 }
 
 impl SupportedProtocolVersions {
@@ -720,6 +722,9 @@ impl SupportedProtocolVersions {
 impl Codec<'_> for SupportedProtocolVersions {
     fn encode(&self, bytes: &mut Vec<u8>) {
         let inner = LengthPrefixedBuffer::new(Self::LIST_LENGTH, bytes);
+        if let Some(grease) = self.grease {
+            grease.encode(inner.buf);
+        }
         if self.tls13 {
             ProtocolVersion::TLSv1_3.encode(inner.buf);
         }
@@ -740,7 +745,11 @@ impl Codec<'_> for SupportedProtocolVersions {
             };
         }
 
-        Ok(Self { tls13, tls12 })
+        Ok(Self {
+            tls13,
+            tls12,
+            grease: None,
+        })
     }
 }
 
@@ -978,6 +987,13 @@ extension_struct! {
 
         /// Extensions that must appear contiguously.
         pub(crate) contiguous_extensions: Vec<ExtensionType>,
+
+        /// An RFC 8701 GREASE extension sent first, with an empty body.
+        pub(crate) grease_first: Option<ExtensionType>,
+
+        /// An RFC 8701 GREASE extension sent last (before ECH and PSK), with
+        /// a one-byte body.
+        pub(crate) grease_last: Option<ExtensionType>,
     }
 }
 
@@ -1010,6 +1026,8 @@ impl ClientExtensions<'_> {
             encrypted_client_hello_outer,
             order_seed,
             contiguous_extensions,
+            grease_first,
+            grease_last,
         } = self;
         ClientExtensions {
             server_name: server_name.map(|x| x.into_owned()),
@@ -1038,6 +1056,8 @@ impl ClientExtensions<'_> {
             encrypted_client_hello_outer,
             order_seed,
             contiguous_extensions,
+            grease_first,
+            grease_last,
         }
     }
 
@@ -1099,13 +1119,38 @@ impl<'a> Codec<'a> for ClientExtensions<'a> {
     fn encode(&self, bytes: &mut Vec<u8>) {
         let order = self.used_extensions_in_encoding_order();
 
-        if order.is_empty() {
+        if order.is_empty() && self.grease_first.is_none() && self.grease_last.is_none() {
             return;
         }
 
         let body = LengthPrefixedBuffer::new(ListLength::U16, bytes);
-        for item in order {
-            self.encode_one(item, body.buf);
+        if let Some(typ) = self.grease_first {
+            typ.encode(body.buf);
+            0u16.encode(body.buf);
+        }
+
+        // The ECH and PSK extensions stay last, after the trailing GREASE extension.
+        let tail = order
+            .iter()
+            .position(|ext| {
+                matches!(
+                    ext,
+                    ExtensionType::EncryptedClientHelloOuterExtensions
+                        | ExtensionType::EncryptedClientHello
+                        | ExtensionType::PreSharedKey
+                )
+            })
+            .unwrap_or(order.len());
+        for item in &order[..tail] {
+            self.encode_one(*item, body.buf);
+        }
+        if let Some(typ) = self.grease_last {
+            typ.encode(body.buf);
+            1u16.encode(body.buf);
+            0u8.encode(body.buf);
+        }
+        for item in &order[tail..] {
+            self.encode_one(*item, body.buf);
         }
     }
 
