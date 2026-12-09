@@ -9650,6 +9650,29 @@ fn large_client_hello_acceptor() {
 }
 
 #[test]
+fn test_client_key_shares_with_default_provider() {
+    let client_config = make_client_config(KeyType::Rsa2048, &provider::default_provider());
+    let expected: &[NamedGroup] = match (provider_is_aws_lc_rs(), provider_is_fips()) {
+        (true, false) => &[NamedGroup::X25519MLKEM768, NamedGroup::X25519],
+        (true, true) => &[NamedGroup::X25519MLKEM768],
+        (false, _) => &[NamedGroup::secp384r1],
+    };
+    assert_eq!(key_shares_sent(client_config), expected);
+}
+
+/// Returns the groups of the key shares in the first `ClientHello` for `client_config`.
+fn key_shares_sent(client_config: ClientConfig) -> Vec<NamedGroup> {
+    let mut client = ClientConnection::new(
+        Arc::new(client_config),
+        ServerName::try_from("localhost").unwrap(),
+    )
+    .unwrap();
+    let mut flight = Vec::new();
+    client.write_tls(&mut flight).unwrap();
+    encoding::client_hello_key_share_groups(&flight)
+}
+
+#[test]
 fn hybrid_kx_component_share_offered_but_server_chooses_something_else() {
     let kt = KeyType::Rsa2048;
     let client_config = finish_client_config(
