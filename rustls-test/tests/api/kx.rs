@@ -5,7 +5,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::borrow::Cow;
 use std::io::{IoSlice, Write};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use rustls::client::Resumption;
 use rustls::crypto::CryptoProvider;
@@ -319,25 +319,25 @@ fn test_client_sends_share_for_less_preferred_group() {
         provider::ALL_KX_GROUPS.to_vec(),
         &provider,
     );
-    static KX_SELECTOR: OnceLock<MockKxSelector> = OnceLock::new();
-    server_config.kx_selector = KX_SELECTOR.get_or_init(|| MockKxSelector {
-        calls: vec![
+    static KX_SELECTOR: MockKxSelector = MockKxSelector {
+        calls: &[
             MockKxSelectCall {
-                client: vec![OfferedKxGroup::new(provider::kx_group::SECP384R1, true)],
-                server: provider::ALL_KX_GROUPS.to_vec(),
+                client: &[OfferedKxGroup::new(provider::kx_group::SECP384R1, true)],
+                server: provider::ALL_KX_GROUPS,
                 return_value: Some(provider::kx_group::SECP384R1),
             },
             MockKxSelectCall {
-                client: vec![
+                client: &[
                     OfferedKxGroup::new(provider::kx_group::X25519, false),
                     OfferedKxGroup::new(provider::kx_group::SECP384R1, true),
                 ],
-                server: provider::ALL_KX_GROUPS.to_vec(),
+                server: provider::ALL_KX_GROUPS,
                 return_value: Some(provider::kx_group::X25519),
             },
         ],
-        ..Default::default()
-    });
+        count: AtomicUsize::new(0),
+    };
+    server_config.kx_selector = &KX_SELECTOR;
 
     // first handshake
     let (mut client_1, mut server, mut buf) =
@@ -375,39 +375,36 @@ fn test_client_sends_share_for_less_preferred_group() {
         Some(HandshakeKind::ResumedWithHelloRetryRequest)
     );
 
-    KX_SELECTOR
-        .get()
-        .unwrap()
-        .assert_exhausted();
+    KX_SELECTOR.assert_exhausted();
 }
 
 #[test]
 fn test_kx_selector_can_force_hrr() {
     let provider = provider::DEFAULT_PROVIDER;
 
-    let kx_groups = &[
+    static KX_GROUPS: &[&dyn SupportedKxGroup] = &[
         provider::kx_group::X25519,
         provider::kx_group::SECP256R1,
         provider::kx_group::SECP384R1,
     ];
     let client_config =
-        make_client_config_with_kx_groups(KeyType::default(), kx_groups.to_vec(), &provider);
+        make_client_config_with_kx_groups(KeyType::default(), KX_GROUPS.to_vec(), &provider);
     let mut server_config =
-        make_server_config_with_kx_groups(KeyType::default(), kx_groups.to_vec(), &provider);
+        make_server_config_with_kx_groups(KeyType::default(), KX_GROUPS.to_vec(), &provider);
 
-    static KX_SELECTOR: OnceLock<MockKxSelector> = OnceLock::new();
-    server_config.kx_selector = KX_SELECTOR.get_or_init(|| MockKxSelector {
-        calls: vec![MockKxSelectCall {
-            client: vec![
+    static KX_SELECTOR: MockKxSelector = MockKxSelector {
+        calls: &[MockKxSelectCall {
+            client: &[
                 OfferedKxGroup::new(provider::kx_group::X25519, true),
                 OfferedKxGroup::new(provider::kx_group::SECP256R1, false),
                 OfferedKxGroup::new(provider::kx_group::SECP384R1, false),
             ],
-            server: kx_groups.to_vec(),
+            server: KX_GROUPS,
             return_value: Some(provider::kx_group::SECP384R1),
         }],
-        ..Default::default()
-    });
+        count: AtomicUsize::new(0),
+    };
+    server_config.kx_selector = &KX_SELECTOR;
 
     let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
     buf.handshake_until_error(&mut client, &mut server)
@@ -427,10 +424,7 @@ fn test_kx_selector_can_force_hrr() {
         Some(HandshakeKind::FullWithHelloRetryRequest)
     );
 
-    KX_SELECTOR
-        .get()
-        .unwrap()
-        .assert_exhausted();
+    KX_SELECTOR.assert_exhausted();
 }
 
 #[test]
@@ -710,9 +704,9 @@ impl HybridKeyExchange for FakeHybridActive {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct MockKxSelector {
-    calls: Vec<MockKxSelectCall>,
+    calls: &'static [MockKxSelectCall],
     count: AtomicUsize,
 }
 
@@ -740,8 +734,8 @@ impl KeyExchangeSelector for MockKxSelector {
 
 #[derive(Debug)]
 struct MockKxSelectCall {
-    client: Vec<OfferedKxGroup>,
-    server: Vec<&'static dyn SupportedKxGroup>,
+    client: &'static [OfferedKxGroup],
+    server: &'static [&'static dyn SupportedKxGroup],
     return_value: Option<&'static dyn SupportedKxGroup>,
 }
 
