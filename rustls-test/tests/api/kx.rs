@@ -19,11 +19,12 @@ use rustls::server::{KeyExchangeSelector, OfferedKxGroup, PreferClientOrder, Pre
 use rustls::{ClientConfig, HandshakeKind, ServerConfig, VecInput};
 use rustls_test::{
     ClientConfigExt, ClientStorage, ClientStorageOp, ErrorFromPeer, KeyType, MultiTest,
-    OtherSession, ServerConfigExt, encoding, make_client_config_with_kx_groups, make_pair,
-    make_pair_for_configs, make_server_config, make_server_config_with_kx_groups, transfer,
+    OtherSession, ServerConfigExt, encoding, make_client_config, make_client_config_with_kx_groups,
+    make_pair, make_pair_for_configs, make_server_config, make_server_config_with_kx_groups,
+    transfer,
 };
 
-use super::provider;
+use super::{provider, provider_is_fips};
 
 #[test]
 fn test_client_config_keyshare() {
@@ -375,6 +376,47 @@ fn test_client_sends_share_for_less_preferred_group() {
         Some(HandshakeKind::ResumedWithHelloRetryRequest)
     );
 
+    KX_SELECTOR.assert_exhausted();
+}
+
+#[test]
+fn test_client_key_shares_with_default_provider() {
+    let provider = provider::DEFAULT_PROVIDER;
+    let client_config = make_client_config(KeyType::default(), &provider);
+    let mut server_config = make_server_config(KeyType::default(), &provider);
+
+    static KX_SELECTOR: MockKxSelector = MockKxSelector {
+        calls: &[MockKxSelectCall {
+            client: match provider_is_fips() {
+                true => &[
+                    OfferedKxGroup::new(provider::kx_group::X25519MLKEM768, true),
+                    OfferedKxGroup::new(provider::kx_group::SECP384R1, false),
+                    OfferedKxGroup::new(provider::kx_group::SECP256R1, false),
+                ],
+                false => &[
+                    OfferedKxGroup::new(provider::kx_group::X25519MLKEM768, true),
+                    OfferedKxGroup::new(provider::kx_group::SECP384R1, false),
+                    OfferedKxGroup::new(provider::kx_group::X25519, true),
+                    OfferedKxGroup::new(provider::kx_group::SECP256R1, false),
+                ],
+            },
+            server: provider::DEFAULT_KX_GROUPS,
+            return_value: Some(provider::kx_group::X25519MLKEM768),
+        }],
+        count: AtomicUsize::new(0),
+    };
+    server_config.kx_selector = &KX_SELECTOR;
+
+    let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
+    buf.handshake_until_error(&mut client, &mut server)
+        .unwrap();
+    assert_eq!(
+        client
+            .negotiated_key_exchange_group()
+            .map(|kxg| kxg.name()),
+        Some(NamedGroup::X25519MLKEM768)
+    );
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
     KX_SELECTOR.assert_exhausted();
 }
 
