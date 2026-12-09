@@ -318,42 +318,48 @@ impl Sealed for Handler {}
 pub(super) struct KeyShares(Vec<KeyShare>);
 
 impl KeyShares {
-    /// Starts a key exchange for the hinted group, or else the most preferred group.
-    ///
-    /// The hybrid component of that group is also offered, if it is supported separately.
+    /// Starts the key exchanges chosen by [`ClientConfig::kx_selector`].
     pub(super) fn initial(
         session_key: &ClientSessionKey<'_>,
         config: &ClientConfig,
     ) -> Result<Self, Error> {
-        let provider = config.provider();
-        let hint_group = match config
+        let supported = &config.provider().kx_groups;
+        let hint = config
             .resumption
             .store
             .kx_hint(session_key)
-        {
-            Some(kx_hint) => provider.find_kx_group(kx_hint, ProtocolVersion::TLSv1_3),
-            None => None,
-        };
+            .and_then(|name| {
+                supported
+                    .iter()
+                    .position(|group| group.name() == name)
+            });
 
-        let group = match hint_group {
-            Some(group) => group,
-            None => provider
-                .kx_groups
-                .iter()
-                .copied()
-                .next()
-                .expect("No kx groups configured"),
-        };
+        let selection = config
+            .kx_selector
+            .select_key_shares(hint, supported);
+        let mut shares = Self(Vec::with_capacity(selection.len()));
+        for index in selection.iter() {
+            let Some(&group) = supported.get(index) else {
+                break;
+            };
 
-        let kx = group.start()?;
-        let component = kx
-            .as_hybrid_checked(&provider.kx_groups, ProtocolVersion::TLSv1_3)
-            .map(|(_, component)| component);
-        Ok(Self(vec![KeyShare {
-            group,
-            kx,
-            component,
-        }]))
+            if shares.offers(group.name()) {
+                continue;
+            }
+
+            let kx = group.start()?;
+            let component = kx
+                .as_hybrid_checked(supported, ProtocolVersion::TLSv1_3)
+                .map(|(_, component)| component)
+                .filter(|component| !shares.offers(component.name()));
+            shares.0.push(KeyShare {
+                group,
+                kx,
+                component,
+            });
+        }
+
+        Ok(shares)
     }
 
     /// Starts a key exchange for `group` alone.
@@ -387,6 +393,15 @@ impl KeyShares {
                 .position(|group| group.name() == entry.group)
         });
         entries
+    }
+
+    fn offers(&self, name: NamedGroup) -> bool {
+        self.0.iter().any(|share| {
+            share.kx.group() == name
+                || share
+                    .component
+                    .is_some_and(|component| component.name() == name)
+        })
     }
 
     /// Takes the key exchange for the server's chosen group `name`.
