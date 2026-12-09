@@ -18,6 +18,7 @@ use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 use rustls::client::{ClientConfig, EchStatus};
 use rustls::crypto::hpke::Hpke;
+use rustls::crypto::kx::SupportedKxGroup;
 use rustls::crypto::{
     Credentials, CryptoProvider, HashAlgorithm, Identity, SignatureScheme, Signer, SigningKey,
     WebPkiSupportedAlgorithms,
@@ -41,7 +42,7 @@ use rustls_aws_lc_rs::{
     RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA384_ABSENT_PARAMS,
     RSA_PKCS1_2048_8192_SHA512, RSA_PKCS1_2048_8192_SHA512_ABSENT_PARAMS,
     RSA_PSS_2048_8192_SHA256_LEGACY_KEY, RSA_PSS_2048_8192_SHA384_LEGACY_KEY,
-    RSA_PSS_2048_8192_SHA512_LEGACY_KEY, hpke,
+    RSA_PSS_2048_8192_SHA512_LEGACY_KEY, hpke, kx_group,
 };
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -878,7 +879,7 @@ impl SelectedProvider {
                 // this includes rustls-post-quantum, which just returns an altered
                 // version of `aws_lc_rs::default_provider()`
                 CryptoProvider {
-                    kx_groups: Cow::Borrowed(rustls_aws_lc_rs::ALL_KX_GROUPS),
+                    kx_groups: Cow::Borrowed(KX_GROUPS),
                     tls12_cipher_suites: Cow::Borrowed(rustls_aws_lc_rs::ALL_TLS12_CIPHER_SUITES),
                     tls13_cipher_suites: Cow::Borrowed(rustls_aws_lc_rs::ALL_TLS13_CIPHER_SUITES),
                     signature_verification_algorithms: SUPPORTED_SIG_ALGS,
@@ -894,6 +895,17 @@ impl SelectedProvider {
         }
     }
 }
+
+static KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+    kx_group::X25519MLKEM768,
+    kx_group::SECP256R1MLKEM768,
+    kx_group::SECP384R1MLKEM1024,
+    kx_group::X25519,
+    kx_group::SECP384R1,
+    kx_group::SECP256R1,
+    kx_group::MLKEM768,
+    kx_group::MLKEM1024,
+];
 
 // aws-lc-rs signature algorithms, with ML-DSA disabled
 pub(crate) static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms =
