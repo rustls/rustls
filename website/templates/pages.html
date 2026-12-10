@@ -1,13 +1,11 @@
 {% extends "base.html" %}
 
-{% import "macros.html" as macros %}
-
 {% block content %}
 
 {% set perf = get_section(path="perf/_index.md") %}
 {% set release = get_section(path="release/_index.md") %}
 {% set blog = get_section(path="blog/_index.md") %}
-{% set posts = perf.pages | concat(with=release.pages) | concat(with=blog.pages) %}
+{% set posts = [...perf.pages, ...release.pages, ...blog.pages] %}
 
 <h1 class="title">
   {{ section.title }}
