@@ -358,8 +358,122 @@ mod benchmarks {
 mod tests {
     use std::format;
 
+    use rustls::crypto::kx::{NamedGroup, StartedKeyExchange};
+
+    use super::{Error, MLKEM1024, PeerMisbehaved, SECP384R1, SECP384R1_LEN};
+    use crate::kx_group::SECP384R1MLKEM1024;
+
     #[test]
     fn kxgroup_fmt_yields_name() {
         assert_eq!("X25519", format!("{:?}", super::X25519));
     }
+
+    #[test]
+    fn secp384r1_mlkem1024_uses_classical_first_layout() {
+        let group = SECP384R1MLKEM1024;
+        let name = NamedGroup::secp384r1MLKEM1024;
+        assert_eq!(group.name(), name);
+        let client = group.start().unwrap();
+        let p384_client = SECP384R1.start().unwrap();
+        assert_eq!(client.group(), name);
+        assert_eq!(client.pub_key().len(), HYBRID_SHARE_LEN);
+        let (p384_share, mlkem_key) = client.pub_key().split_at(SECP384R1_LEN);
+        let components = [&client, &p384_client].map(|exchange| {
+            let StartedKeyExchange::Hybrid(hybrid) = exchange else {
+                return None;
+            };
+            Some(hybrid.component())
+        });
+        assert_eq!(components, [Some((SECP384R1.name(), p384_share)), None]);
+        let p384 = SECP384R1
+            .start_and_complete(p384_share)
+            .unwrap();
+        let mlkem = MLKEM1024
+            .start_and_complete(mlkem_key)
+            .unwrap();
+        let server_share = [p384.pub_key.as_slice(), mlkem.pub_key.as_slice()].concat();
+
+        let secret = client
+            .into_single()
+            .complete(&server_share)
+            .unwrap();
+        assert_eq!(
+            secret.secret_bytes(),
+            [p384.secret.secret_bytes(), mlkem.secret.secret_bytes()].concat()
+        );
+
+        let mlkem = MLKEM1024.start().unwrap().into_single();
+        let client_share = [p384_client.pub_key(), mlkem.pub_key()].concat();
+        let server = group
+            .start_and_complete(&client_share)
+            .unwrap();
+        assert_eq!(server.group, name);
+        assert_eq!(server.pub_key.len(), HYBRID_SHARE_LEN);
+        let (p384_share, ciphertext) = server.pub_key.split_at(SECP384R1_LEN);
+        let p384 = p384_client
+            .into_single()
+            .complete(p384_share)
+            .unwrap();
+        let mlkem = mlkem.complete(ciphertext).unwrap();
+        assert_eq!(
+            server.secret.secret_bytes(),
+            [p384.secret_bytes(), mlkem.secret_bytes()].concat()
+        );
+    }
+
+    #[test]
+    fn secp384r1_mlkem1024_rejects_malformed_shares() {
+        let group = SECP384R1MLKEM1024;
+        let client = group.start().unwrap().into_single();
+        let client_share = client.pub_key();
+        let mut bad_key = client_share.to_vec();
+        // Set the first ML-KEM coefficient to q. A canonical coefficient is less than q.
+        let [low, high] = 3329u16.to_le_bytes();
+        let coefficients = &mut bad_key[SECP384R1_LEN..];
+        coefficients[0] = low;
+        coefficients[1] = (coefficients[1] & 0xf0) | high;
+
+        assert_invalid_share(group.start_and_complete(&bad_key));
+        assert_invalid_share(group.start_and_complete(&client_share[..SECP384R1_LEN - 1]));
+        check_malformed_shares(client_share, |share| {
+            assert_invalid_share(group.start_and_complete(share));
+        });
+
+        let mut server = group
+            .start_and_complete(client_share)
+            .unwrap();
+        check_malformed_shares(&server.pub_key, |share| {
+            let client = group.start().unwrap().into_single();
+            assert_invalid_share(client.complete(share));
+        });
+        server.pub_key[SECP384R1_LEN] ^= 1;
+        let rejected = client
+            .complete(&server.pub_key)
+            .unwrap();
+        let (p384, mlkem) = rejected
+            .secret_bytes()
+            .split_at(P384_SECRET_LEN);
+        let (expected_p384, expected_mlkem) = server
+            .secret
+            .secret_bytes()
+            .split_at(P384_SECRET_LEN);
+        assert_eq!(p384, expected_p384);
+        assert_ne!(mlkem, expected_mlkem);
+    }
+
+    #[track_caller]
+    fn assert_invalid_share(result: Result<impl Sized, Error>) {
+        assert_eq!(result.err(), Some(PeerMisbehaved::InvalidKeyShare.into()));
+    }
+
+    fn check_malformed_shares(share: &[u8], check: impl Fn(&[u8])) {
+        let mut bad_point = share.to_vec();
+        bad_point[1..SECP384R1_LEN].fill(0);
+        check(&share[..share.len() - 1]);
+        check(&[share, &[0]].concat());
+        check(&bad_point);
+    }
+
+    const HYBRID_SHARE_LEN: usize = 1665;
+    const P384_SECRET_LEN: usize = 48;
 }
