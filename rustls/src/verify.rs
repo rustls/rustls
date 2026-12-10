@@ -62,8 +62,11 @@ pub trait ServerVerifier: Debug + Send + Sync + Any {
         input: &SignatureVerificationInput<'_>,
     ) -> Result<HandshakeSignatureValid, Error>;
 
-    /// Return the list of SignatureSchemes that this verifier will handle,
-    /// in `verify_tls12_signature` and `verify_tls13_signature` calls.
+    /// Return the list of SignatureSchemes that this verifier can handle.
+    ///
+    /// This list is advertised to the peer, meaning that including a signature
+    /// scheme here requires the scheme be properly supported in `verify_identity()`,
+    /// `verify_tls12_signature()` and `verify_tls13_signature()` calls.
     ///
     /// This should be in priority order, with the most preferred first.
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme>;
@@ -213,8 +216,11 @@ pub trait ClientVerifier: Debug + Send + Sync {
         true
     }
 
-    /// Return the list of SignatureSchemes that this verifier will handle,
-    /// in `verify_tls12_signature` and `verify_tls13_signature` calls.
+    /// Return the list of SignatureSchemes that this verifier can handle.
+    ///
+    /// This list is advertised to the peer, meaning that including a signature
+    /// scheme here requires the scheme be properly supported in `verify_identity()`,
+    /// `verify_tls12_signature()` and `verify_tls13_signature()` calls.
     ///
     /// This should be in priority order, with the most preferred first.
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme>;
