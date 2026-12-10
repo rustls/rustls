@@ -12,6 +12,8 @@ mod tests_with_aws_lc_rs {
     mod crypto;
     #[path = "api/ffdhe.rs"]
     mod ffdhe;
+    #[path = "api/grease.rs"]
+    mod grease;
     #[path = "api/io.rs"]
     mod io;
     #[path = "api/kernel.rs"]

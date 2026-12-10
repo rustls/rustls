@@ -74,7 +74,7 @@
     "ExtensionTrailingData-TrustAnchors-*": "no TrustAnchor draft support",
     "ExtraClientEncryptedExtension-*": "we don't implement ALPS",
     "FallbackSCSV*": "fallback countermeasure not yet implemented",
-    "GREASE-*": "not implemented",
+    "GREASE-Server-TLS13": "no GREASE extensions sent by servers",
     "IgnoreExtensionsOnIntermediates-TLS13": "assumes SCT support",
     "LargeMessage-Reject": "not supported as a runtime option (cert size limit is compile-time constant)",
     "MLKEMKeyShareIncludedSecond-X25519MLKEM768": "we only include a share for the first configured group",

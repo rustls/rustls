@@ -718,6 +718,68 @@ fn client_extensions_ordering() {
 }
 
 #[test]
+fn client_extensions_grease_ordering() {
+    let exts = ClientExtensions {
+        early_data_request: Some(()),
+        extended_main_secret_request: Some(()),
+        encrypted_client_hello: Some(EncryptedClientHello::Inner),
+        grease_first: Some(ExtensionType::from(0x0a0a)),
+        grease_last: Some(ExtensionType::from(0x1a1a)),
+        ..Default::default()
+    };
+
+    let with_contiguous = ClientExtensions {
+        contiguous_extensions: vec![ExtensionType::ExtendedMainSecret],
+        ..exts.clone()
+    };
+
+    let hello = ClientHelloPayload {
+        client_version: ProtocolVersion::TLSv1_2,
+        random: Random([0; 32]),
+        session_id: SessionId::empty(),
+        cipher_suites: vec![],
+        compression_methods: vec![Compression::Null],
+        extensions: Box::new(with_contiguous.clone()),
+    };
+
+    for seed in 0..=0xff {
+        let mut e = exts.clone();
+        e.order_seed = seed;
+        let encoding = e.encoding();
+        // starts with the first GREASE extension, which is empty
+        assert!(encoding.starts_with(b"\x00\x16\x0a\x0a\x00\x00"));
+        // ends with the last GREASE extension, then ECH
+        assert!(encoding.ends_with(
+            b"\x1a\x1a\x00\x01\x00\
+              \xfe\x0d\x00\x01\x01"
+        ));
+
+        // the last GREASE extension precedes the contiguous extensions...
+        let mut e = with_contiguous.clone();
+        e.order_seed = seed;
+        assert!(e.encoding().ends_with(
+            b"\x1a\x1a\x00\x01\x00\
+              \x00\x17\x00\x00\
+              \xfe\x0d\x00\x01\x01"
+        ));
+
+        // ...and so precedes the `ech_outer_extensions` replacing them in an
+        // EncodedClientHelloInner, keeping the same order once decompressed
+        let mut hello = hello.clone();
+        hello.order_seed = seed;
+        assert!(
+            hello
+                .ech_inner_encoding(vec![ExtensionType::ExtendedMainSecret])
+                .ends_with(
+                    b"\x1a\x1a\x00\x01\x00\
+                      \xfd\x00\x00\x03\x02\x00\x17\
+                      \xfe\x0d\x00\x01\x01"
+                )
+        );
+    }
+}
+
+#[test]
 fn test_truncated_psk_offer() {
     let ext = PresharedKeyOffer {
         identities: vec![PresharedKeyIdentity::new(vec![3, 4, 5], 123456)],

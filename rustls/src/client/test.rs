@@ -1582,12 +1582,13 @@ impl KeyLog for FakeServerCrypto {
 // invalid with fips, as we can't offer X25519 separately
 #[test]
 fn hybrid_kx_component_share_offered_if_supported_separately() {
-    let ch = client_hello_sent_for_config(
-        ClientConfig::builder(Arc::new(HYBRID_PROVIDER.clone()))
+    let ch = client_hello_sent_for_config(ClientConfig {
+        grease: false,
+        ..ClientConfig::builder(Arc::new(HYBRID_PROVIDER.clone()))
             .with_root_certificates(roots())
             .with_no_client_auth()
-            .unwrap(),
-    )
+            .unwrap()
+    })
     .unwrap();
 
     let key_shares = ch
@@ -1606,12 +1607,13 @@ fn hybrid_kx_component_share_not_offered_unless_supported_separately() {
         kx_groups: Cow::Owned(vec![FAKE_HYBRID as _]),
         ..HYBRID_PROVIDER
     };
-    let ch = client_hello_sent_for_config(
-        ClientConfig::builder(provider.into())
+    let ch = client_hello_sent_for_config(ClientConfig {
+        grease: false,
+        ..ClientConfig::builder(provider.into())
             .with_root_certificates(roots())
             .with_no_client_auth()
-            .unwrap(),
-    )
+            .unwrap()
+    })
     .unwrap();
 
     let key_shares = ch

@@ -137,6 +137,7 @@ pub(crate) fn config(
     cfg.enable_sni = opts.use_sni;
     cfg.max_fragment_size = opts.max_fragment;
     cfg.require_ems = opts.require_ems;
+    cfg.grease = opts.enable_grease;
     if opts.export_traffic_secrets {
         cfg.key_log = key_log.clone();
     }

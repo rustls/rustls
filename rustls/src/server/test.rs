@@ -1234,6 +1234,7 @@ fn minimal_client_hello() -> ClientHelloPayload {
             supported_versions: Some(SupportedProtocolVersions {
                 tls12: true,
                 tls13: true,
+                grease: None,
             }),
             key_shares: Some(vec![KeyShareEntry {
                 group: KEY_EXCHANGE_GROUP.name(),
