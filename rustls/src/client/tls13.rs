@@ -363,26 +363,25 @@ pub(super) fn initial_key_share(
     config: &ClientConfig,
     session_key: &ClientSessionKey<'_>,
 ) -> Result<GroupAndKeyShare, Error> {
-    let group = config
+    let provider = config.provider();
+    let hint_group = match config
         .resumption
         .store
         .kx_hint(session_key)
-        .and_then(|group_name| {
-            config
-                .provider()
-                .find_kx_group(group_name, ProtocolVersion::TLSv1_3)
-        })
-        .unwrap_or_else(|| {
-            config
-                .provider()
-                .kx_groups
-                .iter()
-                .copied()
-                .next()
-                .expect("No kx groups configured")
-        });
+    {
+        Some(kx_hint) => provider.find_kx_group(kx_hint, ProtocolVersion::TLSv1_3),
+        None => None,
+    };
 
-    GroupAndKeyShare::new(group)
+    GroupAndKeyShare::new(match hint_group {
+        Some(group) => group,
+        None => provider
+            .kx_groups
+            .iter()
+            .copied()
+            .next()
+            .expect("No kx groups configured"),
+    })
 }
 
 /// This implements the horrifying TLS1.3 hack where PSK binders have a
