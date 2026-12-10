@@ -1579,6 +1579,53 @@ impl KeyLog for FakeServerCrypto {
     }
 }
 
+#[test]
+fn client_hello_filters_mlkem_hybrid_groups_by_tls_version() {
+    const GROUPS: [&dyn SupportedKxGroup; 5] = [
+        &FakeKeyExchangeGroup(NamedGroup::X25519),
+        &FakeKeyExchangeGroup(NamedGroup::secp256r1MLKEM512),
+        &FakeKeyExchangeGroup(NamedGroup::MLKEM512X25519),
+        &FakeKeyExchangeGroup(NamedGroup::curveSM2MLKEM768),
+        &FakeKeyExchangeGroup(NamedGroup::MLKEM1024X448),
+    ];
+
+    let names = GROUPS.map(|group| group.name());
+    let provider = CryptoProvider {
+        kx_groups: Cow::Borrowed(&GROUPS),
+        ..TEST_PROVIDER
+    };
+    for (versions, provider, expected_groups) in [
+        ((true, false), tls12_only(provider.clone()), &names[..1]),
+        (
+            (false, true),
+            tls13_only(provider.clone()),
+            names.as_slice(),
+        ),
+        ((true, true), provider, names.as_slice()),
+    ] {
+        let hello = client_hello_sent_for_config(
+            ClientConfig::builder(provider.into())
+                .with_root_certificates(roots())
+                .with_no_client_auth()
+                .unwrap(),
+        )
+        .unwrap();
+        let advertised_versions = hello
+            .extensions
+            .supported_versions
+            .map_or(
+                (hello.client_version == ProtocolVersion::TLSv1_2, false),
+                |versions| (versions.tls12, versions.tls13),
+            );
+        assert_eq!(advertised_versions, versions, "advertised TLS 1.2/1.3");
+        assert_eq!(
+            hello.extensions.named_groups.as_deref(),
+            Some(expected_groups),
+            "with TLS 1.2/1.3 flags {versions:?}"
+        );
+    }
+}
+
 // invalid with fips, as we can't offer X25519 separately
 #[test]
 fn hybrid_kx_component_share_offered_if_supported_separately() {
