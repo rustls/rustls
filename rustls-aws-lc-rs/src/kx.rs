@@ -328,16 +328,6 @@ impl ActiveKeyExchange for KeyExchange {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::format;
-
-    #[test]
-    fn kxgroup_fmt_yields_name() {
-        assert_eq!("X25519", format!("{:?}", super::X25519));
-    }
-}
-
 #[cfg(all(test, bench))]
 mod benchmarks {
     #[bench]
@@ -361,5 +351,15 @@ mod benchmarks {
             let pub_key = akx.pub_key().to_vec();
             test::black_box(akx.complete(&pub_key).unwrap());
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::format;
+
+    #[test]
+    fn kxgroup_fmt_yields_name() {
+        assert_eq!("X25519", format!("{:?}", super::X25519));
     }
 }
