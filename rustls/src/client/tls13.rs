@@ -308,20 +308,25 @@ pub(super) fn initial_key_share(
     server_name: &ServerName<'_>,
     kx_state: &mut KxState,
 ) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-    let group = config
+    let hint_group = match config
         .resumption
         .store
         .kx_hint(server_name)
-        .and_then(|group_name| config.find_kx_group(group_name, ProtocolVersion::TLSv1_3))
-        .unwrap_or_else(|| {
-            config
-                .provider
-                .kx_groups
-                .iter()
-                .copied()
-                .next()
-                .expect("No kx groups configured")
-        });
+    {
+        Some(kx_hint) => config.find_kx_group(kx_hint, ProtocolVersion::TLSv1_3),
+        None => None,
+    };
+
+    let group = match hint_group {
+        Some(group) => group,
+        None => config
+            .provider
+            .kx_groups
+            .iter()
+            .copied()
+            .next()
+            .expect("No kx groups configured"),
+    };
 
     *kx_state = KxState::Start(group);
     group.start()
