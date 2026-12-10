@@ -28,7 +28,7 @@ jobs:
       - name: Install zola
         uses: taiki-e/install-action@v2
         with:
-          tool: zola@0.19.1
+          tool: zola@0.23.6
 
       - name: Generate version information
         run: |

@@ -12,10 +12,9 @@ feed_filenames = ["atom.xml", "rss.xml"]
 
 taxonomies = [{ name = "tags", render = false }]
 
-[markdown]
-# Whether to do syntax highlighting
-# Theme can be customised by setting the `highlight_theme` variable to a theme supported by Zola
-highlight_code = true
+[markdown.highlighting]
+error_on_missing_language = true
+theme = "github-dark"
 
 [slugify]
 paths_keep_dates = true

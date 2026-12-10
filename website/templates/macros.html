@@ -1,12 +1,12 @@
-{% macro compare(target, base) %}
+{% component compare(target, base) %}
   {% if target > base %}
     <div class="better"><span class="measure">{{ (target / base) | round(method="ceil",precision=2) }}x</span><br>faster</div>
   {% else %}
     <div class="worse"><span class="measure">{{ (base / target) | round(method="ceil",precision=2) }}x</span><br>slower</div>
   {% endif %}
-{% endmacro compare %}
+{% endcomponent compare %}
 
-{% macro speedo(id, rustls, openssl, boringssl, unit) %}
+{% component speedo(id, rustls, openssl, boringssl, unit) %}
   {% set max = [rustls, openssl, boringssl] | sort | last %}
   {% set max = (max / 100) | round %}
   {% set max = max * 100 + 100 %}
@@ -188,4 +188,4 @@
 </svg>
 
 
-{% endmacro speedo %}
+{% endcomponent speedo %}
