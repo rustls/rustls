@@ -1,15 +1,19 @@
-//! Tests for RFC 8701 GREASE in the client's ClientHello.
+//! Tests for RFC 8701 GREASE.
 
 #![allow(clippy::disallowed_types, clippy::duplicate_mod)]
+
+use std::sync::Arc;
 
 use rustls::crypto::CipherSuite;
 use rustls::crypto::kx::NamedGroup;
 use rustls::enums::{ContentType, HandshakeType, ProtocolVersion};
 use rustls::error::PeerMisbehaved;
-use rustls::{HandshakeKind, SliceInput};
+use rustls::{ClientSide, Connection, HandshakeKind, ServerSide, SliceInput, Tcp};
 use rustls_test::{
-    KeyType, encoding, make_client_config, make_client_config_with_kx_groups,
-    make_pair_for_configs, make_server_config, make_server_config_with_kx_groups, transfer,
+    HandshakeBuffers, KeyType, encoding, make_client_config, make_client_config_with_auth,
+    make_client_config_with_kx_groups, make_pair_for_arc_configs, make_pair_for_configs,
+    make_server_config, make_server_config_with_kx_groups,
+    make_server_config_with_mandatory_client_auth, transfer, unsafe_plaintext_crypto_provider,
 };
 
 use super::provider;
@@ -167,6 +171,145 @@ fn grease_selected_or_echoed_by_server_is_rejected() {
     );
 }
 
+#[test]
+fn server_grease_sent_by_default() {
+    // the plaintext suite lets us read the server's encrypted messages
+    let provider = unsafe_plaintext_crypto_provider(provider::DEFAULT_PROVIDER);
+    let server_config =
+        make_server_config_with_mandatory_client_auth(KeyType::default(), &provider);
+    assert!(server_config.grease);
+    let server_config = Arc::new(server_config);
+    let client_config = Arc::new(make_client_config_with_auth(KeyType::default(), &provider));
+
+    let (mut client, mut server, mut buf) =
+        make_pair_for_arc_configs(&client_config, &server_config);
+    let messages = handshake_messages(&handshake_recording_server(
+        &mut client,
+        &mut server,
+        &mut buf,
+    ));
+
+    let request = certificate_request_extensions(&messages);
+    let (first_type, first_body) = &request[0];
+    assert!(is_grease(*first_type));
+    assert!(first_body.is_empty());
+    let signature_algorithms = signature_algorithms(&request);
+    assert!(is_grease(signature_algorithms[0]));
+    assert_eq!(grease_values(&request, &signature_algorithms).len(), 2);
+
+    let tickets = ticket_extensions(&messages);
+    assert_eq!(tickets.len(), 2);
+    for ticket in &tickets {
+        let (first_type, first_body) = &ticket[0];
+        assert!(is_grease(*first_type));
+        assert!(first_body.is_empty());
+        assert_eq!(grease_values(ticket, &[]).len(), 1);
+    }
+
+    // a rustls client ignores them all, and can use the tickets
+    let (mut client, mut server, mut buf) =
+        make_pair_for_arc_configs(&client_config, &server_config);
+    buf.handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Resumed));
+}
+
+#[test]
+fn server_grease_not_sent_when_disabled() {
+    let provider = unsafe_plaintext_crypto_provider(provider::DEFAULT_PROVIDER);
+    let mut server_config =
+        make_server_config_with_mandatory_client_auth(KeyType::default(), &provider);
+    server_config.grease = false;
+    let client_config = make_client_config_with_auth(KeyType::default(), &provider);
+
+    let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
+    let messages = handshake_messages(&handshake_recording_server(
+        &mut client,
+        &mut server,
+        &mut buf,
+    ));
+
+    let request = certificate_request_extensions(&messages);
+    assert_eq!(
+        grease_values(&request, &signature_algorithms(&request)),
+        Vec::<u16>::new()
+    );
+    let tickets = ticket_extensions(&messages);
+    assert_eq!(tickets.len(), 2);
+    for ticket in &tickets {
+        assert_eq!(grease_values(ticket, &[]), Vec::<u16>::new());
+    }
+}
+
+/// Completes the handshake, returning everything the server sent.
+fn handshake_recording_server(
+    client: &mut Connection<ClientSide, Tcp>,
+    server: &mut Connection<ServerSide, Tcp>,
+    buf: &mut HandshakeBuffers,
+) -> Vec<u8> {
+    let mut server_output = Vec::new();
+    while server.is_handshaking() || client.is_handshaking() {
+        transfer(&mut buf.client_output, &mut buf.server_input);
+        server
+            .read_tls(&mut buf.server_input, &mut buf.server_output)
+            .handle_all(&mut Vec::new())
+            .unwrap();
+        server_output.extend_from_slice(&buf.server_output);
+        transfer(&mut buf.server_output, &mut buf.client_input);
+        client
+            .read_tls(&mut buf.client_input, &mut buf.client_output)
+            .handle_all(&mut Vec::new())
+            .unwrap();
+    }
+    server_output
+}
+
+/// The extensions of the CertificateRequest among `messages`.
+fn certificate_request_extensions(messages: &[(HandshakeType, Vec<u8>)]) -> Vec<(u16, Vec<u8>)> {
+    let (_, mut body) = messages
+        .iter()
+        .find(|(typ, _)| *typ == HandshakeType::CertificateRequest)
+        .map(|(typ, body)| (typ, body.as_slice()))
+        .unwrap();
+    let context_len = take(&mut body, 1)[0] as usize;
+    take(&mut body, context_len);
+    extensions(take_u16_prefixed(&mut body))
+}
+
+/// The extensions of each NewSessionTicket among `messages`.
+fn ticket_extensions(messages: &[(HandshakeType, Vec<u8>)]) -> Vec<Vec<(u16, Vec<u8>)>> {
+    messages
+        .iter()
+        .filter(|(typ, _)| *typ == HandshakeType::NewSessionTicket)
+        .map(|(_, body)| {
+            let mut body = body.as_slice();
+            take(&mut body, 4 + 4); // ticket_lifetime, ticket_age_add
+            let nonce_len = take(&mut body, 1)[0] as usize;
+            take(&mut body, nonce_len);
+            take_u16_prefixed(&mut body);
+            extensions(take_u16_prefixed(&mut body))
+        })
+        .collect()
+}
+
+fn signature_algorithms(extensions: &[(u16, Vec<u8>)]) -> Vec<u16> {
+    let mut body = extensions
+        .iter()
+        .find(|(typ, _)| *typ == encoding::Extension::SIGNATURE_ALGORITHMS)
+        .map(|(_, body)| body.as_slice())
+        .unwrap();
+    u16s(take_u16_prefixed(&mut body))
+}
+
+/// Every GREASE value among the types of `extensions` and `values`.
+fn grease_values(extensions: &[(u16, Vec<u8>)], values: &[u16]) -> Vec<u16> {
+    extensions
+        .iter()
+        .map(|(typ, _)| *typ)
+        .chain(values.iter().copied())
+        .filter(|v| is_grease(*v))
+        .collect()
+}
+
 /// The positions of a ClientHello that may carry RFC 8701 GREASE values,
 /// read from the encoding so unknown values are kept.
 #[derive(Debug)]
@@ -177,37 +320,24 @@ struct ClientHelloView {
 
 impl ClientHelloView {
     /// Reads the ClientHello in `flight`, skipping a ChangeCipherSpec record.
-    fn from_flight(mut flight: &[u8]) -> Self {
-        let mut rd = loop {
-            let typ = ContentType::from(take(&mut flight, 1)[0]);
-            take(&mut flight, 2); // legacy_record_version
-            let fragment = take_u16_prefixed(&mut flight);
-            if typ == ContentType::Handshake {
-                break fragment;
-            }
-        };
+    fn from_flight(flight: &[u8]) -> Self {
+        let messages = handshake_messages(flight);
+        let (_, mut rd) = messages
+            .iter()
+            .find(|(typ, _)| *typ == HandshakeType::ClientHello)
+            .map(|(typ, body)| (typ, body.as_slice()))
+            .unwrap();
 
-        assert_eq!(
-            HandshakeType::from(take(&mut rd, 1)[0]),
-            HandshakeType::ClientHello
-        );
-        take(&mut rd, 3 + 2 + 32); // length, legacy_version, random
+        take(&mut rd, 2 + 32); // legacy_version, random
         let session_id_len = take(&mut rd, 1)[0] as usize;
         take(&mut rd, session_id_len);
         let cipher_suites = u16s(take_u16_prefixed(&mut rd));
         let compression_len = take(&mut rd, 1)[0] as usize;
         take(&mut rd, compression_len);
 
-        let mut list = take_u16_prefixed(&mut rd);
-        let mut extensions = Vec::new();
-        while !list.is_empty() {
-            let typ = u16s(take(&mut list, 2))[0];
-            extensions.push((typ, take_u16_prefixed(&mut list).to_vec()));
-        }
-
         Self {
             cipher_suites,
-            extensions,
+            extensions: extensions(take_u16_prefixed(&mut rd)),
         }
     }
 
@@ -267,6 +397,43 @@ impl ClientHelloView {
         values.retain(|v| is_grease(*v));
         values
     }
+}
+
+/// The type and body of each handshake message in the records of `flight`.
+///
+/// This expects whole messages in each record, and skips anything after the last
+/// one: with the plaintext suite, that is the inner content type of a TLS 1.3 record.
+fn handshake_messages(mut flight: &[u8]) -> Vec<(HandshakeType, Vec<u8>)> {
+    let mut messages = Vec::new();
+    while !flight.is_empty() {
+        let typ = ContentType::from(take(&mut flight, 1)[0]);
+        take(&mut flight, 2); // legacy_record_version
+        let mut fragment = take_u16_prefixed(&mut flight);
+        if !matches!(typ, ContentType::Handshake | ContentType::ApplicationData) {
+            continue;
+        }
+
+        while fragment.len() >= 4 {
+            let typ = HandshakeType::from(fragment[0]);
+            let len = u32::from_be_bytes([0, fragment[1], fragment[2], fragment[3]]) as usize;
+            if fragment.len() < 4 + len {
+                break;
+            }
+            take(&mut fragment, 4);
+            messages.push((typ, take(&mut fragment, len).to_vec()));
+        }
+    }
+    messages
+}
+
+/// The type and body of each extension in `list`.
+fn extensions(mut list: &[u8]) -> Vec<(u16, Vec<u8>)> {
+    let mut extensions = Vec::new();
+    while !list.is_empty() {
+        let typ = u16s(take(&mut list, 2))[0];
+        extensions.push((typ, take_u16_prefixed(&mut list).to_vec()));
+    }
+    extensions
 }
 
 /// One of the sixteen reserved `0x?A?A` values of RFC 8701.

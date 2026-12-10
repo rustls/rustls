@@ -1462,6 +1462,7 @@ fn sample_certificate_request_payload_tls13() -> CertificateRequestPayloadTls13 
             signature_algorithms: Some(vec![SignatureScheme::ECDSA_NISTP256_SHA256]),
             authority_names: Some(vec![DistinguishedName::from(vec![1, 2, 3])]),
             certificate_compression_algorithms: Some(vec![CertificateCompressionAlgorithm::Zlib]),
+            grease: None,
         },
     }
 }
@@ -1481,6 +1482,7 @@ fn sample_new_session_ticket_payload_tls13() -> NewSessionTicketPayloadTls13 {
         ticket: Arc::new(SizedPayload::<u16, _>::from(vec![4, 5, 6])),
         extensions: NewSessionTicketExtensions {
             max_early_data_size: Some(1234),
+            grease: None,
         },
     }
 }

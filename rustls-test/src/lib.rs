@@ -1976,7 +1976,7 @@ mod plaintext {
     use rustls::ConnectionTrafficSecrets;
     use rustls::crypto::cipher::{
         AeadKey, InboundOpaque, Iv, OutboundPlain, RecordDecrypter, RecordEncrypter,
-        Tls13AeadAlgorithm, UnsupportedOperationError, encode_record_header,
+        Tls13AeadAlgorithm, UnsupportedOperationError,
     };
 
     use super::*;
@@ -2014,11 +2014,12 @@ mod plaintext {
             _seq: u64,
             out: &mut Vec<u8>,
         ) -> Result<(), Error> {
-            out.extend_from_slice(&encode_record_header(
-                ContentType::ApplicationData,
-                record.version,
-                record.payload.len() as u16,
-            ));
+            // The content type and TLS 1.3 version go in the record header, rather than
+            // (as TLS 1.3 does) being recovered by decryption, so `Decrypter` can pass
+            // them through.
+            out.push(u8::from(record.typ));
+            out.extend_from_slice(&ProtocolVersion::TLSv1_3.to_array());
+            out.extend_from_slice(&(record.payload.len() as u16).to_be_bytes());
             for ch in record.payload.chunks() {
                 out.extend_from_slice(ch);
             }

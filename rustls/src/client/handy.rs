@@ -295,6 +295,7 @@ mod tests {
                 ticket: Arc::new(SizedPayload::empty()),
                 extensions: NewSessionTicketExtensions {
                     max_early_data_size: None,
+                    grease: None,
                 },
             },
             Tls13ClientSessionInput {

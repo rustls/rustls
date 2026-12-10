@@ -326,6 +326,10 @@ fn test_client_cert_resolve(
     server_config: Arc<ServerConfig>,
     expected_root_hint_subjects: Vec<DistinguishedName>,
 ) {
+    let mut server_config = Arc::unwrap_or_clone(server_config);
+    server_config.grease = false;
+    let server_config = Arc::new(server_config);
+
     for (version, version_provider) in [
         (ProtocolVersion::TLSv1_3, &provider::DEFAULT_TLS13_PROVIDER),
         (ProtocolVersion::TLSv1_2, &provider::DEFAULT_TLS12_PROVIDER),

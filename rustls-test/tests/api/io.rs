@@ -1605,7 +1605,7 @@ fn server_handshake_with_half_rtt_data() {
         .handle_all(&mut Vec::new())
         .unwrap();
     // 2 tickets (in one flight)
-    assert_eq!(server_output.len(), 184);
+    assert_eq!(server_output.len(), 192);
     transfer(&mut server_output, &mut client_input);
     client
         .read_tls(&mut client_input, &mut buf.client_output)
@@ -1664,7 +1664,7 @@ fn check_half_rtt_does_not_work(server_config: ServerConfig) {
     server
         .write(b"0123456789".into(), &mut server_output)
         .unwrap();
-    assert_eq!(server_output.len(), 258);
+    assert_eq!(server_output.len(), 266);
     let lengths = record_lengths(&server_output);
     assert_eq!(lengths[lengths.len() - 2..], [42, 32]);
     transfer(&mut server_output, &mut client_input);

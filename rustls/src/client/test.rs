@@ -113,6 +113,7 @@ fn tls13_client_session_value_roundtrip() {
             ticket: Arc::new(SizedPayload::from(vec![0x11, 0x22, 0x33])),
             extensions: NewSessionTicketExtensions {
                 max_early_data_size: Some(8192),
+                grease: None,
             },
         },
         Tls13ClientSessionInput {
