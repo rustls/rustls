@@ -17,7 +17,7 @@ use crate::common_state::{
 use crate::conn::ConnectionRandoms;
 use crate::conn::kernel::{Direction, KernelContext, KernelState};
 use crate::crypto::hash::Hash;
-use crate::crypto::{ActiveKeyExchange, SharedSecret};
+use crate::crypto::{ActiveKeyExchange, SharedSecret, SupportedKxGroup};
 use crate::enums::{
     AlertDescription, ContentType, HandshakeType, ProtocolVersion, SignatureScheme,
 };
@@ -30,9 +30,9 @@ use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::enums::{ExtensionType, KeyUpdateRequest, NamedGroup};
 use crate::msgs::handshake::{
     CERTIFICATE_MAX_SIZE_LIMIT, CertificatePayloadTls13, ClientExtensions, EchConfigPayload,
-    HandshakeMessagePayload, HandshakePayload, KeyShareEntry, NewSessionTicketPayloadTls13,
-    PresharedKeyBinder, PresharedKeyIdentity, PresharedKeyOffer, ServerExtensions,
-    ServerHelloPayload,
+    HandshakeMessagePayload, HandshakePayload, HelloRetryRequest, KeyShareEntry,
+    NewSessionTicketPayloadTls13, PresharedKeyBinder, PresharedKeyIdentity, PresharedKeyOffer,
+    ServerExtensions, ServerHelloPayload,
 };
 use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist::{self, Retrieved};
@@ -74,7 +74,7 @@ pub(super) fn handle_server_hello(
     suite: &'static Tls13CipherSuite,
     mut transcript: HandshakeHash,
     early_data_key_schedule: Option<KeyScheduleEarly>,
-    our_key_share: Box<dyn ActiveKeyExchange>,
+    our_key_share: KeyShares,
     server_hello_msg: &Message<'_>,
     ech_state: Option<EchState>,
     input: ClientHelloInput,
@@ -108,7 +108,8 @@ pub(super) fn handle_server_hello(
         _ => None,
     };
 
-    let our_key_share = KeyExchangeChoice::new(&config, cx, our_key_share, their_key_share)
+    let our_key_share = our_key_share
+        .take(&config, cx, their_key_share)
         .map_err(|_| {
             cx.common.send_fatal_alert(
                 AlertDescription::IllegalParameter,
@@ -245,25 +246,94 @@ pub(super) fn handle_server_hello(
     }))
 }
 
-enum KeyExchangeChoice {
-    Whole(Box<dyn ActiveKeyExchange>),
-    Component(Box<dyn ActiveKeyExchange>),
+/// The key exchange started for the key share of a `ClientHello`.
+pub(super) struct KeyShares {
+    pub(super) group: &'static dyn SupportedKxGroup,
+    pub(super) share: Box<dyn ActiveKeyExchange>,
 }
 
-impl KeyExchangeChoice {
-    /// Decide between `our_key_share` or `our_key_share.hybrid_component()`
-    /// based on the selection of the server expressed in `their_key_share`.
-    fn new(
-        config: &Arc<ClientConfig>,
-        cx: &mut ClientContext<'_>,
-        our_key_share: Box<dyn ActiveKeyExchange>,
-        their_key_share: &KeyShareEntry,
-    ) -> Result<Self, ()> {
-        if our_key_share.group() == their_key_share.group {
-            return Ok(Self::Whole(our_key_share));
+impl KeyShares {
+    /// Starts a key exchange for the hinted group, or else the most preferred group.
+    pub(super) fn initial(
+        server_name: &ServerName<'_>,
+        config: &ClientConfig,
+    ) -> Result<Self, Error> {
+        let hint_group = match config
+            .resumption
+            .store
+            .kx_hint(server_name)
+        {
+            Some(kx_hint) => config.find_kx_group(kx_hint, ProtocolVersion::TLSv1_3),
+            None => None,
+        };
+
+        Self::single(match hint_group {
+            Some(group) => group,
+            None => config
+                .provider
+                .kx_groups
+                .iter()
+                .copied()
+                .next()
+                .expect("No kx groups configured"),
+        })
+    }
+
+    /// Starts a key exchange for `group` alone.
+    pub(super) fn single(group: &'static dyn SupportedKxGroup) -> Result<Self, Error> {
+        Ok(Self {
+            group,
+            share: group.start()?,
+        })
+    }
+
+    /// Returns the key share entries.
+    pub(super) fn entries(
+        &self,
+        config: &ClientConfig,
+        retryreq: Option<&HelloRetryRequest>,
+    ) -> Vec<KeyShareEntry> {
+        let mut shares = vec![KeyShareEntry::new(self.share.group(), self.share.pub_key())];
+
+        if !retryreq
+            .map(|rr| rr.key_share.is_some())
+            .unwrap_or_default()
+        {
+            // Only for the initial client hello, or a HRR that does not specify a kx group,
+            // see if we can send a second KeyShare for "free".  We only do this if the same
+            // algorithm is also supported separately by our provider for this version
+            // (`find_kx_group` looks that up).
+            if let Some((component_group, component_share)) =
+                self.share
+                    .hybrid_component()
+                    .filter(|(group, _)| {
+                        config
+                            .find_kx_group(*group, ProtocolVersion::TLSv1_3)
+                            .is_some()
+                    })
+            {
+                shares.push(KeyShareEntry::new(component_group, component_share));
+            }
         }
 
-        let (component_group, _) = our_key_share
+        shares
+    }
+
+    /// Decide between `self` or `self.hybrid_component()`
+    /// based on the selection of the server expressed in `their_key_share`.
+    fn take(
+        self,
+        config: &Arc<ClientConfig>,
+        cx: &mut ClientContext<'_>,
+        their_key_share: &KeyShareEntry,
+    ) -> Result<KeyExchangeChoice, ()> {
+        if self.share.group() == their_key_share.group {
+            cx.common.kx_state = KxState::Start(self.group);
+            return Ok(KeyExchangeChoice::Whole(self.share));
+        }
+
+        let (component_group, _) = self
+            .share
             .hybrid_component()
             .ok_or(())?;
 
@@ -278,9 +348,16 @@ impl KeyExchangeChoice {
             .ok_or(())?;
         cx.common.kx_state = KxState::Start(actual_skxg);
 
-        Ok(Self::Component(our_key_share))
+        Ok(KeyExchangeChoice::Component(self.share))
     }
+}
 
+enum KeyExchangeChoice {
+    Whole(Box<dyn ActiveKeyExchange>),
+    Component(Box<dyn ActiveKeyExchange>),
+}
+
+impl KeyExchangeChoice {
     fn complete(self, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
         match self {
             Self::Whole(akx) => akx.complete(peer_pub_key),
@@ -301,35 +378,6 @@ fn validate_server_hello(
     }
 
     Ok(())
-}
-
-pub(super) fn initial_key_share(
-    config: &ClientConfig,
-    server_name: &ServerName<'_>,
-    kx_state: &mut KxState,
-) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-    let hint_group = match config
-        .resumption
-        .store
-        .kx_hint(server_name)
-    {
-        Some(kx_hint) => config.find_kx_group(kx_hint, ProtocolVersion::TLSv1_3),
-        None => None,
-    };
-
-    let group = match hint_group {
-        Some(group) => group,
-        None => config
-            .provider
-            .kx_groups
-            .iter()
-            .copied()
-            .next()
-            .expect("No kx groups configured"),
-    };
-
-    *kx_state = KxState::Start(group);
-    group.start()
 }
 
 /// This implements the horrifying TLS1.3 hack where PSK binders have a
