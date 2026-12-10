@@ -18,7 +18,7 @@ use crate::client::config::AlpnPolicy;
 use crate::common_state::{EarlyDataEvent, Event, Output, OutputEvent, Protocol};
 use crate::conn::{Input, State, StateMachine, VerifySidePeerIdentity};
 use crate::crypto::cipher::{EncodableVersion, Payload};
-use crate::crypto::kx::{KeyExchangeAlgorithm, StartedKeyExchange, SupportedKxGroup};
+use crate::crypto::kx::KeyExchangeAlgorithm;
 use crate::crypto::{CipherSuite, CryptoProvider, rand};
 use crate::enums::{
     ApplicationProtocol, CertificateType, ContentType, HandshakeType, ProtocolVersion,
@@ -29,8 +29,8 @@ use crate::kernel::KernelState;
 use crate::msgs::{
     CertificateStatusRequest, ClientExtensions, ClientExtensionsInput, ClientHelloPayload,
     ClientSessionTicket, ClientTicketRequest, Compression, EncryptedClientHello, ExtensionType,
-    HandshakeMessagePayload, HandshakePayload, HelloRetryRequest, KeyShareEntry, Message,
-    MessagePayload, PskKeyExchangeModes, Random, ServerHelloPayload, ServerNamePayload, SessionId,
+    HandshakeMessagePayload, HandshakePayload, HelloRetryRequest, Message, MessagePayload,
+    PskKeyExchangeModes, Random, ServerHelloPayload, ServerNamePayload, SessionId,
     SupportedEcPointFormats, SupportedProtocolVersions, TransportParameters,
 };
 use crate::sealed::Sealed;
@@ -116,7 +116,7 @@ pub(crate) struct ExpectServerHello {
     //
     // If this is `None` then we do not support early data.
     pub(super) early_data_key_schedule: Option<(KeyScheduleEarlyClient, bool)>,
-    pub(super) offered_key_share: Option<GroupAndKeyShare>,
+    pub(super) offered_key_share: Option<tls13::KeyShares>,
     pub(super) suite: Option<SupportedCipherSuite>,
     pub(super) ech_state: Option<EchState>,
     pub(super) ech_status: EchStatus,
@@ -429,7 +429,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
                     );
                 };
 
-                GroupAndKeyShare::new(skxg)?
+                tls13::KeyShares::single(skxg)?
             }
             _ => offered_key_share,
         };
@@ -582,7 +582,7 @@ impl ClientHelloInput {
             .config
             .supports_version(ProtocolVersion::TLSv1_3, self.protocol)
         {
-            Some(tls13::initial_key_share(&self.config, &self.session_key)?)
+            Some(tls13::KeyShares::initial(&self.session_key, &self.config)?)
         } else {
             None
         };
@@ -616,7 +616,7 @@ impl ClientHelloInput {
 fn emit_client_hello_for_retry(
     mut transcript_buffer: HandshakeHashBuffer,
     retryreq: Option<&HelloRetryRequest>,
-    key_share: Option<GroupAndKeyShare>,
+    key_share: Option<tls13::KeyShares>,
     extra_exts: ClientExtensionsInput,
     suite: Option<SupportedCipherSuite>,
     mut input: ClientHelloInput,
@@ -718,27 +718,9 @@ fn emit_client_hello_for_retry(
         (None, false) => None,
     };
 
-    if let Some(GroupAndKeyShare { share, .. }) = &key_share {
+    if let Some(key_share) = &key_share {
         debug_assert!(supported_versions.tls13);
-        let mut shares = vec![KeyShareEntry::new(share.group(), share.pub_key())];
-
-        if !retryreq
-            .map(|rr| rr.key_share.is_some())
-            .unwrap_or_default()
-        {
-            // Only for the initial client hello, or a HRR that does not specify a kx group,
-            // see if we can send a second KeyShare for "free".  We only do this if the same
-            // algorithm is also supported separately by our provider for this version
-            // (via `component_separately_supported`).
-            if let Some((hybrid, _)) =
-                share.as_hybrid_checked(&config.provider().kx_groups, ProtocolVersion::TLSv1_3)
-            {
-                let (component_group, component_share) = hybrid.component();
-                shares.push(KeyShareEntry::new(component_group, component_share));
-            }
-        }
-
-        exts.key_shares = Some(shares);
+        exts.key_shares = Some(key_share.entries(config, retryreq));
     }
 
     if let Some(cookie) = retryreq.and_then(|hrr| hrr.cookie.as_ref()) {
@@ -1012,20 +994,6 @@ fn emit_client_hello_for_retry(
         next.done_retry = retryreq.is_some();
         ClientState::ServerHello(next)
     })
-}
-
-pub(super) struct GroupAndKeyShare {
-    pub(super) group: &'static dyn SupportedKxGroup,
-    pub(super) share: StartedKeyExchange,
-}
-
-impl GroupAndKeyShare {
-    pub(super) fn new(group: &'static dyn SupportedKxGroup) -> Result<Self, Error> {
-        Ok(Self {
-            group,
-            share: group.start()?,
-        })
-    }
 }
 
 /// Prepares `exts` with TLS 1.2 or TLS 1.3 session resumption.
