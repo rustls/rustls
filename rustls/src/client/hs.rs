@@ -17,9 +17,9 @@ use crate::client::client_conn::ClientConnectionData;
 use crate::client::common::ClientHelloDetails;
 use crate::client::ech::EchState;
 use crate::client::{ClientConfig, EchMode, EchStatus, tls13};
-use crate::common_state::{CommonState, HandshakeKind, KxState, State};
+use crate::common_state::{CommonState, HandshakeKind, State};
 use crate::conn::ConnectionRandoms;
-use crate::crypto::{ActiveKeyExchange, KeyExchangeAlgorithm};
+use crate::crypto::KeyExchangeAlgorithm;
 use crate::enums::{
     AlertDescription, CertificateType, CipherSuite, ContentType, HandshakeType, ProtocolVersion,
 };
@@ -31,7 +31,7 @@ use crate::msgs::enums::{Compression, ExtensionType};
 use crate::msgs::handshake::{
     CertificateStatusRequest, ClientExtensions, ClientExtensionsInput, ClientHelloPayload,
     ClientSessionTicket, ClientTicketRequest, EncryptedClientHello, HandshakeMessagePayload,
-    HandshakePayload, HelloRetryRequest, KeyShareEntry, ProtocolName, PskKeyExchangeModes, Random,
+    HandshakePayload, HelloRetryRequest, ProtocolName, PskKeyExchangeModes, Random,
     ServerNamePayload, SessionId, SupportedEcPointFormats, SupportedProtocolVersions,
     TransportParameters,
 };
@@ -56,7 +56,7 @@ struct ExpectServerHello {
     //
     // If this is `None` then we do not support early data.
     early_data_key_schedule: Option<KeyScheduleEarly>,
-    offered_key_share: Option<Box<dyn ActiveKeyExchange>>,
+    offered_key_share: Option<tls13::KeyShares>,
     suite: Option<SupportedCipherSuite>,
     ech_state: Option<EchState>,
 }
@@ -154,11 +154,7 @@ impl ClientHelloInput {
         }
 
         let key_share = if self.config.needs_key_share() {
-            Some(tls13::initial_key_share(
-                &self.config,
-                &self.server_name,
-                &mut cx.common.kx_state,
-            )?)
+            Some(tls13::KeyShares::initial(&self.server_name, &self.config)?)
         } else {
             None
         };
@@ -191,7 +187,7 @@ impl ClientHelloInput {
 fn emit_client_hello_for_retry(
     mut transcript_buffer: HandshakeHashBuffer,
     retryreq: Option<&HelloRetryRequest>,
-    key_share: Option<Box<dyn ActiveKeyExchange>>,
+    key_share: Option<tls13::KeyShares>,
     extra_exts: ClientExtensionsInput<'static>,
     suite: Option<SupportedCipherSuite>,
     mut input: ClientHelloInput,
@@ -288,30 +284,7 @@ fn emit_client_hello_for_retry(
 
     if let Some(key_share) = &key_share {
         debug_assert!(supported_versions.tls13);
-        let mut shares = vec![KeyShareEntry::new(key_share.group(), key_share.pub_key())];
-
-        if !retryreq
-            .map(|rr| rr.key_share.is_some())
-            .unwrap_or_default()
-        {
-            // Only for the initial client hello, or a HRR that does not specify a kx group,
-            // see if we can send a second KeyShare for "free".  We only do this if the same
-            // algorithm is also supported separately by our provider for this version
-            // (`find_kx_group` looks that up).
-            if let Some((component_group, component_share)) =
-                key_share
-                    .hybrid_component()
-                    .filter(|(group, _)| {
-                        config
-                            .find_kx_group(*group, ProtocolVersion::TLSv1_3)
-                            .is_some()
-                    })
-            {
-                shares.push(KeyShareEntry::new(component_group, component_share));
-            }
-        }
-
-        exts.key_shares = Some(shares);
+        exts.key_shares = Some(key_share.entries(config, retryreq));
     }
 
     if let Some(cookie) = retryreq.and_then(|hrr| hrr.cookie.as_ref()) {
@@ -888,13 +861,14 @@ impl ExpectServerHelloOrHelloRetryRequest {
 
         if let (None, Some(req_group)) = (&hrr.cookie, hrr.key_share) {
             let offered_hybrid = offered_key_share
+                .share
                 .hybrid_component()
                 .and_then(|(group_name, _)| {
                     config.find_kx_group(group_name, ProtocolVersion::TLSv1_3)
                 })
                 .map(|skxg| skxg.name());
 
-            if req_group == offered_key_share.group() || Some(req_group) == offered_hybrid {
+            if req_group == offered_key_share.share.group() || Some(req_group) == offered_hybrid {
                 return Err({
                     cx.common.send_fatal_alert(
                         AlertDescription::IllegalParameter,
@@ -1021,7 +995,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
         }
 
         let key_share = match hrr.key_share {
-            Some(group) if group != offered_key_share.group() => {
+            Some(group) if group != offered_key_share.share.group() => {
                 let Some(skxg) = config.find_kx_group(group, ProtocolVersion::TLSv1_3) else {
                     return Err(cx.common.send_fatal_alert(
                         AlertDescription::IllegalParameter,
@@ -1029,8 +1003,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
                     ));
                 };
 
-                cx.common.kx_state = KxState::Start(skxg);
-                skxg.start()?
+                tls13::KeyShares::single(skxg)?
             }
             _ => offered_key_share,
         };
