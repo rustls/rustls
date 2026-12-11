@@ -6,6 +6,8 @@ use core::{fmt, mem};
 #[cfg(feature = "std")]
 use std::io::{self, Read};
 
+use zeroize::Zeroize;
+
 use super::private::SideOutput;
 use super::send::{SendOutput, SendPath};
 #[cfg(feature = "std")]
@@ -927,6 +929,36 @@ pub struct VecInput {
 }
 
 impl VecInput {
+    /// Returns `true` if the buffer holds no received bytes.
+    ///
+    /// This includes bytes of incomplete records and handshake messages that
+    /// have been read but not yet processed.
+    pub fn is_empty(&self) -> bool {
+        self.used == 0
+    }
+
+    /// Release the memory held by this buffer, if it holds no received bytes.
+    ///
+    /// This is intended for connections that may be idle for a long time:
+    /// call it once [`Connection::read_tls()`][super::Connection::read_tls()]
+    /// has processed everything that was read, and the buffer's memory is
+    /// returned to the allocator until more data is read into it.
+    ///
+    /// Records are decrypted in place, so the buffer may contain plaintext
+    /// from previously received records. It is zeroed before it is released.
+    ///
+    /// Returns `false`, and leaves the buffer untouched, if it still holds
+    /// received bytes (see [`VecInput::is_empty()`]).
+    pub fn release_if_empty(&mut self) -> bool {
+        if !self.is_empty() {
+            return false;
+        }
+
+        self.buf.zeroize();
+        self.buf = Vec::new();
+        true
+    }
+
     /// Discard `taken` bytes from the start of our buffer.
     pub(crate) fn discard(&mut self, taken: usize) {
         if taken < self.used {
@@ -1260,6 +1292,30 @@ mod tests {
             record_layer.decrypt_incoming(record(&mut [0x00; 16])),
             Err(Error::DecryptError)
         ));
+    }
+
+    #[test]
+    fn vec_input_release_if_empty() {
+        let mut input = VecInput::default();
+        assert!(input.is_empty());
+        assert!(input.release_if_empty());
+
+        assert_eq!(input.read(&mut &b"hello"[..]).unwrap(), 5);
+        assert!(!input.is_empty());
+        assert!(!input.release_if_empty());
+        assert_eq!(input.filled_mut(), b"hello");
+
+        input.discard(2);
+        assert!(!input.release_if_empty());
+        assert_eq!(input.filled_mut(), b"llo");
+
+        input.discard(3);
+        assert!(input.is_empty());
+        assert!(input.release_if_empty());
+        assert_eq!(input.buf.capacity(), 0);
+
+        assert_eq!(input.read(&mut &b"world"[..]).unwrap(), 5);
+        assert_eq!(input.filled_mut(), b"world");
     }
 
     #[test]

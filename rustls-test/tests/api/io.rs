@@ -121,6 +121,63 @@ fn both_data_sent() {
 }
 
 #[test]
+fn vec_input_release_if_empty() {
+    for (client_config, server_config, _) in MultiTest::new(provider::DEFAULT_PROVIDER) {
+        let (mut client, mut server, mut buf) =
+            make_pair_for_arc_configs(&client_config, &server_config);
+        buf.handshake(&mut client, &mut server);
+        transfer(&mut buf.client_output, &mut buf.server_input);
+        server
+            .read_tls(&mut buf.server_input, &mut buf.server_output)
+            .handle_all(&mut Vec::new())
+            .unwrap();
+        assert!(buf.server_input.is_empty());
+
+        // An incomplete record is retained.
+        client
+            .write(b"hello".into(), &mut buf.client_output)
+            .unwrap();
+        let record = mem::take(&mut buf.client_output);
+        let (first, rest) = record.split_at(3);
+        let mut server_received = Vec::new();
+        buf.server_input
+            .read(&mut &first[..])
+            .unwrap();
+        server
+            .read_tls(&mut buf.server_input, &mut buf.server_output)
+            .handle_all(&mut server_received)
+            .unwrap();
+        assert!(server_received.is_empty());
+        assert!(!buf.server_input.is_empty());
+        assert!(!buf.server_input.release_if_empty());
+
+        buf.server_input
+            .read(&mut &rest[..])
+            .unwrap();
+        server
+            .read_tls(&mut buf.server_input, &mut buf.server_output)
+            .handle_all(&mut server_received)
+            .unwrap();
+        assert_eq!(&server_received, b"hello");
+
+        // Once everything is processed, the buffer can be released ...
+        assert!(buf.server_input.is_empty());
+        assert!(buf.server_input.release_if_empty());
+
+        // ... and used again afterwards.
+        client
+            .write(b" world".into(), &mut buf.client_output)
+            .unwrap();
+        transfer(&mut buf.client_output, &mut buf.server_input);
+        server
+            .read_tls(&mut buf.server_input, &mut buf.server_output)
+            .handle_all(&mut server_received)
+            .unwrap();
+        assert_eq!(&server_received, b"hello world");
+    }
+}
+
+#[test]
 fn client_detects_broken_write_impl() {
     // see https://github.com/rustls/rustls/issues/2316
     let (mut client, _, mut buf) = make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
