@@ -9722,6 +9722,47 @@ fn test_default_key_shares_with_only_post_quantum_groups() {
     );
 }
 
+#[cfg(feature = "aws_lc_rs")]
+#[test]
+fn test_default_key_shares_with_several_hybrid_groups() {
+    if !provider_is_aws_lc_rs() {
+        return;
+    }
+
+    check_key_shares(
+        &PostQuantumAndClassical,
+        &[
+            rustls::crypto::aws_lc_rs::kx_group::SECP384R1MLKEM1024,
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            provider::kx_group::SECP384R1,
+        ],
+        &[provider::kx_group::SECP384R1],
+        &[NamedGroup::secp384r1MLKEM1024, NamedGroup::secp384r1],
+        NamedGroup::secp384r1,
+        HandshakeKind::Full,
+    );
+}
+
+#[cfg(feature = "aws_lc_rs")]
+#[test]
+fn test_default_key_shares_with_classical_group_before_hybrid() {
+    if !provider_is_aws_lc_rs() {
+        return;
+    }
+
+    check_key_shares(
+        &PostQuantumAndClassical,
+        &[
+            provider::kx_group::SECP384R1,
+            rustls::crypto::aws_lc_rs::kx_group::SECP384R1MLKEM1024,
+        ],
+        &[rustls::crypto::aws_lc_rs::kx_group::SECP384R1MLKEM1024],
+        &[NamedGroup::secp384r1, NamedGroup::secp384r1MLKEM1024],
+        NamedGroup::secp384r1MLKEM1024,
+        HandshakeKind::Full,
+    );
+}
+
 #[test]
 fn test_client_sends_selected_key_shares() {
     static KEY_SHARE_SELECTOR: MockKeyShareSelector = MockKeyShareSelector {
