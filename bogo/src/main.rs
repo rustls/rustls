@@ -1196,10 +1196,9 @@ fn handle_err(opts: &Options, err: Error) -> ! {
             quit(":UNSUPPORTED_CERTIFICATE:")
         }
         Error::PeerIncompatible(_) => quit(":INCOMPATIBLE:"),
-        Error::PeerMisbehaved(
-            PeerMisbehaved::MissingPskExtensionInSecondClientHello
-            | PeerMisbehaved::MissingPskModesExtension,
-        ) => quit(":MISSING_EXTENSION:"),
+        Error::PeerMisbehaved(PeerMisbehaved::MissingPskModesExtension) => {
+            quit(":MISSING_EXTENSION:")
+        }
         Error::PeerMisbehaved(PeerMisbehaved::TooMuchEarlyDataReceived) => {
             quit(":TOO_MUCH_READ_EARLY_DATA:")
         }
