@@ -10,7 +10,7 @@ use super::config::{CipherSuiteSelector, OfferedKxGroup, VersionSuiteSelector};
 use super::{AlpnPolicy, ClientHello, ServerConfig};
 use crate::SupportedCipherSuite;
 use crate::common_state::{Event, Output, OutputEvent, Protocol};
-use crate::conn::{ConnectionRandoms, Input, State, VerifySidePeerIdentity};
+use crate::conn::{ConnectionRandoms, Input, SignSideHandshake, State, VerifySidePeerIdentity};
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::{KeyExchangeAlgorithm, NamedGroup, SupportedKxGroup};
 use crate::crypto::{CipherSuite, CryptoProvider, SelectedCredential, SignatureScheme};
@@ -46,6 +46,9 @@ pub(crate) enum ServerState {
     /// Processing the received ClientHello.
     ClientHello(Box<ExpectClientHello>),
 
+    /// Producing the signature over the handshake.
+    SignHandshake(Box<dyn SignSideHandshake<ServerSide>>),
+
     /// Verifying the client's present certificate chain.
     VerifyClientIdentity(Box<dyn VerifySidePeerIdentity<ServerSide>>),
 
@@ -68,7 +71,7 @@ impl crate::conn::StateMachine for ServerState {
     fn handle<'m>(self, input: Input<'m>, output: &mut dyn Output<'m>) -> Result<Self, Error> {
         match self {
             Self::ReadClientHello(r) => r.handle(input, output),
-            Self::ChooseConfig(_) | Self::VerifyClientIdentity(_) => {
+            Self::ChooseConfig(_) | Self::SignHandshake(_) | Self::VerifyClientIdentity(_) => {
                 Err(Error::Unreachable("state cannot process a message"))
             }
             Self::ClientHello(e) => e.handle(input, output),
@@ -78,11 +81,18 @@ impl crate::conn::StateMachine for ServerState {
     }
 
     fn wants_input(&self) -> bool {
-        !matches!(self, Self::ChooseConfig(_) | Self::VerifyClientIdentity(_))
+        !matches!(
+            self,
+            Self::ChooseConfig(_) | Self::SignHandshake(_) | Self::VerifyClientIdentity(_)
+        )
     }
 
     fn handle_without_input(self, output: &mut dyn Output<'_>) -> Result<Self, Error> {
         match self {
+            Self::SignHandshake(mut sign) => {
+                let signature = sign.sign_with_config()?;
+                sign.continue_with(signature, output)
+            }
             Self::VerifyClientIdentity(vci) => {
                 let verified = vci.verify_with_config()?;
                 vci.continue_with(verified, output)

@@ -9,7 +9,7 @@ pub use crate::common_state::Side;
 use crate::common_state::{ConnectionOutputs, Protocol};
 use crate::conn::{
     Accepted, ClientNext, Connection, MessageIter, MessageIterMode, ServerNext, SideData,
-    Transport, VerifyPeerIdentity, sealed,
+    SignHandshake, Transport, VerifyPeerIdentity, sealed,
 };
 use crate::crypto::cipher::{AeadKey, Iv, Payload};
 use crate::crypto::tls13::{Hkdf, HkdfExpander, Label, OkmBlock};
@@ -101,6 +101,13 @@ pub enum ServerHandshake {
     /// [`Accepted::client_hello()`] and providing it to [`Accepted::choose_config()`].
     Accepted(Accepted<Quic>),
 
+    /// The handshake signature must be produced.
+    ///
+    /// This happens in each full handshake, and never in a resumed one.
+    ///
+    /// See [`SignHandshake<ServerSide, Quic>`] for how to proceed.
+    SignHandshake(SignHandshake<ServerSide, Quic>),
+
     /// The client's presented identity must be verified.
     ///
     /// See [`VerifyPeerIdentity<ServerSide, Quic>`] for how to proceed.
@@ -139,6 +146,8 @@ impl FromConn<ServerSide> for ServerHandshake {
             ServerNext::NeedsInput(conn) => Self::NeedsInput(NeedsInput(conn)),
 
             ServerNext::ChooseConfig(accepted) => Self::Accepted(accepted),
+
+            ServerNext::SignHandshake(sign) => Self::SignHandshake(sign),
 
             ServerNext::VerifyClientIdentity(verify) => Self::VerifyClientIdentity(verify),
 
