@@ -193,29 +193,14 @@ mod client_hello {
                 .early_data_request
                 .is_some();
 
-            if let Some(prior) = &self.previous_hello {
-                // EarlyData extension is illegal in second ClientHello
-                if early_data_requested {
-                    return Err({
-                        cx.common.send_fatal_alert(
-                            AlertDescription::IllegalParameter,
-                            PeerMisbehaved::EarlyDataAttemptedInSecondClientHello,
-                        )
-                    });
-                }
-
-                // RFC 9846 section 4.2.2 allows the second ClientHello to update a PreSharedKey
-                // offer (binders, incompatible PSKs), but not to withdraw it altogether
-                if prior.offered_psk
-                    && client_hello
-                        .preshared_key_offer
-                        .is_none()
-                {
-                    return Err(cx.common.send_fatal_alert(
-                        AlertDescription::MissingExtension,
-                        PeerMisbehaved::MissingPskExtensionInSecondClientHello,
-                    ));
-                }
+            // EarlyData extension is illegal in second ClientHello
+            if self.previous_hello.is_some() && early_data_requested {
+                return Err({
+                    cx.common.send_fatal_alert(
+                        AlertDescription::IllegalParameter,
+                        PeerMisbehaved::EarlyDataAttemptedInSecondClientHello,
+                    )
+                });
             }
 
             // See if there is a KeyShare for the selected kx group.
@@ -254,9 +239,6 @@ mod client_hello {
                     #[cfg(feature = "tls12")]
                     using_ems: false,
                     previous_hello: Some(PreviousClientHello {
-                        offered_psk: client_hello
-                            .preshared_key_offer
-                            .is_some(),
                         suite: self.suite.common.suite,
                     }),
                     send_tickets: self.send_tickets,

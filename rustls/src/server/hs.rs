@@ -688,7 +688,6 @@ impl ExpectClientHello {
 }
 
 pub(super) struct PreviousClientHello {
-    pub(super) offered_psk: bool,
     pub(super) suite: CipherSuite,
 }
 
