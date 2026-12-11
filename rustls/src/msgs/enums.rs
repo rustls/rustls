@@ -286,6 +286,7 @@ impl NamedGroup {
                 | Self::MLKEM1024
                 | Self::secp256r1MLKEM768
                 | Self::X25519MLKEM768
+                | Self::secp384r1MLKEM1024
         )
     }
 
@@ -497,6 +498,7 @@ pub(crate) mod tests {
             NamedGroup::MLKEM768,
             NamedGroup::X25519MLKEM768,
             NamedGroup::secp256r1MLKEM768,
+            NamedGroup::secp384r1MLKEM1024,
         ] {
             assert!(group.post_quantum_secure(), "{group:?}");
         }
