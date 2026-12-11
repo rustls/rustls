@@ -499,6 +499,26 @@ fn test_server_selector() {
     }
 }
 
+#[test]
+fn test_hybrid_server_selector() {
+    let client_groups = &[NamedGroup::X25519, NamedGroup::X25519MLKEM768];
+    let server_groups = &[NamedGroup::X25519MLKEM768, NamedGroup::X25519];
+    check(
+        &PreferClientOrder,
+        client_groups,
+        server_groups,
+        NamedGroup::X25519,
+        HandshakeKind::Full,
+    );
+    check(
+        &PreferServerOrder,
+        client_groups,
+        server_groups,
+        NamedGroup::X25519MLKEM768,
+        HandshakeKind::FullWithHelloRetryRequest,
+    );
+}
+
 fn check(
     selector: &'static dyn KeyExchangeSelector,
     client_groups: &[NamedGroup],
@@ -520,12 +540,14 @@ fn check(
     let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
     buf.handshake_until_error(&mut client, &mut server)
         .unwrap();
-    assert_eq!(
-        client
-            .negotiated_key_exchange_group()
-            .map(|kxg| kxg.name()),
-        Some(expected_group)
-    );
+    assert_eq!(client.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+    assert_eq!(server.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+    for (side, group) in [
+        ("client", client.negotiated_key_exchange_group()),
+        ("server", server.negotiated_key_exchange_group()),
+    ] {
+        assert_eq!(group.map(|kxg| kxg.name()), Some(expected_group), "{side}");
+    }
     assert_eq!(client.handshake_kind(), Some(expected_hs_kind));
     assert_eq!(server.handshake_kind(), Some(expected_hs_kind));
 }
