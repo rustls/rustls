@@ -25,10 +25,10 @@ use crate::enums::{
 use crate::error::{ApiMisuse, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
 use crate::msgs::{
-    CERTIFICATE_MAX_SIZE_LIMIT, CertificatePayloadTls13, Codec, HandshakeMessagePayload,
-    HandshakePayload, KeyUpdateRequest, MAX_TICKET_LIFETIME, Message, MessagePayload,
-    NewSessionTicketPayloadTls13, PresharedKeyIdentity, Reader, ServerTicketRequestHint,
-    SizedPayload,
+    CERTIFICATE_MAX_SIZE_LIMIT, CertificatePayloadTls13, Codec, ExtensionType,
+    HandshakeMessagePayload, HandshakePayload, KeyUpdateRequest, MAX_TICKET_LIFETIME, Message,
+    MessagePayload, NewSessionTicketPayloadTls13, PresharedKeyIdentity, Reader,
+    ServerTicketRequestHint, SizedPayload,
 };
 use crate::server::ServerSide;
 use crate::suites::PartiallyExtractedSecrets;
@@ -53,7 +53,7 @@ mod client_hello {
     use crate::conn::Exporter;
     use crate::crypto::cipher::{EncodableVersion, Payload};
     use crate::crypto::kx::SupportedKxGroup;
-    use crate::crypto::{SelectedCredential, Signer};
+    use crate::crypto::{SelectedCredential, SignatureScheme, Signer};
     use crate::enums::ApplicationProtocol;
     use crate::msgs::{
         CertificatePayloadTls13, CertificateRequestExtensions, CertificateRequestPayloadTls13,
@@ -910,14 +910,23 @@ mod client_hello {
             return Ok(false);
         }
 
+        let mut signature_algorithms = config
+            .verifier
+            .supported_verify_schemes();
+        let mut grease = None;
+        if config.grease {
+            let [extension, scheme] = rand::grease_values(config.provider.secure_random)?;
+            grease = Some(ExtensionType::from(extension));
+            // An empty list stays empty, rather than offering nothing usable.
+            if !signature_algorithms.is_empty() {
+                signature_algorithms.insert(0, SignatureScheme::from(scheme));
+            }
+        }
+
         let cr = CertificateRequestPayloadTls13 {
             context: SizedPayload::from(Payload::Borrowed(&[])),
             extensions: CertificateRequestExtensions {
-                signature_algorithms: Some(
-                    config
-                        .verifier
-                        .supported_verify_schemes(),
-                ),
+                signature_algorithms: Some(signature_algorithms),
                 authority_names: match config
                     .verifier
                     .root_hint_subjects()
@@ -935,6 +944,7 @@ mod client_hello {
                             .collect(),
                     ),
                 },
+                grease,
             },
         };
 
@@ -1611,6 +1621,11 @@ impl ExpectFinished {
         };
 
         let mut payload = NewSessionTicketPayloadTls13::new(lifetime, age_add, nonce, ticket);
+
+        if config.grease {
+            let [extension] = rand::grease_values(secure_random)?;
+            payload.extensions.grease = Some(ExtensionType::from(extension));
+        }
 
         if config.max_early_data_size > 0 {
             if ticketer.is_none() {

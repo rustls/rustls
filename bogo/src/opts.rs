@@ -23,6 +23,7 @@ pub(crate) struct Options {
     pub(crate) ech_config_list: Option<EchConfigListBytes<'static>>,
     pub(crate) enable_early_data: bool,
     pub(crate) enable_ech_grease: bool,
+    pub(crate) enable_grease: bool,
     pub(crate) expect_accept_early_data: bool,
     pub(crate) expect_curve_id: Option<NamedGroup>,
     pub(crate) expect_peer_cert_type: Option<CertificateType>,
@@ -117,6 +118,7 @@ impl Options {
             ech_config_list: None,
             enable_early_data: false,
             enable_ech_grease: false,
+            enable_grease: false,
             expect_accept_early_data: false,
             expect_curve_id: None,
             expect_peer_cert_type: None,
@@ -683,6 +685,9 @@ impl Options {
             "-enable-ech-grease" => {
                 self.enable_ech_grease = true;
             }
+            "-enable-grease" => {
+                self.enable_grease = true;
+            }
             "-reject-unusable-ech-config" => {
                 self.reject_unusable_ech_config = true;
             }
@@ -751,7 +756,6 @@ impl Options {
             | "-dtls"
             | "-enable-channel-id"
             | "-enable-client-custom-extension"
-            | "-enable-grease"
             | "-enable-server-custom-extension"
             | "-expect-channel-id"
             | "-expect-cipher-aes"

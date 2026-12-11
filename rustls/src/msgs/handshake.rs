@@ -283,6 +283,8 @@ impl TlsListElement for KeyShareEntry {
 pub(crate) struct SupportedProtocolVersions {
     pub(crate) tls13: bool,
     pub(crate) tls12: bool,
+    /// An RFC 8701 GREASE version sent first (client only; never set when read).
+    pub(crate) grease: Option<ProtocolVersion>,
 }
 
 impl SupportedProtocolVersions {
@@ -305,6 +307,9 @@ impl SupportedProtocolVersions {
 impl Codec<'_> for SupportedProtocolVersions {
     fn encode(&self, bytes: &mut Vec<u8>) {
         let inner = LengthPrefixedBuffer::new(Self::LIST_LENGTH, bytes);
+        if let Some(grease) = self.grease {
+            grease.encode(inner.buf);
+        }
         if self.tls13 {
             ProtocolVersion::TLSv1_3.encode(inner.buf);
         }
@@ -325,7 +330,11 @@ impl Codec<'_> for SupportedProtocolVersions {
             };
         }
 
-        Ok(Self { tls13, tls12 })
+        Ok(Self {
+            tls13,
+            tls12,
+            grease: None,
+        })
     }
 }
 
@@ -1112,6 +1121,9 @@ extension_struct! {
 
         ExtensionType::CompressCertificate =>
             pub(crate) certificate_compression_algorithms: Option<Vec<CertificateCompressionAlgorithm>>,
+    } + {
+        /// An RFC 8701 GREASE extension sent first, with an empty body.
+        pub(crate) grease: Option<ExtensionType>,
     }
 }
 
@@ -1135,6 +1147,11 @@ impl CertificateRequestExtensions {
 impl Codec<'_> for CertificateRequestExtensions {
     fn encode(&self, bytes: &mut Vec<u8>) {
         let extensions = LengthPrefixedBuffer::new(ListLength::U16, bytes);
+
+        if let Some(typ) = self.grease {
+            typ.encode(extensions.buf);
+            0u16.encode(extensions.buf);
+        }
 
         for ext in Self::ALL_EXTENSIONS {
             self.encode_one(*ext, extensions.buf);
@@ -1236,12 +1253,20 @@ extension_struct! {
     pub(crate) struct NewSessionTicketExtensions {
         ExtensionType::EarlyData =>
             pub(crate) max_early_data_size: Option<u32>,
+    } + {
+        /// An RFC 8701 GREASE extension sent first, with an empty body.
+        pub(crate) grease: Option<ExtensionType>,
     }
 }
 
 impl Codec<'_> for NewSessionTicketExtensions {
     fn encode(&self, bytes: &mut Vec<u8>) {
         let extensions = LengthPrefixedBuffer::new(ListLength::U16, bytes);
+
+        if let Some(typ) = self.grease {
+            typ.encode(extensions.buf);
+            0u16.encode(extensions.buf);
+        }
 
         for ext in Self::ALL_EXTENSIONS {
             self.encode_one(*ext, extensions.buf);

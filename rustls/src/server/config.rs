@@ -193,6 +193,21 @@ pub struct ServerConfig {
     /// counts.
     pub send_tls13_tickets: Tls13Tickets,
 
+    /// Whether to send [RFC 8701] GREASE values in TLS 1.3.
+    ///
+    /// GREASE values are reserved code points that peers must ignore. Sending
+    /// them helps keep clients tolerant of values they don't know, so that new
+    /// extensions and signature schemes can be deployed in the future.
+    ///
+    /// When enabled, each NewSessionTicket carries a GREASE extension, and a
+    /// CertificateRequest carries a GREASE extension and a GREASE scheme in
+    /// `signature_algorithms`. The values are chosen at random for every message.
+    ///
+    /// The default is `true`.
+    ///
+    /// [RFC 8701]: https://www.rfc-editor.org/info/rfc8701
+    pub grease: bool,
+
     /// If set to `true`, requires the client to support the extended
     /// master secret extraction method defined in [RFC 7627].
     ///
@@ -822,6 +837,7 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             max_early_data_size: 0,
             send_half_rtt_data: false,
             send_tls13_tickets: Tls13Tickets::default(),
+            grease: true,
             require_ems,
             time_provider: self.time_provider,
             cert_compressors: compress::default_cert_compressors().to_vec(),

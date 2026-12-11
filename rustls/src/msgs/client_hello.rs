@@ -246,6 +246,14 @@ extension_struct! {
 
         /// Extensions that must appear contiguously.
         pub(crate) contiguous_extensions: Vec<ExtensionType>,
+
+        /// An RFC 8701 GREASE extension sent first, with an empty body.
+        pub(crate) grease_first: Option<ExtensionType>,
+
+        /// An RFC 8701 GREASE extension sent after the randomly ordered
+        /// extensions (before contiguous, ECH and PSK extensions), with a
+        /// one-byte body.
+        pub(crate) grease_last: Option<ExtensionType>,
     }
 }
 
@@ -277,6 +285,8 @@ impl ClientExtensions<'_> {
             encrypted_client_hello_outer,
             order_seed,
             contiguous_extensions,
+            grease_first,
+            grease_last,
         } = self;
         ClientExtensions {
             server_name: server_name.map(|x| x.into_owned()),
@@ -308,6 +318,8 @@ impl ClientExtensions<'_> {
             encrypted_client_hello_outer,
             order_seed,
             contiguous_extensions,
+            grease_first,
+            grease_last,
         }
     }
 
@@ -369,13 +381,42 @@ impl<'a> Codec<'a> for ClientExtensions<'a> {
     fn encode(&self, bytes: &mut Vec<u8>) {
         let order = self.used_extensions_in_encoding_order();
 
-        if order.is_empty() {
+        if order.is_empty() && self.grease_first.is_none() && self.grease_last.is_none() {
             return;
         }
 
         let body = LengthPrefixedBuffer::new(ListLength::U16, bytes);
-        for item in order {
-            self.encode_one(item, body.buf);
+        if let Some(typ) = self.grease_first {
+            typ.encode(body.buf);
+            0u16.encode(body.buf);
+        }
+
+        // The trailing GREASE extension precedes the extensions with a fixed position.
+        // Placing it before the contiguous extensions keeps it at the same position in
+        // an ECH inner hello, whether those extensions are sent or compressed into
+        // `ech_outer_extensions`.
+        let tail = order
+            .iter()
+            .position(|ext| {
+                self.contiguous_extensions.contains(ext)
+                    || matches!(
+                        *ext,
+                        ExtensionType::EncryptedClientHelloOuterExtensions
+                            | ExtensionType::EncryptedClientHello
+                            | ExtensionType::PreSharedKey
+                    )
+            })
+            .unwrap_or(order.len());
+        for item in &order[..tail] {
+            self.encode_one(*item, body.buf);
+        }
+        if let Some(typ) = self.grease_last {
+            typ.encode(body.buf);
+            1u16.encode(body.buf);
+            0u8.encode(body.buf);
+        }
+        for item in &order[tail..] {
+            self.encode_one(*item, body.buf);
         }
     }
 

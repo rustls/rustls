@@ -113,6 +113,7 @@ fn tls13_client_session_value_roundtrip() {
             ticket: Arc::new(SizedPayload::from(vec![0x11, 0x22, 0x33])),
             extensions: NewSessionTicketExtensions {
                 max_early_data_size: Some(8192),
+                grease: None,
             },
         },
         Tls13ClientSessionInput {
@@ -1582,12 +1583,13 @@ impl KeyLog for FakeServerCrypto {
 // invalid with fips, as we can't offer X25519 separately
 #[test]
 fn hybrid_kx_component_share_offered_if_supported_separately() {
-    let ch = client_hello_sent_for_config(
-        ClientConfig::builder(Arc::new(HYBRID_PROVIDER.clone()))
+    let ch = client_hello_sent_for_config(ClientConfig {
+        grease: false,
+        ..ClientConfig::builder(Arc::new(HYBRID_PROVIDER.clone()))
             .with_root_certificates(roots())
             .with_no_client_auth()
-            .unwrap(),
-    )
+            .unwrap()
+    })
     .unwrap();
 
     let key_shares = ch
@@ -1606,12 +1608,13 @@ fn hybrid_kx_component_share_not_offered_unless_supported_separately() {
         kx_groups: Cow::Owned(vec![FAKE_HYBRID as _]),
         ..HYBRID_PROVIDER
     };
-    let ch = client_hello_sent_for_config(
-        ClientConfig::builder(provider.into())
+    let ch = client_hello_sent_for_config(ClientConfig {
+        grease: false,
+        ..ClientConfig::builder(provider.into())
             .with_root_certificates(roots())
             .with_no_client_auth()
-            .unwrap(),
-    )
+            .unwrap()
+    })
     .unwrap();
 
     let key_shares = ch

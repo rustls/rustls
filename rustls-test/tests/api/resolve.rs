@@ -87,7 +87,8 @@ fn server_cert_resolve_with_alpn() {
 fn server_cert_resolve_with_named_groups() {
     let provider = provider::DEFAULT_PROVIDER;
     for kt in KeyType::all_for_provider(&provider) {
-        let client_config = make_client_config(*kt, &provider);
+        let mut client_config = make_client_config(*kt, &provider);
+        client_config.grease = false;
 
         let mut server_config = make_server_config(*kt, &provider);
         server_config.cert_resolver = Arc::new(ServerCheckCertResolve {
@@ -142,10 +143,11 @@ fn check_sigalgs_reduced_by_ciphersuite(
     suite: CipherSuite,
     expected_sigalgs: Vec<SignatureScheme>,
 ) {
-    let client_config = ClientConfig::builder(
+    let mut client_config = ClientConfig::builder(
         provider_with_one_suite(&provider::DEFAULT_PROVIDER, find_suite(suite)).into(),
     )
     .finish(kt);
+    client_config.grease = false;
 
     let mut server_config = make_server_config(kt, &provider::DEFAULT_PROVIDER);
 
@@ -324,6 +326,10 @@ fn test_client_cert_resolve(
     server_config: Arc<ServerConfig>,
     expected_root_hint_subjects: Vec<DistinguishedName>,
 ) {
+    let mut server_config = Arc::unwrap_or_clone(server_config);
+    server_config.grease = false;
+    let server_config = Arc::new(server_config);
+
     for (version, version_provider) in [
         (ProtocolVersion::TLSv1_3, &provider::DEFAULT_TLS13_PROVIDER),
         (ProtocolVersion::TLSv1_2, &provider::DEFAULT_TLS12_PROVIDER),

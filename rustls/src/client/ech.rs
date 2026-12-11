@@ -692,6 +692,8 @@ impl EchState {
         };
 
         inner_hello.order_seed = outer_hello.order_seed;
+        inner_hello.grease_first = outer_hello.grease_first;
+        inner_hello.grease_last = outer_hello.grease_last;
 
         // The inner hello will always have an inner variant of the ECH extension added.
         // See Section 6.1 rule 4.
@@ -1043,7 +1045,9 @@ mod tests {
                 HandshakePayload::HelloRetryRequest(HelloRetryRequest {
                     legacy_version: ProtocolVersion::TLSv1_2,
                     session_id: first.session_id,
-                    cipher_suite: first.cipher_suites[0],
+                    cipher_suite: TEST_PROVIDER.tls13_cipher_suites[0]
+                        .common
+                        .suite,
                     extensions: HelloRetryRequestExtensions {
                         cookie: Some(SizedPayload::from(vec![1, 2, 3, 4])),
                         supported_versions: Some(ProtocolVersion::TLSv1_3),
@@ -1382,6 +1386,7 @@ mod tests {
                 supported_versions: Some(SupportedProtocolVersions {
                     tls13: true,
                     tls12: false,
+                    grease: None,
                 }),
                 ..Default::default()
             }),

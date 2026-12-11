@@ -61,6 +61,7 @@ use crate::{DistinguishedName, DynHasher, KeyLog, compress, quic};
 /// * [`ClientConfig::cert_decompressors`]: depends on the crate features, see [`compress::default_cert_decompressors()`].
 /// * [`ClientConfig::cert_compressors`]: depends on the crate features, see [`compress::default_cert_compressors()`].
 /// * [`ClientConfig::cert_compression_cache`]: caches the most recently used 4 compressions
+/// * [`ClientConfig::grease`]: GREASE values are sent.
 ///
 /// [`RootCertStore`]: crate::RootCertStore
 #[derive(Clone, Debug)]
@@ -159,6 +160,26 @@ pub struct ClientConfig {
     ///
     /// [RFC 9149]: https://www.rfc-editor.org/info/rfc9149
     pub send_ticket_request: Option<TicketRequest>,
+
+    /// Whether to send [RFC 8701] GREASE values in the ClientHello.
+    ///
+    /// GREASE values are reserved code points that servers must ignore. Sending
+    /// them helps keep servers and middleboxes tolerant of values they don't
+    /// know, so that new cipher suites, extensions, groups and versions can be
+    /// deployed in the future.
+    ///
+    /// When enabled, the ClientHello carries a GREASE cipher suite, two GREASE
+    /// extensions, a GREASE group in `supported_groups` (with a matching key
+    /// share), a GREASE scheme in `signature_algorithms` and a GREASE version in
+    /// `supported_versions`. With ECH, the inner ClientHello carries them too.
+    /// The values are chosen at random for every connection, and repeated in a
+    /// ClientHello sent in response to a HelloRetryRequest. A server that selects
+    /// or echoes one of them fails the handshake.
+    ///
+    /// The default is `true`.
+    ///
+    /// [RFC 8701]: https://www.rfc-editor.org/info/rfc8701
+    pub grease: bool,
 
     /// Items that affect the fundamental security properties of a connection.
     pub(super) domain: SecurityDomain,
@@ -814,6 +835,7 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
             enable_early_data: false,
             require_ems,
             send_ticket_request: None,
+            grease: true,
             domain: SecurityDomain::new(
                 self.provider,
                 client_auth_cert_resolver,

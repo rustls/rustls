@@ -511,6 +511,20 @@ pub(crate) mod rand {
     pub(crate) fn random_u16(secure_random: &dyn SecureRandom) -> Result<u16, GetRandomFailed> {
         Ok(u16::from_be_bytes(random_array(secure_random)?))
     }
+
+    /// Make an array of `N` random [RFC 8701] GREASE values.
+    ///
+    /// Each is one of the sixteen reserved `0x?A?A` values (RFC 8701 section 2).
+    ///
+    /// [RFC 8701]: https://www.rfc-editor.org/info/rfc8701
+    pub(crate) fn grease_values<const N: usize>(
+        secure_random: &dyn SecureRandom,
+    ) -> Result<[u16; N], GetRandomFailed> {
+        Ok(random_array::<N>(secure_random)?.map(|b| {
+            let half = u16::from((b & 0xf0) | 0x0a);
+            (half << 8) | half
+        }))
+    }
 }
 
 /// Random material generation failed.
