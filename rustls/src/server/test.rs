@@ -385,6 +385,54 @@ fn server_chooses_ffdhe_group_for_client_hello(
         .expect("DHE not used");
 }
 
+/// RFC 9846 section 4.2.2 lets the second `ClientHello` remove any PSKs incompatible
+/// with the retried cipher suite, which can leave none to offer, so the server must
+/// tolerate the "pre_shared_key" extension being withdrawn.
+#[test]
+fn second_client_hello_can_withdraw_psk_offer() {
+    let config = ServerConfig::builder(TEST_PROVIDER.clone().into())
+        .with_no_client_auth()
+        .with_single_cert(server_identity(), server_key())
+        .unwrap();
+    let mut conn = Connection::new(config.into()).unwrap();
+    let mut input = VecInput::default();
+
+    let encode = |hello| {
+        Message {
+            version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
+            payload: MessagePayload::handshake(HandshakeMessagePayload(
+                HandshakePayload::ClientHello(hello),
+            )),
+        }
+        .into_wire_bytes()
+    };
+
+    let mut first = minimal_client_hello();
+    first.extensions.key_shares = Some(vec![]);
+    first.extensions.preshared_key_modes = Some(PskKeyExchangeModes {
+        psk_dhe: true,
+        psk: false,
+    });
+    first.extensions.preshared_key_offer = Some(PresharedKeyOffer::new(
+        PresharedKeyIdentity::new(vec![0u8; 16], 0),
+        vec![0u8; 32],
+    ));
+    input
+        .read(&mut encode(first).as_slice())
+        .unwrap();
+    process(&mut input, &mut conn).unwrap();
+
+    let mut second = minimal_client_hello();
+    second.extensions.preshared_key_modes = Some(PskKeyExchangeModes {
+        psk_dhe: true,
+        psk: false,
+    });
+    input
+        .read(&mut encode(second).as_slice())
+        .unwrap();
+    process(&mut input, &mut conn).unwrap();
+}
+
 #[test]
 fn second_client_hello_cannot_change_cipher_suite() {
     // RFC 9846 section 4.2.4 requires the server to negotiate the same cipher suite it
