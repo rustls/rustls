@@ -124,10 +124,6 @@ mod client_hello {
                 ticket_request: input.client_hello.ticket_request,
                 randoms,
                 session_id: input.client_hello.session_id,
-                offered_psk: input
-                    .client_hello
-                    .preshared_key_offer
-                    .is_some(),
             };
 
             let transcript = st
@@ -258,12 +254,6 @@ mod client_hello {
                 return Err(PeerMisbehaved::EarlyDataAttemptedInSecondClientHello.into());
             }
 
-            // RFC 9846 section 4.2.2 allows the second ClientHello to update a PreSharedKey
-            // offer (binders, incompatible PSKs), but not to withdraw it altogether
-            if first.offered_psk && retry.preshared_key_offer.is_none() {
-                return Err(PeerMisbehaved::MissingPskExtensionInSecondClientHello.into());
-            }
-
             first.continue_client_hello(retry, transcript, context, true, output)
         }
     }
@@ -288,7 +278,6 @@ mod client_hello {
         ticket_request: Option<ClientTicketRequest>,
         randoms: ConnectionRandoms,
         session_id: SessionId,
-        offered_psk: bool,
     }
 
     impl FirstClientHello {

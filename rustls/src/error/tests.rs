@@ -714,10 +714,6 @@ fn alert_mapping() {
             Ok(AlertDescription::MissingExtension),
         ),
         (
-            PeerMisbehaved::MissingPskExtensionInSecondClientHello.into(),
-            Ok(AlertDescription::MissingExtension),
-        ),
-        (
             PeerMisbehaved::MissingPskModesExtension.into(),
             Ok(AlertDescription::MissingExtension),
         ),
