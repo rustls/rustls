@@ -120,7 +120,7 @@ on this topic.
 # Example code
 
 Our [examples] directory contains demos that show how to handle I/O using the
-[`stream::Stream`] helper, as well as more complex asynchronous I/O using [`mio`].
+`rustls_util::Stream` helper, as well as more complex asynchronous I/O using [`mio`].
 If you're already using Tokio for an async runtime you may prefer to use
 [`tokio-rustls`] instead of interacting with rustls directly.
 
@@ -129,7 +129,6 @@ new to Rustls may prefer to look at the simple client/server examples before
 diving in to the more complex MIO examples.
 
 [examples]: examples/
-[`stream::Stream`]: https://docs.rs/rustls/latest/rustls/struct.Stream.html
 [`mio`]: https://docs.rs/mio/latest/mio/
 [`tokio-rustls`]: https://docs.rs/tokio-rustls/latest/tokio_rustls/
 

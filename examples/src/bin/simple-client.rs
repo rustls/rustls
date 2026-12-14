@@ -2,7 +2,7 @@
 //! it accepts the default configuration, loads some root certs, and then connects
 //! to rust-lang.org and issues a basic HTTP request.  The response is printed to stdout.
 //!
-//! It makes use of rustls::Stream to treat the underlying TLS connection as a basic
+//! It makes use of `rustls_util::Stream` to treat the underlying TLS connection as a basic
 //! bi-directional stream -- the underlying IO is performed transparently.
 //!
 //! Note that `unwrap()` is used to deal with networking errors; this is not something

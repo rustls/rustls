@@ -1,4 +1,4 @@
-//! A TLS server that accepts connections using a custom `Acceptor`, demonstrating how fresh
+//! A TLS server that uses `ServerHandshake` to choose a configuration per connection, showing how fresh
 //! CRL information can be retrieved per-client connection to use for revocation checking of
 //! client certificates.
 //!
