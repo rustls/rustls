@@ -15,29 +15,35 @@ use crate::{ClientConfig, ServerConfig};
 
 /// A [builder] for [`ServerConfig`] or [`ClientConfig`] values.
 ///
-/// To get one of these, call [`ServerConfig::builder()`] or [`ClientConfig::builder()`].
+/// To get one of these, call [`ServerConfig::builder_with_provider()`] or
+/// [`ClientConfig::builder_with_provider()`], passing in the [`CryptoProvider`] to use.
 ///
-/// To build a config, you must make at least two decisions (in order):
+/// To build a config, you must make at least three decisions (in order):
 ///
+/// - Which protocol versions should be supported?
 /// - How should this client or server verify certificates provided by its peer?
 /// - What certificates should this client or server present to its peer?
 ///
 /// For settings besides these, see the fields of [`ServerConfig`] and [`ClientConfig`].
 ///
-/// The usual choice for protocol primitives is to call
-/// [`ClientConfig::builder`]/[`ServerConfig::builder`]
-/// which will use rustls' default cryptographic provider and safe defaults for ciphersuites and
-/// supported protocol versions.
+/// The usual choice for protocol versions is to call
+/// [`ConfigBuilder::with_safe_default_protocol_versions()`], which selects safe defaults.
 ///
 /// ```
 /// # #[cfg(feature = "aws_lc_rs")] {
-/// # rustls::crypto::aws_lc_rs::default_provider().install_default();
+/// use std::sync::Arc;
 /// use rustls::{ClientConfig, ServerConfig};
-/// ClientConfig::builder()
+/// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+///
+/// ClientConfig::builder_with_provider(provider.clone())
+///     .with_safe_default_protocol_versions()
+///     .unwrap()
 /// //  ...
 /// # ;
 ///
-/// ServerConfig::builder()
+/// ServerConfig::builder_with_provider(provider)
+///     .with_safe_default_protocol_versions()
+///     .unwrap()
 /// //  ...
 /// # ;
 /// # }
@@ -47,15 +53,18 @@ use crate::{ClientConfig, ServerConfig};
 ///
 /// ```no_run
 /// # #[cfg(feature = "aws_lc_rs")] {
-/// # rustls::crypto::aws_lc_rs::default_provider().install_default();
+/// # use std::sync::Arc;
 /// # use rustls::ServerConfig;
-/// ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+/// # let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+/// ServerConfig::builder_with_provider(provider)
+///     .with_protocol_versions(&[&rustls::version::TLS13])
+///     .unwrap()
 /// //  ...
 /// # ;
 /// # }
 /// ```
 ///
-/// Overriding the default cryptographic provider introduces a `Result` that must be unwrapped,
+/// Choosing protocol versions returns a `Result` that must be unwrapped,
 /// because the config builder checks for consistency of the choices made. For instance, it's an error to
 /// configure only TLS 1.2 cipher suites while specifying that TLS 1.3 should be the only supported protocol
 /// version.
@@ -83,10 +92,13 @@ use crate::{ClientConfig, ServerConfig};
 ///
 /// ```
 /// # #[cfg(feature = "aws_lc_rs")] {
-/// # rustls::crypto::aws_lc_rs::default_provider().install_default();
+/// # use std::sync::Arc;
 /// # use rustls::ClientConfig;
+/// # let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 /// # let root_certs = rustls::RootCertStore::empty();
-/// ClientConfig::builder()
+/// ClientConfig::builder_with_provider(provider)
+///     .with_safe_default_protocol_versions()
+///     .unwrap()
 ///     .with_root_certificates(root_certs)
 ///     .with_no_client_auth();
 /// # }
@@ -107,13 +119,16 @@ use crate::{ClientConfig, ServerConfig};
 ///
 /// ```no_run
 /// # #[cfg(feature = "aws_lc_rs")] {
-/// # rustls::crypto::aws_lc_rs::default_provider().install_default();
+/// # use std::sync::Arc;
 /// # use rustls::ServerConfig;
+/// # let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 /// # let certs = vec![];
 /// # let private_key = pki_types::PrivateKeyDer::from(
 /// #    pki_types::PrivatePkcs8KeyDer::from(vec![])
 /// # );
-/// ServerConfig::builder()
+/// ServerConfig::builder_with_provider(provider)
+///     .with_safe_default_protocol_versions()
+///     .unwrap()
 ///     .with_no_client_auth()
 ///     .with_single_cert(certs, private_key)
 ///     .expect("bad certificate/key");
@@ -132,8 +147,8 @@ use crate::{ClientConfig, ServerConfig};
 /// - [`WantsServerCert`]
 ///
 /// The other type parameter is `Side`, which is either `ServerConfig` or `ClientConfig`
-/// depending on whether the ConfigBuilder was built with [`ServerConfig::builder()`] or
-/// [`ClientConfig::builder()`].
+/// depending on whether the ConfigBuilder was built with [`ServerConfig::builder_with_provider()`] or
+/// [`ClientConfig::builder_with_provider()`].
 ///
 /// You won't need to write out either of these type parameters explicitly. If you write a
 /// correct chain of configuration calls they will be used automatically. If you write an
@@ -143,22 +158,18 @@ use crate::{ClientConfig, ServerConfig};
 /// Additionally, ServerConfig and ClientConfig carry a private field containing a
 /// [`CryptoProvider`], from [`ClientConfig::builder_with_provider()`] or
 /// [`ServerConfig::builder_with_provider()`]. This determines which cryptographic backend
-/// is used. The default is [the process-default provider](`CryptoProvider::get_default`).
+/// is used.
 ///
 /// [builder]: https://rust-unofficial.github.io/patterns/patterns/creational/builder.html
 /// [typestate]: http://cliffle.com/blog/rust-typestate/
 /// [`ServerConfig`]: crate::ServerConfig
-/// [`ServerConfig::builder`]: crate::ServerConfig::builder
 /// [`ClientConfig`]: crate::ClientConfig
-/// [`ClientConfig::builder()`]: crate::ClientConfig::builder()
-/// [`ServerConfig::builder()`]: crate::ServerConfig::builder()
 /// [`ClientConfig::builder_with_provider()`]: crate::ClientConfig::builder_with_provider()
 /// [`ServerConfig::builder_with_provider()`]: crate::ServerConfig::builder_with_provider()
 /// [`ConfigBuilder<ClientConfig, WantsVerifier>`]: struct.ConfigBuilder.html#impl-3
 /// [`ConfigBuilder<ServerConfig, WantsVerifier>`]: struct.ConfigBuilder.html#impl-6
 /// [`WantsClientCert`]: crate::client::WantsClientCert
 /// [`WantsServerCert`]: crate::server::WantsServerCert
-/// [`CryptoProvider::get_default`]: crate::crypto::CryptoProvider::get_default
 /// [`DangerousClientConfigBuilder::with_custom_certificate_verifier`]: crate::client::danger::DangerousClientConfigBuilder::with_custom_certificate_verifier
 #[derive(Clone)]
 pub struct ConfigBuilder<Side: ConfigSide, State> {

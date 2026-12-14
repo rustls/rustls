@@ -190,8 +190,7 @@ impl ClientCertVerifierBuilder {
 /// A client certificate verifier that uses the `webpki` crate[^1] to perform client certificate
 /// validation.
 ///
-/// It must be created via the [`WebPkiClientVerifier::builder()`] or
-/// [`WebPkiClientVerifier::builder_with_provider()`] functions.
+/// It must be created via the [`WebPkiClientVerifier::builder_with_provider()`] function.
 ///
 /// Once built, the provided `Arc<dyn ClientCertVerifier>` can be used with a Rustls [`ServerConfig`]
 /// to configure client certificate validation using [`with_client_cert_verifier`][ConfigBuilder<ClientConfig, WantsVerifier>::with_client_cert_verifier].
@@ -200,11 +199,13 @@ impl ClientCertVerifierBuilder {
 ///
 /// To require all clients present a client certificate issued by a trusted CA:
 /// ```no_run
-/// # #[cfg(any(feature = "ring", feature = "aws_lc_rs"))] {
+/// # #[cfg(feature = "aws_lc_rs")] {
+/// # use std::sync::Arc;
 /// # use rustls::RootCertStore;
 /// # use rustls::server::WebPkiClientVerifier;
 /// # let roots = RootCertStore::empty();
-/// let client_verifier = WebPkiClientVerifier::builder(roots.into())
+/// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+/// let client_verifier = WebPkiClientVerifier::builder_with_provider(roots.into(), provider)
 ///   .build()
 ///   .unwrap();
 /// # }
@@ -213,11 +214,13 @@ impl ClientCertVerifierBuilder {
 /// Or, to allow clients presenting a client certificate authenticated by a trusted CA, or
 /// anonymous clients that present no client certificate:
 /// ```no_run
-/// # #[cfg(any(feature = "ring", feature = "aws_lc_rs"))] {
+/// # #[cfg(feature = "aws_lc_rs")] {
+/// # use std::sync::Arc;
 /// # use rustls::RootCertStore;
 /// # use rustls::server::WebPkiClientVerifier;
 /// # let roots = RootCertStore::empty();
-/// let client_verifier = WebPkiClientVerifier::builder(roots.into())
+/// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+/// let client_verifier = WebPkiClientVerifier::builder_with_provider(roots.into(), provider)
 ///   .allow_unauthenticated()
 ///   .build()
 ///   .unwrap();
@@ -235,12 +238,14 @@ impl ClientCertVerifierBuilder {
 /// You can also configure the client verifier to check for certificate revocation with
 /// client certificate revocation lists (CRLs):
 /// ```no_run
-/// # #[cfg(any(feature = "ring", feature = "aws_lc_rs"))] {
+/// # #[cfg(feature = "aws_lc_rs")] {
+/// # use std::sync::Arc;
 /// # use rustls::RootCertStore;
 /// # use rustls::server::{WebPkiClientVerifier};
 /// # let roots = RootCertStore::empty();
 /// # let crls = Vec::new();
-/// let client_verifier = WebPkiClientVerifier::builder(roots.into())
+/// let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+/// let client_verifier = WebPkiClientVerifier::builder_with_provider(roots.into(), provider)
 ///   .with_crls(crls)
 ///   .build()
 ///   .unwrap();
@@ -302,7 +307,7 @@ impl WebPkiClientVerifier {
     /// Create a new `WebPkiClientVerifier` that disables client authentication. The server will
     /// not offer client authentication and anonymous clients will be accepted.
     ///
-    /// This is in contrast to using `WebPkiClientVerifier::builder().allow_unauthenticated().build()`,
+    /// This is in contrast to using `WebPkiClientVerifier::builder_with_provider(..).allow_unauthenticated().build()`,
     /// which will produce a verifier that will offer client authentication, but not require it.
     pub fn no_client_auth() -> Arc<dyn ClientCertVerifier> {
         Arc::new(NoClientAuth {})

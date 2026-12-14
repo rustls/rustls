@@ -248,7 +248,7 @@ impl<'a> ClientHello<'a> {
 /// from the operating system to add to the [`RootCertStore`] passed to a `ClientCertVerifier`
 /// builder may take on the order of a few hundred milliseconds.
 ///
-/// These must be created via the [`ServerConfig::builder()`] or [`ServerConfig::builder_with_provider()`]
+/// These must be created via the [`ServerConfig::builder_with_provider()`]
 /// function.
 ///
 /// # Defaults

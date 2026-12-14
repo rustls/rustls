@@ -72,9 +72,9 @@ Since Rustls 0.22 it has been possible to choose the provider of the cryptograph
 that Rustls uses. This may be appealing if you have specific platform, compliance or feature
 requirements that aren't met by the default provider, [`aws-lc-rs`].
 
-Users that wish to customize the provider in use can do so when constructing `ClientConfig`
-and `ServerConfig` instances using the `with_crypto_provider` method on the respective config
-builder types. See the [`crypto::CryptoProvider`] documentation for more details.
+The provider in use is chosen when constructing `ClientConfig` and `ServerConfig` instances,
+by passing it to `ClientConfig::builder_with_provider()` or `ServerConfig::builder_with_provider()`.
+See the [`crypto::CryptoProvider`] documentation for more details.
 
 #### Built-in providers
 
