@@ -913,7 +913,7 @@ impl InboundUnborrowedRecord {
 pub struct VecInput {
     /// Buffer of data read from the socket, in the process of being parsed into messages.
     ///
-    /// For buffer size management, checkout out the [`VecInput::prepare_read()`] method.
+    /// For buffer size management, see [`VecInput::prepare_read()`].
     buf: Vec<u8>,
 
     /// What size prefix of `buf` is used.
@@ -957,21 +957,17 @@ impl VecInput {
 
     /// Read some bytes from `rd`, and add them to the buffer.
     ///
-    /// Once the buffer contains 64 kB of data, we will not read any more bytes until some
-    /// are consumed by reading from the buffer via
-    /// [`Connection::read_tls()`][super::Connection::read_tls()].
+    /// Once the buffer is full (64 kB), this returns [`io::ErrorKind::InvalidData`] until
+    /// some bytes are consumed via [`Connection::read_tls()`][super::Connection::read_tls()].
+    /// If reserving space for the read fails, this returns [`io::ErrorKind::OutOfMemory`]
+    /// without reading from `rd` or discarding any buffered bytes.
     #[cfg(feature = "std")]
     pub fn read(&mut self, rd: &mut dyn Read) -> io::Result<usize> {
         if self.received_close_notify {
             return Ok(0);
-        } else if let Err(err) = self.prepare_read() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, err));
         }
 
-        // Try to do the largest reads possible. Note that if
-        // we get a record with a length field out of range here,
-        // we do a zero length read.  That looks like an EOF to
-        // the next layer up, which is fine.
+        self.prepare_read()?;
         let new_bytes = rd.read(&mut self.buf[self.used..])?;
         if new_bytes == 0 {
             self.has_seen_eof = true;
@@ -983,36 +979,35 @@ impl VecInput {
 
     /// Resize the internal `buf` if necessary for reading more bytes.
     #[cfg(feature = "std")]
-    fn prepare_read(&mut self) -> Result<(), &'static str> {
-        /// TLS allows for handshake messages of up to 16MB.  We
-        /// restrict that to 64KB to limit potential for denial-of-
-        /// service.
+    fn prepare_read(&mut self) -> io::Result<()> {
+        // TLS allows handshake messages of up to 16 MB. Limit buffering to 64 kB.
         const MAX_HANDSHAKE_SIZE: usize = 0xffff;
-
         const READ_SIZE: usize = 4096;
 
-        // We allow a maximum of 64k of buffered data. Given that the first read of such a
-        // payload will only ever be 4k bytes, the next time we come around here we allow a
-        // larger buffer size. Once the large message and any following handshake messages in
-        // the same flight have been consumed, `pop()` will call `discard()` to reset `used`.
-        // At this point, the buffer resizing logic below should reduce the buffer size.
         if self.used >= MAX_HANDSHAKE_SIZE {
-            return Err("message buffer full");
+            return Err(io::ErrorKind::InvalidData.into());
         }
 
-        // If we can and need to increase the buffer size to allow a 4k read, do so. After
-        // dealing with a large handshake message (exceeding `MAX_HANDSHAKE_SIZE`),
-        // make sure to reduce the buffer size again (large messages should be rare).
-        // Also, reduce the buffer size if there are neither full nor partial messages in it,
-        // which usually means that the other side suspended sending data.
-        let need_capacity = Ord::min(MAX_HANDSHAKE_SIZE, self.used + READ_SIZE);
-        if need_capacity > self.buf.len() {
-            self.buf.resize(need_capacity, 0);
-        } else if self.used == 0 || self.buf.len() > MAX_HANDSHAKE_SIZE {
-            self.buf.resize(need_capacity, 0);
-            self.buf.shrink_to(need_capacity);
+        // Release oversized buffers once all messages have been consumed. `shrink_to`
+        // could reallocate infallibly, and there are no bytes we need to keep.
+        if self.used == 0 && self.buf.len() > READ_SIZE {
+            self.buf = Vec::new();
         }
 
+        let len = Ord::min(MAX_HANDSHAKE_SIZE, self.used + READ_SIZE);
+        if len > self.buf.len() {
+            self.grow(len)?;
+        }
+
+        Ok(())
+    }
+
+    #[cfg(feature = "std")]
+    fn grow(&mut self, len: usize) -> io::Result<()> {
+        self.buf
+            .try_reserve(len - self.buf.len())
+            .map_err(|_| io::ErrorKind::OutOfMemory)?;
+        self.buf.resize(len, 0);
         Ok(())
     }
 }
@@ -1260,6 +1255,52 @@ mod tests {
             record_layer.decrypt_incoming(record(&mut [0x00; 16])),
             Err(Error::DecryptError)
         ));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn vec_input_failed_growth_preserves_pending_bytes() {
+        let mut input = VecInput::default();
+        assert_eq!(input.read(&mut &b"first"[..]).unwrap(), 5);
+
+        // Exercise the reservation error path without exhausting the allocator.
+        let err = input.grow(usize::MAX).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::OutOfMemory);
+        assert_eq!(input.filled_mut(), b"first");
+
+        assert_eq!(input.read(&mut &b"second"[..]).unwrap(), 6);
+        assert_eq!(input.filled_mut(), b"firstsecond");
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn vec_input_full_then_drained() {
+        let mut input = VecInput::default();
+        let mut source = io::repeat(0x42).take(0xffff);
+        let first_read = input.read(&mut source).unwrap();
+        while source.limit() > 0 {
+            assert!(input.read(&mut source).unwrap() > 0);
+        }
+
+        let mut next = &b"next"[..];
+        let err = input.read(&mut next).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(next, b"next");
+        assert!(!input.has_seen_eof());
+
+        input.discard(0xffff - 1);
+        assert_eq!(input.read(&mut next).unwrap(), 4);
+        assert_eq!(input.filled_mut(), b"\x42next");
+
+        input.discard(5);
+        let mut source = io::repeat(0x43);
+        assert_eq!(input.read(&mut source).unwrap(), first_read);
+        assert!(
+            input
+                .filled_mut()
+                .iter()
+                .all(|byte| *byte == 0x43)
+        );
     }
 
     #[test]
