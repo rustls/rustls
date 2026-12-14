@@ -14,18 +14,22 @@ rustls = { version = "0.23", features = [ "fips" ] }
 
 ## 2. Use the FIPS `CryptoProvider`
 
-This is [`default_fips_provider()`]:
+This is [`default_fips_provider()`]. Pass it in when
+building your `ClientConfig` or `ServerConfig`:
 
 ```rust,ignore
-rustls::crypto::default_fips_provider()
-    .install_default()
-    .expect("default provider already set elsewhere");
+let provider = Arc::new(rustls::crypto::default_fips_provider());
+let config = rustls::ClientConfig::builder_with_provider(provider)
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(root_store)
+    .with_no_client_auth();
 ```
 
-This snippet makes use of the process-default provider,
-and that assumes all your uses of rustls use that.
-See [`CryptoProvider`] documentation for other ways to
-specify which `CryptoProvider` to use.
+Make sure to do this for every `ClientConfig` and `ServerConfig`
+your application builds, as well as for any webpki-backed
+certificate verifiers.
+See [`CryptoProvider`] documentation for more details.
 
 ## 3. Validate the FIPS status of your `ClientConfig`/`ServerConfig` at run-time
 

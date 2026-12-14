@@ -277,7 +277,7 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
 /// Turns off client authentication.
 ///
 /// In contrast to using
-/// `WebPkiClientVerifier::builder(roots).allow_unauthenticated().build()`, the `NoClientAuth`
+/// `WebPkiClientVerifier::builder_with_provider(roots, provider).allow_unauthenticated().build()`, the `NoClientAuth`
 /// `ClientCertVerifier` will not offer client authentication at all, vs offering but not
 /// requiring it.
 #[derive(Debug)]

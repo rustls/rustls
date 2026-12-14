@@ -73,26 +73,6 @@ pub use crate::suites::CipherSuiteCommon;
 /// This structure provides defaults. Everything in it can be overridden at
 /// runtime by replacing field values as needed.
 ///
-/// # Using the per-process default `CryptoProvider`
-///
-/// There is the concept of an implicit default provider, configured at run-time once in
-/// a given process.
-///
-/// It is used for functions like [`ClientConfig::builder()`] and [`ServerConfig::builder()`].
-///
-/// The intention is that an application can specify the [`CryptoProvider`] they wish to use
-/// once, and have that apply to the variety of places where their application does TLS
-/// (which may be wrapped inside other libraries).
-/// They should do this by calling [`CryptoProvider::install_default()`] early on.
-///
-/// To achieve this goal:
-///
-/// - _libraries_ should use [`ClientConfig::builder()`]/[`ServerConfig::builder()`]
-///   or otherwise rely on the [`CryptoProvider::get_default()`] provider.
-/// - _applications_ should call [`CryptoProvider::install_default()`] early
-///   in their `fn main()`. If _applications_ uses a custom provider based on the one built-in,
-///   they can activate the `custom-provider` feature to ensure its usage.
-///
 /// # Using a specific `CryptoProvider`
 ///
 /// Supply the provider when constructing your [`ClientConfig`] or [`ServerConfig`]:
@@ -106,9 +86,15 @@ pub use crate::suites::CipherSuiteCommon;
 /// - [`client::WebPkiServerVerifier::builder_with_provider()`]
 /// - [`server::WebPkiClientVerifier::builder_with_provider()`]
 ///
-/// If you install a custom provider and want to avoid any accidental use of a built-in provider, the feature
+/// If you use a custom provider and want to avoid any accidental use of a built-in provider, the feature
 /// `custom-provider` can be activated to ensure your custom provider is used everywhere
 /// and not a built-in one. This will disable any implicit use of a built-in provider.
+///
+/// # Using the per-process default `CryptoProvider`
+///
+/// Using the per-process default provider via functions like [`ClientConfig::builder()`] and
+/// [`ServerConfig::builder()`] has been deprecated since 0.23.49. Instead, callers should
+/// pass in an `Arc<CryptoProvider>` directly.
 ///
 /// # Making a custom `CryptoProvider`
 ///
@@ -223,9 +209,11 @@ impl CryptoProvider {
     ///
     /// This can be called successfully at most once in any process execution.
     ///
-    /// Call this early in your process to configure which provider is used for
-    /// the provider.  The configuration should happen before any use of
-    /// [`ClientConfig::builder()`] or [`ServerConfig::builder()`].
+    /// The process-default provider is used by deprecated APIs like [`ClientConfig::builder()`]
+    /// and [`ServerConfig::builder()`]. Prefer passing an `Arc<CryptoProvider>` directly to
+    /// [`ClientConfig::builder_with_provider()`] or [`ServerConfig::builder_with_provider()`].
+    /// See [the `CryptoProvider` documentation][CryptoProvider#using-the-per-process-default-cryptoprovider]
+    /// for more information.
     pub fn install_default(self) -> Result<(), Arc<Self>> {
         static_default::install_default(self)
     }
@@ -700,16 +688,7 @@ impl From<Vec<u8>> for SharedSecret {
 /// See our [FIPS documentation](crate::manual::_06_fips) for
 /// more detail.
 ///
-/// Install this as the process-default provider, like:
-///
-/// ```rust
-/// # #[cfg(feature = "fips")] {
-/// rustls::crypto::default_fips_provider().install_default()
-///     .expect("default provider already set elsewhere");
-/// # }
-/// ```
-///
-/// You can also use this explicitly, like:
+/// Use this when building a config, like:
 ///
 /// ```rust
 /// # #[cfg(feature = "fips")] {
