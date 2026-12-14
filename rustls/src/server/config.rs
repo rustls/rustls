@@ -728,10 +728,10 @@ impl ConfigBuilder<ServerConfig, WantsVerifier> {
     }
 }
 
-/// A config builder state where the caller must supply how to provide a server certificate to
-/// the connecting peer.
+/// The [`ConfigBuilder`] state after configuring client authentication in [`WantsVerifier`].
 ///
-/// For more information, see the [`ConfigBuilder`] documentation.
+/// To finish building the [`ServerConfig`], choose how to send a server certificate.
+/// See the [server options](ConfigBuilder#serverconfig-certificate-configuration).
 #[derive(Clone, Debug)]
 pub struct WantsServerCert {
     verifier: Arc<dyn ClientVerifier>,

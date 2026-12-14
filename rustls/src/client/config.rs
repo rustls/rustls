@@ -751,10 +751,10 @@ impl ConfigBuilder<ClientConfig, WantsVerifier> {
     }
 }
 
-/// A config builder state where the caller needs to supply whether and how to provide a client
-/// certificate.
+/// The [`ConfigBuilder`] state after choosing a server certificate verifier in [`WantsVerifier`].
 ///
-/// For more information, see the [`ConfigBuilder`] documentation.
+/// To finish building the [`ClientConfig`], choose whether and how to send a client
+/// certificate. See the [client options](ConfigBuilder#clientconfig-certificate-configuration).
 #[derive(Clone)]
 pub struct WantsClientCert {
     verifier: Arc<dyn ServerVerifier>,
@@ -976,7 +976,9 @@ pub(super) mod danger {
         }
     }
 
-    /// Accessor for dangerous configuration options.
+    /// Returned by [`ConfigBuilder::dangerous()`] in the [`WantsVerifier`] state.
+    ///
+    /// Call [`Self::with_custom_certificate_verifier`] to advance to [`WantsClientCert`].
     #[derive(Debug)]
     pub struct DangerousClientConfigBuilder {
         /// The underlying ClientConfigBuilder

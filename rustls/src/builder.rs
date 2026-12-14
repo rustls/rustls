@@ -11,13 +11,22 @@ use crate::{ClientConfig, ServerConfig};
 
 /// A [builder] for [`ServerConfig`] or [`ClientConfig`] values.
 ///
-/// To get one of these, call [`ServerConfig::builder()`] or [`ClientConfig::builder()`].
+/// Start with [`ClientConfig::builder()`] or [`ServerConfig::builder()`]. In `no_std`
+/// environments, use [`ClientConfig::builder_with_details()`] or
+/// [`ServerConfig::builder_with_details()`] to also supply a time provider.
 ///
-/// To build a config, you must make at least three decisions (in order):
+/// `ConfigBuilder<Side, State>` uses the type state pattern to enforce this order:
 ///
-/// - What crypto provider do you want to use?
-/// - How should this client or server verify certificates provided by its peer?
-/// - What certificates should this client or server present to its peer?
+/// 1. Pass a [`CryptoProvider`] to the constructor. The constructor determines `Side`
+///    ([`ClientConfig`] or [`ServerConfig`]) and sets `State` to [`WantsVerifier`].
+/// 2. Choose how to verify the peer's certificates. This changes `State` to
+///    [`WantsClientCert`] for a [client](#clientconfig-certificate-configuration) or
+///    [`WantsServerCert`] for a [server](#serverconfig-certificate-configuration).
+/// 3. Choose what certificates, if any, to present to the peer. This returns
+///    `Result<ClientConfig, Error>` or `Result<ServerConfig, Error>`.
+///
+/// The examples below show the types at each step. You can omit the type annotations
+/// and chain the calls; the compiler will reject calls made in the wrong order.
 ///
 /// For settings besides these, see the fields of [`ServerConfig`] and [`ClientConfig`].
 ///
@@ -25,104 +34,76 @@ use crate::{ClientConfig, ServerConfig};
 /// This can be selected by passing in `rustls_aws_lc_rs::DEFAULT_PROVIDER`,
 /// which includes safe defaults for cipher suites and protocol versions.
 ///
-/// After choosing the [`CryptoProvider`], you must choose (a) how to verify certificates and (b) what certificates
-/// (if any) to send to the peer. The methods to do this are specific to whether you're building a ClientConfig
-/// or a ServerConfig, as tracked by the [`ConfigSide`] type parameter on the various impls of ConfigBuilder.
-///
-/// A `Result<ClientConfig, Error>` or `Result<ServerConfig, Error>` is the outcome of the builder process.
-/// The error is used to report consistency problems with the configuration. For example, it's an error
-/// to have a `CryptoProvider` that has no cipher suites.
+/// To select protocol versions, configure the provider's [`tls12_cipher_suites`] and
+/// [`tls13_cipher_suites`] before creating the builder. The final step checks the
+/// configuration for consistency and returns an error if, for example, the provider
+/// has no cipher suites.
 ///
 /// # ClientConfig certificate configuration
 ///
-/// For a client, _certificate verification_ must be configured either by calling one of:
-///  - [`ConfigBuilder::with_root_certificates`] or
-///  - [`ConfigBuilder::dangerous()`] and [`DangerousClientConfigBuilder::with_custom_certificate_verifier`]
+/// In [`WantsVerifier`], choose how to verify server certificates:
+/// - [`ConfigBuilder::with_root_certificates`] to trust a set of root certificates
+/// - [`ConfigBuilder::with_webpki_verifier`] to use a configured webpki verifier
+/// - [`ConfigBuilder::dangerous()`] followed by [`with_custom_certificate_verifier`]
+///   to supply your own verifier
 ///
-/// Next, _certificate sending_ (also known as "client authentication", "mutual TLS", or "mTLS") must be configured
-/// or disabled using one of:
-/// - [`ConfigBuilder::with_no_client_auth`] - to not send client authentication (most common)
-/// - [`ConfigBuilder::with_client_auth_cert`] - to always send a specific certificate
-/// - [`ConfigBuilder::with_client_credential_resolver`] - to send a certificate chosen dynamically
+/// To enable Encrypted Client Hello, call [`ConfigBuilder::with_ech`] before choosing
+/// a verifier. This leaves the builder in [`WantsVerifier`].
+///
+/// In [`WantsClientCert`], configure client authentication (also known as mutual TLS or mTLS):
+/// - `with_no_client_auth` to not send a client certificate (most common)
+/// - [`ConfigBuilder::with_client_auth_cert`] to send a specific certificate
+/// - [`ConfigBuilder::with_client_credential_resolver`] to choose a certificate dynamically
 ///
 /// For example:
 ///
-/// ```ignore
+/// ```no_run
 /// # use std::sync::Arc;
-/// # use rustls::ClientConfig;
-/// # use rustls::crypto::TEST_PROVIDER as DEFAULT_PROVIDER;
-/// # let root_certs = rustls::RootCertStore::empty();
-/// ClientConfig::builder(Arc::new(DEFAULT_PROVIDER))
-///     .with_root_certificates(root_certs)
-///     .with_no_client_auth()
-///     .unwrap();
+/// # use rustls::client::WantsClientCert;
+/// # use rustls::crypto::CryptoProvider;
+/// # use rustls::{ClientConfig, ConfigBuilder, Error, RootCertStore, WantsVerifier};
+/// # fn example(provider: Arc<CryptoProvider>, roots: RootCertStore) {
+/// let builder: ConfigBuilder<ClientConfig, WantsVerifier> = ClientConfig::builder(provider);
+/// let builder: ConfigBuilder<ClientConfig, WantsClientCert> =
+///     builder.with_root_certificates(roots);
+/// let config: Result<ClientConfig, Error> = builder.with_no_client_auth();
+/// # }
 /// ```
 ///
 /// # ServerConfig certificate configuration
 ///
-/// For a server, _certificate verification_ must be configured by calling one of:
-/// - [`ConfigBuilder::with_no_client_auth`] - to not require client authentication (most common)
-/// - [`ConfigBuilder::with_client_cert_verifier`] - to use a custom verifier
+/// In [`WantsVerifier`], choose whether and how to verify client certificates:
+/// - `with_no_client_auth` to not request a client certificate (most common)
+/// - [`ConfigBuilder::with_client_cert_verifier`] to use a client certificate verifier
 ///
-/// Next, _certificate sending_ must be configured by calling one of:
-/// - [`ConfigBuilder::with_single_cert`] - to send a specific certificate
-/// - [`ConfigBuilder::with_single_cert_with_ocsp`] - to send a specific certificate, plus stapled OCSP
-/// - [`ConfigBuilder::with_server_credential_resolver`] - to send a certificate chosen dynamically
+/// In [`WantsServerCert`], choose how to provide a server certificate:
+/// - [`ConfigBuilder::with_single_cert`] to send a specific certificate
+/// - [`ConfigBuilder::with_single_cert_with_ocsp`] to also staple an OCSP response
+/// - [`ConfigBuilder::with_server_credential_resolver`] to choose a certificate dynamically
 ///
 /// For example:
 ///
-/// ```ignore
+/// ```no_run
 /// # use std::sync::Arc;
-/// # use rustls::crypto::Identity;
-/// # use rustls::crypto::TEST_PROVIDER as DEFAULT_PROVIDER;
-/// # use rustls::ServerConfig;
-/// # let certs = vec![];
-/// # let private_key = pki_types::PrivateKeyDer::from(
-/// #    pki_types::PrivatePkcs8KeyDer::from(vec![])
-/// # );
-/// ServerConfig::builder(Arc::new(DEFAULT_PROVIDER))
-///     .with_no_client_auth()
-///     .with_single_cert(Arc::new(Identity::from_cert_chain(certs).unwrap()), private_key)
-///     .expect("bad certificate/key/provider");
+/// # use rustls::crypto::{CryptoProvider, Identity};
+/// # use rustls::pki_types::PrivateKeyDer;
+/// # use rustls::server::WantsServerCert;
+/// # use rustls::{ConfigBuilder, Error, ServerConfig, WantsVerifier};
+/// # fn example(provider: Arc<CryptoProvider>, identity: Arc<Identity<'static>>,
+/// #            key: PrivateKeyDer<'static>) {
+/// let builder: ConfigBuilder<ServerConfig, WantsVerifier> = ServerConfig::builder(provider);
+/// let builder: ConfigBuilder<ServerConfig, WantsServerCert> = builder.with_no_client_auth();
+/// let config: Result<ServerConfig, Error> = builder.with_single_cert(identity, key);
+/// # }
 /// ```
 ///
-/// # Types
-///
-/// ConfigBuilder uses the type state pattern to ensure at compile time that each required
-/// configuration item is provided exactly once. This is tracked in the `State` type parameter,
-/// which can have these values:
-///
-/// - [`WantsVerifier`]
-/// - [`WantsClientCert`]
-/// - [`WantsServerCert`]
-///
-/// The other type parameter is `Side`, which is either `ServerConfig` or `ClientConfig`
-/// depending on whether the ConfigBuilder was built with [`ServerConfig::builder()`] or
-/// [`ClientConfig::builder()`].
-///
-/// You won't need to write out either of these type parameters explicitly. If you write a
-/// correct chain of configuration calls they will be used automatically. If you write an
-/// incorrect chain of configuration calls you will get an error message from the compiler
-/// mentioning some of these types.
-///
-/// Additionally, ServerConfig and ClientConfig carry a private field containing a
-/// [`CryptoProvider`], from [`ClientConfig::builder()`] or
-/// [`ServerConfig::builder()`]. This determines which cryptographic backend
-/// is used.
-///
 /// [builder]: https://rust-unofficial.github.io/patterns/patterns/creational/builder.html
-/// [`ServerConfig`]: crate::ServerConfig
-/// [`ServerConfig::builder`]: crate::ServerConfig::builder
-/// [`ClientConfig`]: crate::ClientConfig
-/// [`ClientConfig::builder()`]: crate::ClientConfig::builder()
-/// [`ServerConfig::builder()`]: crate::ServerConfig::builder()
-/// [`ClientConfig::builder()`]: crate::ClientConfig::builder()
-/// [`ServerConfig::builder()`]: crate::ServerConfig::builder()
-/// [`ConfigBuilder<ClientConfig, WantsVerifier>`]: struct.ConfigBuilder.html#impl-3
-/// [`ConfigBuilder<ServerConfig, WantsVerifier>`]: struct.ConfigBuilder.html#impl-6
+/// [`tls12_cipher_suites`]: CryptoProvider::tls12_cipher_suites
+/// [`tls13_cipher_suites`]: CryptoProvider::tls13_cipher_suites
 /// [`WantsClientCert`]: crate::client::WantsClientCert
 /// [`WantsServerCert`]: crate::server::WantsServerCert
-/// [`DangerousClientConfigBuilder::with_custom_certificate_verifier`]: crate::client::danger::DangerousClientConfigBuilder::with_custom_certificate_verifier
+/// [`with_custom_certificate_verifier`]:
+///     crate::client::danger::DangerousClientConfigBuilder::with_custom_certificate_verifier
 #[derive(Clone)]
 pub struct ConfigBuilder<Side: ConfigSide, State> {
     pub(crate) state: State,
@@ -152,9 +133,12 @@ impl<Side: ConfigSide, State: fmt::Debug> fmt::Debug for ConfigBuilder<Side, Sta
     }
 }
 
-/// Config builder state where the caller must supply a verifier.
+/// Initial [`ConfigBuilder`] state, before choosing how to verify the peer's certificates.
 ///
-/// For more information, see the [`ConfigBuilder`] documentation.
+/// - With [`ClientConfig::builder()`], choose a server certificate verifier to advance
+///   to [`WantsClientCert`](crate::client::WantsClientCert).
+/// - With [`ServerConfig::builder()`], choose a client certificate verifier or disable
+///   client authentication to advance to [`WantsServerCert`](crate::server::WantsServerCert).
 #[derive(Clone, Debug)]
 pub struct WantsVerifier {
     pub(crate) client_ech_mode: Option<EchMode>,
