@@ -343,12 +343,10 @@ impl RecordEncrypter for GcmRecordEncrypter {
 
         match msg.payload.single_chunk() {
             // Contiguous plaintext is sealed out-of-place, straight from the
-            // borrowed input.
+            // borrowed input, appending onto `out`.
             Some(plain) => {
-                out.resize(start + total_len - GCM_EXPLICIT_NONCE_LEN, 0);
-                let (ciphertext, tag) = out[start..].split_at_mut(plain.len());
                 self.enc_key
-                    .seal_out_of_place_scatter(nonce, aad, plain, ciphertext, &[], tag)
+                    .seal_out_of_place_append(nonce, aad, plain, &[], out)
                     .map_err(|_| Error::EncryptError)?;
             }
             // Fragmented plaintext is gathered into `out` and then sealed in place.
@@ -449,12 +447,10 @@ impl RecordEncrypter for ChaCha20Poly1305RecordEncrypter {
 
         match msg.payload.single_chunk() {
             // Contiguous plaintext is sealed out-of-place, straight from the
-            // borrowed input.
+            // borrowed input, appending onto `out`.
             Some(plain) => {
-                out.resize(start + total_len, 0);
-                let (ciphertext, tag) = out[start..].split_at_mut(plain.len());
                 self.enc_key
-                    .seal_out_of_place_scatter(nonce, aad, plain, ciphertext, &[], tag)
+                    .seal_out_of_place_append(nonce, aad, plain, &[], out)
                     .map_err(|_| Error::EncryptError)?;
             }
             // Fragmented plaintext is gathered into `out` and then sealed in place.

@@ -257,19 +257,11 @@ impl RecordEncrypter for AeadRecordEncrypter {
 
         match msg.payload.single_chunk() {
             // Contiguous plaintext is sealed out-of-place, straight from the borrowed
-            // input and the inner content type byte is specified as `extra_in`.
+            // input, appending onto `out`, and the inner content type byte is specified
+            // as `extra_in`.
             Some(plain) => {
-                out.resize(start + total_len, 0);
-                let (ciphertext, typ_and_tag) = out[start..].split_at_mut(plain.len());
                 self.enc_key
-                    .seal_out_of_place_scatter(
-                        nonce,
-                        aad,
-                        plain,
-                        ciphertext,
-                        &msg.typ.to_array(),
-                        typ_and_tag,
-                    )
+                    .seal_out_of_place_append(nonce, aad, plain, &msg.typ.to_array(), out)
                     .map_err(|_| Error::EncryptError)?;
             }
             // Fragmented plaintext is gathered into `out` and then sealed in place.
@@ -347,19 +339,11 @@ impl RecordEncrypter for GcmRecordEncrypter {
 
         match msg.payload.single_chunk() {
             // Contiguous plaintext is sealed out-of-place, straight from the borrowed
-            // input and the inner content type byte is specified as `extra_in`.
+            // input, appending onto `out`, and the inner content type byte is specified
+            // as `extra_in`.
             Some(plain) => {
-                out.resize(start + total_len, 0);
-                let (ciphertext, typ_and_tag) = out[start..].split_at_mut(plain.len());
                 self.enc_key
-                    .seal_out_of_place_scatter(
-                        nonce,
-                        aad,
-                        plain,
-                        ciphertext,
-                        &msg.typ.to_array(),
-                        typ_and_tag,
-                    )
+                    .seal_out_of_place_append(nonce, aad, plain, &msg.typ.to_array(), out)
                     .map_err(|_| Error::EncryptError)?;
             }
             // Fragmented plaintext is gathered into `out` and then sealed in place.

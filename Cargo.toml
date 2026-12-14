@@ -49,7 +49,7 @@ edition = "2024"
 [workspace.dependencies]
 anyhow = "1.0.73"
 asn1 = "0.25"
-aws-lc-rs = { version = "1.18", default-features = false }
+aws-lc-rs = { version = "1.20", default-features = false }
 base64 = "0.23"
 bencher = "0.1.5"
 brotli = { version = "9", default-features = false, features = ["std"] }

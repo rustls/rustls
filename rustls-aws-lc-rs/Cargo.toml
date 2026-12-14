@@ -16,7 +16,7 @@ fips = ["aws-lc-rs/fips"]
 std = ["rustls/std"]
 
 [dependencies]
-aws-lc-rs = { workspace = true, features = ["prebuilt-nasm"] }
+aws-lc-rs = { workspace = true, features = ["alloc", "prebuilt-nasm"] }
 pki-types = { workspace = true }
 rustls = { path = "../rustls", version = "0.24.0-dev.3", default-features = false }
 subtle = { workspace = true }
