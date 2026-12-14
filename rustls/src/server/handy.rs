@@ -37,13 +37,16 @@ mod cache {
     /// in memory.  It enforces a limit on the number of stored sessions
     /// to bound memory usage.
     pub struct ServerSessionMemoryCache {
-        cache: Mutex<limited_cache::LimitedCache<Vec<u8>, Vec<u8>>>,
+        cache: Mutex<limited_cache::LimitedCache<Arc<[u8]>, Vec<u8>>>,
     }
 
     impl ServerSessionMemoryCache {
-        /// Make a new ServerSessionMemoryCache.  `size` is the maximum
-        /// number of stored sessions, and may be rounded-up for
-        /// efficiency.
+        /// Store up to `size` sessions, evicting the oldest insertion first.
+        ///
+        /// All connections sharing this cache use a single lock. When sizing
+        /// large caches, benchmark with your expected concurrency and mix of
+        /// full and resumed handshakes. Consider a custom [`StoresServerSessions`]
+        /// implementation if contention limits throughput.
         pub fn new(size: usize) -> Arc<Self> {
             Arc::new(Self {
                 cache: Mutex::new(limited_cache::LimitedCache::new(size)),
@@ -53,10 +56,12 @@ mod cache {
 
     impl StoresServerSessions for ServerSessionMemoryCache {
         fn put(&self, key: ServerSessionKey<'_>, value: Vec<u8>) -> bool {
+            // Share the key between the lookup table and eviction queue.
+            let key = Arc::from(key.as_ref());
             self.cache
                 .lock()
                 .unwrap()
-                .insert(key.as_ref().to_vec(), value);
+                .insert(key, value);
             true
         }
 

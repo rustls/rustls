@@ -7,107 +7,96 @@ use crate::hash_map::{Entry, HashMap};
 /// A HashMap-alike, which never gets larger than a specified
 /// capacity, and evicts the oldest insertion to maintain this.
 ///
-/// The requested capacity may be rounded up by the underlying
-/// collections.  This implementation uses all the allocated
-/// storage.
-///
-/// This is inefficient: it stores keys twice.
+/// The map stores each key's position relative to a moving queue origin.
+/// Removing a session leaves a hole rather than scanning and shifting the
+/// queue while holding the cache lock.
 pub(crate) struct LimitedCache<K, V> {
-    map: HashMap<K, V>,
-
-    // first item is the oldest key
-    oldest: VecDeque<K>,
-
-    /// Maximum number of entries to retain. Compared after insert so
-    /// a capacity of 1 still keeps the item that was just added.
+    map: HashMap<K, (usize, V)>,
+    oldest: VecDeque<Option<K>>,
+    front: usize,
     max: usize,
 }
 
-impl<K: Eq + Hash + Clone, V> LimitedCache<K, V> {
-    /// Create a new LimitedCache with the given rough capacity.
-    pub(crate) fn new(capacity_order_of_magnitude: usize) -> Self {
+impl<K: Eq + Hash + Clone, V: Default> LimitedCache<K, V> {
+    pub(crate) fn new(max: usize) -> Self {
         Self {
-            map: HashMap::with_capacity(capacity_order_of_magnitude),
-            oldest: VecDeque::with_capacity(capacity_order_of_magnitude),
-            max: capacity_order_of_magnitude,
+            map: HashMap::with_capacity(max),
+            oldest: VecDeque::with_capacity(max),
+            front: 0,
+            max,
         }
     }
 
     pub(crate) fn insert(&mut self, k: K, v: V) {
-        let inserted_new_item = match self.map.entry(k) {
-            Entry::Occupied(mut old) => {
-                // Note: does not freshen entry in `oldest`
-                old.insert(v);
-                false
-            }
-
-            entry @ Entry::Vacant(_) => {
-                self.oldest
-                    .push_back(entry.key().clone());
-                entry.or_insert(v);
-                true
-            }
-        };
-
-        if inserted_new_item && self.oldest.len() > self.max {
-            if let Some(oldest_key) = self.oldest.pop_front() {
-                self.map.remove(&oldest_key);
-            }
-        }
+        self.get_or_insert_default_and_edit(k, |value| *value = v);
     }
 
     pub(crate) fn get_mut<Q: Hash + Eq + ?Sized>(&mut self, k: &Q) -> Option<&mut V>
     where
         K: Borrow<Q>,
     {
-        self.map.get_mut(k)
+        self.map
+            .get_mut(k)
+            .map(|(_, value)| value)
     }
 
     pub(crate) fn get<Q: Hash + Eq + ?Sized>(&self, k: &Q) -> Option<&V>
     where
         K: Borrow<Q>,
     {
-        self.map.get(k)
+        self.map.get(k).map(|(_, value)| value)
     }
 
     pub(crate) fn remove<Q: Hash + Eq + ?Sized>(&mut self, k: &Q) -> Option<V>
     where
         K: Borrow<Q>,
     {
-        let value = self.map.remove(k)?;
-
-        // O(N) search, followed by O(N) removal
-        if let Some(index) = self
-            .oldest
-            .iter()
-            .position(|item| item.borrow() == k)
-        {
-            self.oldest.remove(index);
-        }
-
+        let (position, value) = self.map.remove(k)?;
+        self.oldest[position.wrapping_sub(self.front)] = None;
         Some(value)
     }
-}
 
-impl<K: Eq + Hash + Clone, V: Default> LimitedCache<K, V> {
     pub(crate) fn get_or_insert_default_and_edit(&mut self, k: K, edit: impl FnOnce(&mut V)) {
-        let inserted_new_item = match self.map.entry(k) {
-            Entry::Occupied(value) => {
-                edit(value.into_mut());
-                false
+        match self.map.entry(k) {
+            Entry::Occupied(mut entry) => {
+                // Replacing a value does not change its eviction order.
+                edit(&mut entry.get_mut().1);
+                return;
             }
-            entry @ Entry::Vacant(_) => {
+            Entry::Vacant(entry) => {
+                let position = self
+                    .front
+                    .wrapping_add(self.oldest.len());
                 self.oldest
-                    .push_back(entry.key().clone());
-                edit(entry.or_insert_with(V::default));
-                true
+                    .push_back(Some(entry.key().clone()));
+                edit(&mut entry.insert((position, V::default())).1);
             }
-        };
+        }
 
-        if inserted_new_item && self.oldest.len() > self.max {
-            if let Some(oldest_key) = self.oldest.pop_front() {
-                self.map.remove(&oldest_key);
+        if self.map.len() > self.max {
+            while let Some(slot) = self.oldest.pop_front() {
+                self.front = self.front.wrapping_add(1);
+                if let Some(key) = slot {
+                    self.map.remove(&key);
+                    break;
+                }
             }
+        }
+
+        // Compact only after a cache's worth of removals. This bounds
+        // the queue at twice the cache size even if the oldest key stays.
+        if self.oldest.len() - self.map.len() >= self.max {
+            self.front = 0;
+            let mut position = 0;
+            self.oldest.retain(|slot| {
+                let Some(key) = slot else {
+                    return false;
+                };
+                // Every occupied queue slot has a matching map entry.
+                self.map.get_mut(key).unwrap().0 = position;
+                position += 1;
+                true
+            });
         }
     }
 }
@@ -209,6 +198,39 @@ mod tests {
         assert_eq!(t.get("ghi"), Some(&3));
         assert_eq!(t.get("jkl"), Some(&4));
         assert_eq!(t.get("mno"), Some(&5));
+    }
+
+    #[test]
+    fn reinserted_key_survives_eviction_of_its_old_slot() {
+        let mut cache = Test::new(2);
+        cache.insert("a".into(), 1);
+        cache.insert("b".into(), 2);
+        assert_eq!(cache.remove("a"), Some(1));
+        cache.insert("a".into(), 3);
+        cache.insert("c".into(), 4);
+        assert_eq!(cache.remove("b"), None);
+        assert_eq!(cache.remove("a"), Some(3));
+        assert_eq!(cache.remove("a"), None);
+        assert_eq!(cache.remove("c"), Some(4));
+    }
+
+    #[test]
+    fn repeated_takes_preserve_fifo_order_across_compaction() {
+        let mut cache = Test::new(3);
+        cache.front = usize::MAX - 1;
+        cache.insert("a".into(), 1);
+        cache.insert("b".into(), 2);
+        for value in 0..100 {
+            cache.insert("c".into(), value);
+            assert_eq!(cache.remove("c"), Some(value));
+        }
+        cache.insert("a".into(), 10);
+        cache.insert("d".into(), 4);
+        cache.insert("e".into(), 5);
+        assert_eq!(cache.remove("a"), None);
+        assert_eq!(cache.remove("b"), Some(2));
+        assert_eq!(cache.remove("d"), Some(4));
+        assert_eq!(cache.remove("e"), Some(5));
     }
 
     #[test]
