@@ -69,8 +69,8 @@ pub fn main() {
             }
         }
 
-        Command::Handshake { cipher_suite }
-        | Command::HandshakeResume { cipher_suite }
+        Command::Handshake { cipher_suite, .. }
+        | Command::HandshakeResume { cipher_suite, .. }
         | Command::HandshakeTicket { cipher_suite } => {
             let resume = ResumptionParam::from_subcommand(args.command());
             let provider = args
@@ -202,12 +202,21 @@ enum Command {
     Handshake {
         #[arg(help = "Which cipher suite to use; see `list-suites` for possible values.")]
         cipher_suite: String,
+
+        #[arg(long, help = "Store sessions on the server without resuming them")]
+        server_cache_size: Option<NonZeroUsize>,
     },
 
     #[command(about = "Runs stateful resumed handshake speed benchmarks")]
     HandshakeResume {
         #[arg(help = "Which cipher suite to use; see `list-suites` for possible values.")]
         cipher_suite: String,
+
+        #[arg(
+            long,
+            help = "Maximum sessions in the shared server cache (default: 128)"
+        )]
+        server_cache_size: Option<NonZeroUsize>,
     },
 
     #[command(about = "Runs stateless resumed handshake speed benchmarks")]
@@ -970,6 +979,7 @@ struct Parameters {
 
     /// Whether the sessions are resumed.
     resume: ResumptionParam,
+    server_cache_size: Option<NonZeroUsize>,
 
     /// The maximum fragment size (if any).
     max_fragment_size: Option<usize>,
@@ -991,6 +1001,15 @@ impl Parameters {
             proto: bench.clone(),
             client_auth: ClientAuth::No,
             resume: ResumptionParam::No,
+            server_cache_size: match args.command() {
+                Command::Handshake {
+                    server_cache_size, ..
+                }
+                | Command::HandshakeResume {
+                    server_cache_size, ..
+                } => *server_cache_size,
+                _ => None,
+            },
             max_fragment_size: None,
             plaintext_size: 1024,
         }
@@ -1055,11 +1074,14 @@ impl Parameters {
             .with_single_cert(self.proto.key_type.identity(), self.proto.key_type.key())
             .expect("bad certs/private key?");
 
-        match self.resume {
-            ResumptionParam::SessionId => {
+        match (self.resume, self.server_cache_size) {
+            (ResumptionParam::No | ResumptionParam::SessionId, Some(size)) => {
+                cfg.session_storage = ServerSessionMemoryCache::new(size.get());
+            }
+            (ResumptionParam::SessionId, None) => {
                 cfg.session_storage = ServerSessionMemoryCache::new(128);
             }
-            ResumptionParam::Tickets => {
+            (ResumptionParam::Tickets, _) => {
                 cfg.ticketer = Some(
                     cfg.provider()
                         .ticketer_factory
@@ -1067,7 +1089,7 @@ impl Parameters {
                         .unwrap(),
                 );
             }
-            ResumptionParam::No => {
+            (ResumptionParam::No, None) => {
                 cfg.session_storage = Arc::new(NoServerSessionStorage {});
             }
         }

@@ -46,6 +46,28 @@ You can inspect the makefile to get an idea of the command line arguments accept
 the right arguments, you can run benchmarks for other cipher suites (through `cargo run --release`
 or by directly launching the compiled binary).
 
+#### Server session cache
+
+Use `--server-cache-size` to vary the number of sessions shared by all server threads.
+For example, after building with `--profile=bench`, compare full TLS 1.3 handshakes
+that store tickets without redeeming them against stateful resumption:
+
+```sh
+for mode in handshake handshake-resume; do
+    for size in 128 4096; do
+        target/release/rustls-bench --threads 4 --key-type ecdsa-p256 \
+            --latency-prefix "$mode-$size" "$mode" TLS13_AES_128_GCM_SHA256 \
+            --server-cache-size "$size"
+    done
+done
+```
+
+Without this option, `handshake` disables server storage and `handshake-resume`
+uses 128 entries. Compare the server latency samples (second column, microseconds)
+at the same thread count. Increase `BENCH_MULTIPLIER` enough to fill the cache
+before interpreting steady-state results. Only successful resumptions count
+towards the `handshake-resume` timings, not full handshakes after cache misses.
+
 #### Reducing noise
 
 We usually extend the duration of the benchmarks in an attempt to neutralize the effect of cold CPU
