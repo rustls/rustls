@@ -23,10 +23,11 @@ brotli = ["dep:brotli", "dep:brotli-decompressor", "std"]
 custom-provider = []
 fips = ["aws_lc_rs", "aws-lc-rs?/fips", "webpki/aws-lc-rs-fips"]
 logging = ["log"]
+native-handoff = ["dep:rustix"]
 prefer-post-quantum = ["aws_lc_rs"] # This feature no longer has any effect beyond enabling aws_lc_rs
 read_buf = ["rustversion", "std"]
 ring = ["dep:ring", "webpki/ring"]
-std = ["webpki/std", "pki-types/std", "once_cell/std"]
+std = ["webpki/std", "pki-types/std", "once_cell/std", "rustix?/std"]
 tls12 = []
 zlib = ["dep:zlib-rs"]
 
@@ -47,6 +48,9 @@ webpki = { workspace = true }
 pki-types = { workspace = true }
 zeroize = { workspace = true }
 zlib-rs = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.6", optional = true, default-features = false, features = ["event", "net", "process"] }
 
 [dev-dependencies]
 base64 = { workspace = true }
@@ -73,6 +77,11 @@ required-features = ["aws_lc_rs"]
 [[example]]
 name = "test_ca"
 path = "examples/internal/test_ca.rs"
+
+[[test]]
+name = "native_handoff"
+path = "tests/native_handoff.rs"
+required-features = ["native-handoff", "std", "aws_lc_rs"]
 
 [[test]]
 name = "api"

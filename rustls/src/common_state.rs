@@ -119,6 +119,63 @@ impl CommonState {
         !(self.may_send_application_data && self.may_receive_application_data)
     }
 
+    #[cfg(all(
+        feature = "native-handoff",
+        feature = "std",
+        feature = "aws_lc_rs",
+        target_os = "linux"
+    ))]
+    pub(crate) fn handoff_limits(&self) -> Option<[u8; 4]> {
+        if self.protocol != Protocol::Tcp
+            || self.is_handshaking()
+            || !self.aligned_handshake
+            || self.early_traffic
+            || self.sent_fatal_alert
+            || self.write_failed
+            || self.has_sent_close_notify
+            || self.has_received_close_notify
+            || self.has_seen_eof
+            || !self.received_plaintext.is_empty()
+            || self.wants_write()
+            || self.queued_key_update_message.is_some()
+            || self.refresh_traffic_keys_pending
+            || self.enable_secret_extraction
+            || self.fips
+        {
+            return None;
+        }
+        let counters = &self.temper_counters;
+        Some([
+            counters.allowed_warning_alerts,
+            counters.allowed_renegotiation_requests,
+            counters.allowed_key_update_requests,
+            counters.allowed_middlebox_ccs,
+        ])
+    }
+
+    #[cfg(all(
+        feature = "native-handoff",
+        feature = "std",
+        feature = "aws_lc_rs",
+        target_os = "linux"
+    ))]
+    pub(crate) fn restore_handoff_limits(&mut self, limits: [u8; 4]) -> Option<()> {
+        let counters = &mut self.temper_counters;
+        let [alerts, renegotiations, updates, ccs] = limits;
+        if alerts > counters.allowed_warning_alerts
+            || renegotiations > counters.allowed_renegotiation_requests
+            || updates > counters.allowed_key_update_requests
+            || ccs > counters.allowed_middlebox_ccs
+        {
+            return None;
+        }
+        counters.allowed_warning_alerts = alerts;
+        counters.allowed_renegotiation_requests = renegotiations;
+        counters.allowed_key_update_requests = updates;
+        counters.allowed_middlebox_ccs = ccs;
+        Some(())
+    }
+
     /// Retrieves the certificate chain or the raw public key used by the peer to authenticate.
     ///
     /// The order of the certificate chain is as it appears in the TLS
@@ -931,6 +988,16 @@ impl IoState {
 }
 
 pub(crate) trait State<Data>: Send + Sync {
+    #[cfg(all(
+        feature = "native-handoff",
+        feature = "std",
+        feature = "aws_lc_rs",
+        target_os = "linux"
+    ))]
+    fn handoff_schedule(&self) -> Option<&crate::tls13::key_schedule::KeyScheduleTraffic> {
+        None
+    }
+
     fn handle<'m>(
         self: Box<Self>,
         cx: &mut Context<'_, Data>,

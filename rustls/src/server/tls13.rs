@@ -193,6 +193,16 @@ mod client_hello {
                 .early_data_request
                 .is_some();
 
+            #[cfg(all(
+                feature = "native-handoff",
+                feature = "std",
+                feature = "aws_lc_rs",
+                target_os = "linux"
+            ))]
+            {
+                cx.data.early_data_offered |= early_data_requested;
+            }
+
             // EarlyData extension is illegal in second ClientHello
             if self.previous_hello.is_some() && early_data_requested {
                 return Err({
@@ -1416,7 +1426,7 @@ impl State<ServerConnectionData> for ExpectFinished {
             }),
             false => Box::new(ExpectTraffic {
                 key_schedule: key_schedule_traffic,
-                _fin_verified: fin,
+                _origin: TrafficOrigin::Handshake(fin),
             }),
         })
     }
@@ -1429,7 +1439,34 @@ impl State<ServerConnectionData> for ExpectFinished {
 // --- Process traffic ---
 struct ExpectTraffic {
     key_schedule: KeyScheduleTraffic,
-    _fin_verified: verify::FinishedMessageVerified,
+    _origin: TrafficOrigin,
+}
+
+enum TrafficOrigin {
+    Handshake(verify::FinishedMessageVerified),
+    #[cfg(all(
+        feature = "native-handoff",
+        feature = "std",
+        feature = "aws_lc_rs",
+        target_os = "linux"
+    ))]
+    Continuation(super::handoff::Authenticated),
+}
+
+#[cfg(all(
+    feature = "native-handoff",
+    feature = "std",
+    feature = "aws_lc_rs",
+    target_os = "linux"
+))]
+pub(super) fn resume(
+    key_schedule: KeyScheduleTraffic,
+    origin: super::handoff::Authenticated,
+) -> Box<dyn State<ServerConnectionData>> {
+    Box::new(ExpectTraffic {
+        key_schedule,
+        _origin: TrafficOrigin::Continuation(origin),
+    })
 }
 
 impl ExpectTraffic {
@@ -1460,6 +1497,16 @@ impl ExpectTraffic {
 }
 
 impl State<ServerConnectionData> for ExpectTraffic {
+    #[cfg(all(
+        feature = "native-handoff",
+        feature = "std",
+        feature = "aws_lc_rs",
+        target_os = "linux"
+    ))]
+    fn handoff_schedule(&self) -> Option<&KeyScheduleTraffic> {
+        Some(&self.key_schedule)
+    }
+
     fn handle<'m>(
         mut self: Box<Self>,
         cx: &mut ServerContext<'_>,

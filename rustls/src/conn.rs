@@ -447,6 +447,22 @@ pub struct ConnectionCommon<Data> {
 }
 
 impl<Data> ConnectionCommon<Data> {
+    #[cfg(all(
+        feature = "native-handoff",
+        feature = "std",
+        feature = "aws_lc_rs",
+        target_os = "linux"
+    ))]
+    pub(crate) fn between_records(&self) -> bool {
+        self.deframer_buffer.filled().is_empty()
+            && self.sendable_plaintext.is_empty()
+            && !self.core.hs_deframer.is_active()
+            && self
+                .core
+                .seen_consecutive_empty_fragments
+                == 0
+    }
+
     /// Processes any new packets read by a previous call to
     /// [`Connection::read_tls`].
     ///

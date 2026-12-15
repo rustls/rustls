@@ -222,6 +222,42 @@ impl RecordLayer {
         self.read_seq
     }
 
+    #[cfg(all(
+        feature = "native-handoff",
+        feature = "std",
+        feature = "aws_lc_rs",
+        target_os = "linux"
+    ))]
+    pub(crate) fn handoff_progress(&self) -> Option<(u64, u64)> {
+        if !self.has_decrypted
+            || self.trial_decryption_len.is_some()
+            || self.decrypt_state != DirectionState::Active
+            || !self.is_encrypting()
+            || self.read_seq >= self.write_seq_max
+            || self.write_seq >= self.write_seq_max
+        {
+            return None;
+        }
+        Some((self.read_seq, self.write_seq))
+    }
+
+    #[cfg(all(
+        feature = "native-handoff",
+        feature = "std",
+        feature = "aws_lc_rs",
+        target_os = "linux"
+    ))]
+    pub(crate) fn resume_handoff(&mut self, read: u64, write: u64) -> Option<()> {
+        // Only a fresh pair of record ciphers can take over an existing stream.
+        if self.read_seq != 0 || self.write_seq != 0 || self.has_decrypted {
+            return None;
+        }
+        self.read_seq = read;
+        self.write_seq = write;
+        self.has_decrypted = true;
+        self.handoff_progress().map(|_| ())
+    }
+
     pub(crate) fn encrypted_len(&self, payload_len: usize) -> usize {
         self.message_encrypter
             .encrypted_payload_len(payload_len)

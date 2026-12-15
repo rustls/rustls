@@ -1278,6 +1278,13 @@ impl ConnectionCore<ServerConnectionData> {
 /// State associated with a server connection.
 #[derive(Default, Debug)]
 pub struct ServerConnectionData {
+    #[cfg(all(
+        feature = "native-handoff",
+        feature = "std",
+        feature = "aws_lc_rs",
+        target_os = "linux"
+    ))]
+    pub(super) early_data_offered: bool,
     pub(super) sni: Option<DnsName<'static>>,
     pub(super) received_resumption_data: Option<Vec<u8>>,
     pub(super) resumption_data: Vec<u8>,

@@ -519,6 +519,95 @@ pub(crate) struct KeyScheduleTraffic {
 }
 
 impl KeyScheduleTraffic {
+    // The channel capability is private to the authenticated worker exchange.
+    // Only wrapped state ever reaches a record buffer or leaves this module.
+    #[cfg(all(
+        feature = "native-handoff",
+        feature = "std",
+        feature = "aws_lc_rs",
+        target_os = "linux"
+    ))]
+    pub(crate) fn seal_handoff(
+        &self,
+        key: &crate::server::handoff::TransportKey,
+        frame: &mut alloc::vec::Vec<u8>,
+    ) -> Option<()> {
+        use aws_lc_rs::aead::Aad;
+        use zeroize::Zeroizing;
+
+        let mut protected = Zeroizing::new([0u8; 96]);
+        let inputs = [
+            &self.current_client_traffic_secret,
+            &self.current_server_traffic_secret,
+            &self.current_exporter_secret,
+        ];
+        for (chunk, input) in protected
+            .chunks_exact_mut(32)
+            .zip(inputs)
+        {
+            if input.as_ref().len() != chunk.len() {
+                return None;
+            }
+            chunk.copy_from_slice(input.as_ref());
+        }
+        let (nonce, tag) = key
+            .key()
+            .seal_in_place_separate_tag(Aad::from(frame.as_slice()), &mut protected[..])
+            .ok()?;
+        frame.extend_from_slice(nonce.as_ref());
+        frame.extend_from_slice(&protected[..]);
+        frame.extend_from_slice(tag.as_ref());
+        Some(())
+    }
+
+    #[cfg(all(
+        feature = "native-handoff",
+        feature = "std",
+        feature = "aws_lc_rs",
+        target_os = "linux"
+    ))]
+    pub(crate) fn open_server_handoff(
+        key: &crate::server::handoff::TransportKey,
+        metadata: &[u8],
+        wrapped: &[u8],
+        suite: &'static Tls13CipherSuite,
+        common: &mut CommonState,
+    ) -> Option<Self> {
+        use aws_lc_rs::aead::{Aad, NONCE_LEN, Nonce};
+        use zeroize::Zeroizing;
+
+        if wrapped.len() != NONCE_LEN + 96 + 16 {
+            return None;
+        }
+        let (nonce, ciphertext) = wrapped.split_at(NONCE_LEN);
+        let mut scratch = Zeroizing::new([0u8; 96 + 16]);
+        scratch.copy_from_slice(ciphertext);
+        let material = key
+            .key()
+            .open_in_place(
+                Nonce::try_assume_unique_for_key(nonce).ok()?,
+                Aad::from(metadata),
+                &mut scratch[..],
+            )
+            .ok()?;
+        if material.len() != 96 {
+            return None;
+        }
+        let traffic = Self {
+            ks: suite.into(),
+            current_client_traffic_secret: OkmBlock::new(&material[..32]),
+            current_server_traffic_secret: OkmBlock::new(&material[32..64]),
+            current_exporter_secret: OkmBlock::new(&material[64..]),
+        };
+        traffic
+            .ks
+            .set_decrypter(&traffic.current_client_traffic_secret, common);
+        traffic
+            .ks
+            .set_encrypter(&traffic.current_server_traffic_secret, common);
+        Some(traffic)
+    }
+
     pub(crate) fn update_encrypter_and_notify(&mut self, common: &mut CommonState) {
         let secret = self.next_application_traffic_secret(common.side);
         common.enqueue_key_update_notification();

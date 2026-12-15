@@ -631,6 +631,13 @@ pub use client::ClientConnection;
 pub mod server {
     pub(crate) mod builder;
     mod common;
+    #[cfg(all(
+        feature = "native-handoff",
+        feature = "std",
+        feature = "aws_lc_rs",
+        target_os = "linux"
+    ))]
+    pub mod handoff;
     pub(crate) mod handy;
     mod hs;
     mod server_conn;
