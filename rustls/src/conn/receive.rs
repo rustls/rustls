@@ -392,8 +392,11 @@ impl ReceivePath {
                 Err(PeerMisbehaved::RejectedEarlyDataInterleavedWithHandshakeMessage.into())
             }
 
-            // failed decryption during trial decryption.
-            None => Ok(DeframeResult::DecryptionFailed),
+            // Release rejected records even if the next record is incomplete.
+            None => {
+                self.deframer.discard_processed();
+                Ok(DeframeResult::DecryptionFailed)
+            }
         }
     }
 
