@@ -8,6 +8,7 @@ publish = false
 default = ["brotli", "tracing", "zlib"]
 brotli = ["rustls/brotli"]
 fips = ["rustls-aws-lc-rs/fips"]
+native-handoff = ["rustls/native-handoff", "dep:rustix", "dep:aws-lc-rs"]
 tracing = ["rustls/tracing", "rustls-util/tracing"]
 zlib = ["rustls/zlib"]
 
@@ -15,7 +16,12 @@ zlib = ["rustls/zlib"]
 rustls = { path = "../rustls", default-features = false, features = ["std", "webpki"] }
 tracing = { workspace = true, features = ["std"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+aws-lc-rs = { workspace = true, optional = true }
+rustix = { version = "1.1.6", optional = true, features = ["event", "net", "process"] }
+
 [dev-dependencies]
+hex = { workspace = true }
 macro_rules_attribute = { workspace = true }
 num-bigint = { workspace = true }
 pki-types = { workspace = true }
@@ -24,6 +30,11 @@ rustls-util = { path = "../rustls-util", default-features = false }
 x509-parser = { workspace = true }
 webpki = { workspace = true }
 webpki-roots = { workspace = true }
+
+[[test]]
+name = "native_handoff"
+path = "tests/native_handoff.rs"
+required-features = ["native-handoff"]
 
 [lints]
 workspace = true
