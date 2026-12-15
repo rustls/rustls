@@ -642,6 +642,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "errno"
+version = "0.3.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1168,6 +1178,12 @@ dependencies = [
  "cfg-if",
  "windows-link 0.2.1",
 ]
+
+[[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "litemap"
@@ -1711,6 +1727,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustix"
+version = "1.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+dependencies = [
+ "bitflags",
+ "errno",
+ "libc",
+ "linux-raw-sys",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rustls"
 version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1729,11 +1758,13 @@ dependencies = [
 name = "rustls"
 version = "0.24.0-dev.3"
 dependencies = [
+ "aws-lc-rs",
  "bencher",
  "brotli",
  "brotli-decompressor",
  "graviola",
  "rcgen",
+ "rustix",
  "rustls-pki-types",
  "rustls-test",
  "rustls-webpki 0.104.0-alpha.9",
@@ -1883,8 +1914,11 @@ dependencies = [
 name = "rustls-test"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "hex",
  "macro_rules_attribute",
  "num-bigint 0.5.1",
+ "rustix",
  "rustls 0.24.0-dev.3",
  "rustls-aws-lc-rs",
  "rustls-pki-types",
