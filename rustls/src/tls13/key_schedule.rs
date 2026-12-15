@@ -651,6 +651,100 @@ pub(crate) struct KeyScheduleTraffic {
 }
 
 impl KeyScheduleTraffic {
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    pub(crate) fn seal_handoff(
+        receive: &KeyScheduleTrafficReceive,
+        send: &KeyScheduleTrafficSend,
+        exporter: &KeyScheduleExporter,
+        key: &crate::server::handoff::TransportKey,
+        frame: &mut alloc::vec::Vec<u8>,
+    ) -> Option<()> {
+        use aws_lc_rs::aead::Aad;
+        use zeroize::Zeroizing;
+
+        let mut protected = Zeroizing::new([0u8; 96]);
+        let inputs = [
+            &receive.current,
+            &send.current,
+            &exporter.current_exporter_secret,
+        ];
+        for (chunk, input) in protected
+            .chunks_exact_mut(32)
+            .zip(inputs)
+        {
+            if input.as_ref().len() != chunk.len() {
+                return None;
+            }
+            chunk.copy_from_slice(input.as_ref());
+        }
+        let (nonce, tag) = key
+            .key()
+            .seal_in_place_separate_tag(Aad::from(frame.as_slice()), &mut protected[..])
+            .ok()?;
+        frame.extend_from_slice(nonce.as_ref());
+        frame.extend_from_slice(&protected[..]);
+        frame.extend_from_slice(tag.as_ref());
+        Some(())
+    }
+
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    pub(crate) fn open_server_handoff(
+        key: &crate::server::handoff::TransportKey,
+        metadata: &[u8],
+        wrapped: &[u8],
+        suite: &'static crate::Tls13CipherSuite,
+        common: &mut crate::CommonState,
+        read: u64,
+        write: u64,
+        limits: [u8; 4],
+    ) -> Option<KeyScheduleTrafficReceive> {
+        use aws_lc_rs::aead::{Aad, NONCE_LEN, Nonce};
+        use zeroize::Zeroizing;
+
+        if wrapped.len() != NONCE_LEN + 96 + 16 {
+            return None;
+        }
+        let (nonce, ciphertext) = wrapped.split_at(NONCE_LEN);
+        let mut scratch = Zeroizing::new([0u8; 96 + 16]);
+        scratch.copy_from_slice(ciphertext);
+        let material = key
+            .key()
+            .open_in_place(
+                Nonce::try_assume_unique_for_key(nonce).ok()?,
+                Aad::from(metadata),
+                &mut scratch[..],
+            )
+            .ok()?;
+        if material.len() != 96 {
+            return None;
+        }
+        use crate::common_state::{ConnectionOutput, OutputEvent};
+        let ks = KeyScheduleSuite {
+            side: Side::Server,
+            state: Tls13ProtocolSuite::Tcp(suite),
+        };
+        let (send, receive) = Self {
+            ks,
+            current_client_traffic_secret: OkmBlock::new(&material[..32]),
+            current_server_traffic_secret: OkmBlock::new(&material[32..64]),
+        }
+        .split();
+        let encrypter = ks.derive_encrypter(&send.current);
+        common
+            .send
+            .resume_handoff(send, encrypter, write)?;
+        common
+            .recv
+            .resume_handoff(ks.derive_decrypter(&receive.current), read, limits)?;
+        common
+            .outputs
+            .handle(OutputEvent::Exporter(Box::new(KeyScheduleExporter {
+                ks,
+                current_exporter_secret: OkmBlock::new(&material[64..]),
+            })));
+        Some(receive)
+    }
+
     pub(crate) fn split(self) -> (KeyScheduleTrafficSend, KeyScheduleTrafficReceive) {
         let (send, receive) = match self.ks.side {
             Side::Client => (
@@ -761,6 +855,11 @@ pub(crate) struct KeyScheduleExporter {
 }
 
 impl Exporter for KeyScheduleExporter {
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    fn server_handoff(&self) -> Option<&Self> {
+        Some(self)
+    }
+
     fn derive(&self, label: &[u8], context: Option<&[u8]>, out: &mut [u8]) -> Result<(), Error> {
         self.ks
             .export_keying_material(&self.current_exporter_secret, label, context, out)
@@ -1214,6 +1313,64 @@ mod tests {
     use crate::crypto::TLS13_TEST_SUITE;
     use crate::key_log::KeyLog;
     use crate::tls13::Tls13CipherSuite;
+
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    #[test]
+    fn damaged_or_mismatched_handoffs_cannot_start_traffic() {
+        use crate::server::handoff::TransportKey;
+
+        // Synthetic schedule. The two-worker integration test checks the
+        // positive path with the actual provider and separate processes.
+        let ks = KeyScheduleSuite {
+            side: Side::Server,
+            state: Tls13ProtocolSuite::Tcp(TLS13_TEST_SUITE),
+        };
+        let (send, receive) = KeyScheduleTraffic {
+            ks,
+            current_client_traffic_secret: OkmBlock::new(&[1; 32]),
+            current_server_traffic_secret: OkmBlock::new(&[2; 32]),
+        }
+        .split();
+        let exporter = KeyScheduleExporter {
+            ks,
+            current_exporter_secret: OkmBlock::new(&[3; 32]),
+        };
+        let key = TransportKey::for_test();
+        let metadata = b"test profile";
+        let mut frame = metadata.to_vec();
+        KeyScheduleTraffic::seal_handoff(&receive, &send, &exporter, &key, &mut frame)
+            .expect("test frame");
+        let refuse = |key: &TransportKey, bytes: &[u8]| {
+            let mut common =
+                crate::CommonState::new(Side::Server, pki_types::FipsStatus::Unvalidated);
+            let (profile, wrapped) = bytes.split_at(metadata.len());
+            assert!(
+                KeyScheduleTraffic::open_server_handoff(
+                    key,
+                    profile,
+                    wrapped,
+                    TLS13_TEST_SUITE,
+                    &mut common,
+                    0,
+                    0,
+                    [0; 4],
+                )
+                .is_none()
+            );
+            assert!(common.is_handshaking());
+        };
+        refuse(&TransportKey::for_test(), &frame);
+        for end in [metadata.len(), metadata.len() + 1, frame.len() - 1] {
+            refuse(&key, &frame[..end]);
+        }
+        for offset in [0, metadata.len(), frame.len() / 2, frame.len() - 1] {
+            let mut changed = frame.clone();
+            changed[offset] ^= 1;
+            refuse(&key, &changed);
+        }
+        frame.push(0);
+        refuse(&key, &frame);
+    }
 
     /// Checks that HKDF-Expand-Label asks the expander for exactly the
     /// number of bytes encoded in the HkdfLabel length field, for AEAD

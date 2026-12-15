@@ -22,6 +22,43 @@ pub(crate) struct SendPath {
 }
 
 impl SendPath {
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    pub(crate) fn server_handoff(&self) -> Option<(u64, &KeyScheduleTrafficSend)> {
+        let EncryptionState::Encrypting(state) = &self.encrypt_state else {
+            return None;
+        };
+        if !self.may_send_application_data
+            || self.has_sent_close_notify
+            || !matches!(state.key_update_local, KeyUpdateLocal::Idle)
+            || !matches!(state.key_update_remote, KeyUpdateRemote::Idle)
+            || state.write_seq >= state.write_seq_max
+        {
+            return None;
+        }
+        Some((state.write_seq, state.tls13_key_schedule.as_deref()?))
+    }
+
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    pub(crate) fn resume_handoff(
+        &mut self,
+        keys: KeyScheduleTrafficSend,
+        encrypter: Encrypter,
+        seq: u64,
+    ) -> Option<()> {
+        self.negotiated_version(ProtocolVersion::TLSv1_3);
+        self.set_encrypter(encrypter);
+        let EncryptionState::Encrypting(state) = &mut self.encrypt_state else {
+            return None;
+        };
+        if seq >= state.write_seq_max {
+            return None;
+        }
+        state.write_seq = seq;
+        self.update_key_schedule(Box::new(keys));
+        self.start_traffic();
+        Some(())
+    }
+
     /// Encrypt application data from `payload` into TLS records, appended to `tls`.
     ///
     /// Unlike handshake messages, application data comes from the caller, may be arbitrarily

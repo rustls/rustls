@@ -549,6 +549,13 @@ impl<S: SideData> fmt::Debug for NeedsInput<S> {
 /// Dynamically-dispatched state machine, to maintain static unreachability of
 /// per-protocol-version code.
 pub(crate) trait State<Side: SideData>: Send + Sync {
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    fn server_handoff(
+        &self,
+    ) -> Option<(&crate::tls13::key_schedule::KeyScheduleTrafficReceive, u8)> {
+        None
+    }
+
     /// Advance the state machine using `input` and emitting data to `output`.
     fn handle<'m>(
         self: Box<Self>,
@@ -637,6 +644,11 @@ impl fmt::Debug for KeyingMaterialExporter {
 /// There are several such internal implementations, depending on the context
 /// and protocol version.
 pub(crate) trait Exporter: Send + Sync {
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    fn server_handoff(&self) -> Option<&crate::tls13::key_schedule::KeyScheduleExporter> {
+        None
+    }
+
     /// Fills in `output` with derived keying material.
     ///
     /// This is deterministic depending on a base secret (implicit in `self`),

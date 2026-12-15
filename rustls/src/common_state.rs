@@ -85,6 +85,15 @@ pub struct ConnectionOutputs {
 }
 
 impl ConnectionOutputs {
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    pub(crate) fn handoff_exporter(
+        &self,
+    ) -> Option<&crate::tls13::key_schedule::KeyScheduleExporter> {
+        self.exporter
+            .as_deref()?
+            .server_handoff()
+    }
+
     fn new(fips: FipsStatus) -> Self {
         Self {
             fips,
@@ -335,6 +344,8 @@ pub(crate) trait ConnectionOutput {
 
 /// The set of events output by the low-level handshake state machine.
 pub(crate) enum Event {
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    ServerEarlyDataOffered,
     EarlyData(EarlyDataEvent),
     EchStatus(EchStatus),
     ReceivedServerName(Option<DnsName<'static>>),

@@ -27,6 +27,9 @@ pub use connection::{ReceivedEarlyData, ServerHandshake, ServerSide};
 
 pub use crate::conn::Accepted;
 
+#[cfg(all(feature = "native-handoff", target_os = "linux"))]
+pub mod handoff;
+
 pub(crate) mod handy;
 pub use handy::NoServerSessionStorage;
 #[cfg(all(feature = "webpki", feature = "std"))]

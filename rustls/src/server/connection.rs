@@ -138,6 +138,8 @@ impl TryFrom<Connection<ServerSide, Tcp>> for ServerHandshake {
 /// State associated with a server connection.
 #[derive(Default)]
 pub struct ServerSide {
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    pub(super) early_data_offered: bool,
     sni: Option<DnsName<'static>>,
     received_resumption_data: Option<Vec<u8>>,
 }
@@ -180,6 +182,8 @@ impl SideOutput for ServerSide {
     fn emit(&mut self, ev: Event) {
         match ev {
             Event::ReceivedServerName(sni) => self.sni = sni,
+            #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+            Event::ServerEarlyDataOffered => self.early_data_offered = true,
             Event::ResumptionData(data) => self.received_resumption_data = Some(data),
             _ => unreachable!(),
         }

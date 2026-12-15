@@ -400,6 +400,11 @@ mod client_hello {
                 },
             ));
 
+            #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+            if hello.early_data_requested {
+                output.emit(Event::ServerEarlyDataOffered);
+            }
+
             let doing_early_data = decide_if_early_data_allowed(
                 output,
                 hello.early_data_requested,
@@ -1748,6 +1753,11 @@ impl ExpectTraffic {
 }
 
 impl State<ServerSide> for ExpectTraffic {
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    fn server_handoff(&self) -> Option<(&KeyScheduleTrafficReceive, u8)> {
+        Some((&self.key_schedule_recv, self.counters.handoff_remaining()))
+    }
+
     fn handle<'m>(
         mut self: Box<Self>,
         input: Input<'m>,
@@ -1824,6 +1834,24 @@ impl From<Box<ExpectTraffic>> for ServerState {
     fn from(value: Box<ExpectTraffic>) -> Self {
         Self::Tls13(value)
     }
+}
+
+#[cfg(all(feature = "native-handoff", target_os = "linux"))]
+pub(super) fn resume_handoff(
+    config: Arc<ServerConfig>,
+    key_schedule_recv: KeyScheduleTrafficReceive,
+    counters: TrafficTemperCounters,
+    _authenticated: super::handoff::AuthenticatedHandoff,
+) -> ServerState {
+    Box::new(ExpectTraffic {
+        config,
+        counters,
+        key_schedule_recv,
+        // The enrolled source performed the full handshake. The authenticated
+        // control exchange attests its completion to this worker.
+        _fin_verified: FinishedMessageVerified::assertion(),
+    })
+    .into()
 }
 
 struct ExpectQuicTraffic {

@@ -16,6 +16,7 @@ exclude = ["src/testdata", "tests/**"]
 [features]
 default = ["std", "tracing", "webpki"]
 brotli = ["dep:brotli", "dep:brotli-decompressor"]
+native-handoff = ["std", "dep:aws-lc-rs", "dep:rustix"]
 std = ["pki-types/std"]
 tracing = ["dep:tracing"]
 webpki = ["dep:webpki"]
@@ -30,6 +31,10 @@ webpki = { workspace = true, optional = true }
 pki-types = { workspace = true }
 zeroize = { workspace = true }
 zlib-rs = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aws-lc-rs = { workspace = true, optional = true, features = ["alloc", "aws-lc-sys"] }
+rustix = { version = "1.1.6", optional = true, features = ["event", "net", "process"] }
 
 [dev-dependencies]
 bencher = { workspace = true }

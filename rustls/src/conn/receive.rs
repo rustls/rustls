@@ -241,6 +241,73 @@ pub(crate) struct ReceivePath {
 }
 
 impl ReceivePath {
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    pub(crate) fn server_handoff(&self) -> Option<(u64, [u8; 4])> {
+        let state = &self.decrypt_state;
+        let _aligned = self.deframer.aligned()?;
+        if !self.may_receive_application_data
+            || self.has_received_close_notify
+            || state.trial_decryption_len.is_some()
+            || state.read_seq >= SEQ_SOFT_LIMIT
+            || state.record_decrypter.is_none()
+        {
+            return None;
+        }
+        Some((
+            state.read_seq,
+            [
+                self.temper_counters
+                    .allowed_warning_alerts,
+                self.temper_counters
+                    .allowed_renegotiation_requests,
+                self.temper_counters
+                    .allowed_middlebox_ccs,
+                self.seen_consecutive_empty_fragments,
+            ],
+        ))
+    }
+
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    pub(crate) fn resume_handoff(
+        &mut self,
+        decrypter: Box<dyn RecordDecrypter>,
+        seq: u64,
+        limits: [u8; 4],
+    ) -> Option<()> {
+        let [warnings, renegotiations, ccs, empty] = limits;
+        if warnings
+            > self
+                .temper_counters
+                .allowed_warning_alerts
+            || renegotiations
+                > self
+                    .temper_counters
+                    .allowed_renegotiation_requests
+            || ccs
+                > self
+                    .temper_counters
+                    .allowed_middlebox_ccs
+            || empty > ALLOWED_CONSECUTIVE_EMPTY_FRAGMENTS_MAX
+            || seq >= SEQ_SOFT_LIMIT
+        {
+            return None;
+        }
+        self.decrypt_state
+            .set_record_decrypter(decrypter, &self.deframer.aligned()?);
+        self.decrypt_state.read_seq = seq;
+        self.decrypt_state.has_decrypted = true;
+        self.temper_counters
+            .allowed_warning_alerts = warnings;
+        self.temper_counters
+            .allowed_renegotiation_requests = renegotiations;
+        self.temper_counters
+            .allowed_middlebox_ccs = ccs;
+        self.seen_consecutive_empty_fragments = empty;
+        self.negotiated_version = Some(ProtocolVersion::TLSv1_3);
+        self.may_receive_application_data = true;
+        Some(())
+    }
+
     pub(crate) fn new(side: Side) -> Self {
         Self {
             side,
@@ -839,6 +906,18 @@ pub(crate) struct TrafficTemperCounters {
 }
 
 impl TrafficTemperCounters {
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    pub(crate) fn handoff_remaining(&self) -> u8 {
+        self.allowed_consecutive_handshake_messages
+    }
+
+    #[cfg(all(feature = "native-handoff", target_os = "linux"))]
+    pub(crate) fn resume_handoff(remaining: u8) -> Option<Self> {
+        (remaining <= Self::MAX_CONSECUTIVE_HANDSHAKE_MESSAGES).then_some(Self {
+            allowed_consecutive_handshake_messages: remaining,
+        })
+    }
+
     pub(crate) fn received_handshake_message(&mut self) -> Result<(), Error> {
         match self.allowed_consecutive_handshake_messages {
             0 => Err(PeerMisbehaved::TooManyConsecutiveHandshakeMessagesAfterHandshake.into()),
