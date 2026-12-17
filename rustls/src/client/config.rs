@@ -99,6 +99,15 @@ pub struct ClientConfig {
     /// store, and then resumed by `A`.  This would give a false impression to the user
     /// of `A` that the server certificate is fully validated.
     ///
+    /// Stored sessions are keyed by server name (within a security domain as described
+    /// above), not by other connection properties such as the ALPN protocols offered,
+    /// the port, or the IP address used to reach the server.  If the same server name
+    /// is served by different logical services that do not share resumption data -- for
+    /// example, services on different ports, or with different ALPN configuration --
+    /// sharing a store between them can cause sessions to be offered to a service that
+    /// cannot resume them, and tickets for one service to displace tickets for another.
+    /// In that case, use a separate [`Resumption`] for each logical service.
+    ///
     /// [`ServerVerifier::hash_config()`]: crate::verify::ServerVerifier::hash_config()
     pub resumption: Resumption,
 
