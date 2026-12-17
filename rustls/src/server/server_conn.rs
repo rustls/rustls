@@ -265,6 +265,8 @@ impl<'a> ClientHello<'a> {
 /// * [`ServerConfig::cert_compressors`]: depends on the crate features, see [`compress::default_cert_compressors()`].
 /// * [`ServerConfig::cert_compression_cache`]: caches the most recently used 4 compressions
 /// * [`ServerConfig::cert_decompressors`]: depends on the crate features, see [`compress::default_cert_decompressors()`].
+/// * [`ServerConfig::quic_initial`]: the default is `None` -- QUIC initial packets are protected
+///   with the provider's `TLS13_AES_128_GCM_SHA256`.
 ///
 /// # Sharing resumption storage between `ServerConfig`s
 ///
@@ -459,6 +461,25 @@ pub struct ServerConfig {
     ///
     /// [RFC8779]: https://datatracker.ietf.org/doc/rfc8879/
     pub cert_decompressors: Vec<&'static dyn compress::CertDecompressor>,
+
+    /// The cipher suite that protects QUIC initial packets, if it is not to be negotiable.
+    ///
+    /// QUIC protects initial packets with `TLS13_AES_128_GCM_SHA256`'s AEAD and
+    /// key derivation, whichever cipher suite the handshake goes on to negotiate
+    /// ([RFC 9001 section 5.2]). If this is `None` (the default), that suite is the
+    /// QUIC-compatible `TLS13_AES_128_GCM_SHA256` in [`CryptoProvider::cipher_suites`], so
+    /// it can also be negotiated.
+    ///
+    /// Set this to protect initial packets without making `TLS13_AES_128_GCM_SHA256`
+    /// negotiable: for example, to accept `TLS13_AES_256_GCM_SHA384` alone. The suite must
+    /// be `TLS13_AES_128_GCM_SHA256`, and is obtained with
+    /// [`Tls13CipherSuite::quic_suite()`]. [`ServerConfig::quic_initial_suite()`] returns it.
+    ///
+    /// This has no effect on TCP connections.
+    ///
+    /// [RFC 9001 section 5.2]: https://www.rfc-editor.org/rfc/rfc9001#section-5.2
+    /// [`Tls13CipherSuite::quic_suite()`]: crate::Tls13CipherSuite::quic_suite
+    pub quic_initial: Option<quic::Suite>,
 }
 
 impl ServerConfig {
@@ -558,8 +579,10 @@ impl ServerConfig {
     /// QUIC requires TLS 1.3 with at least one QUIC-compatible cipher suite, and a
     /// [`ServerConfig::max_early_data_size`] of either 0 or 2^32-1. It also requires a
     /// QUIC-compatible `TLS13_AES_128_GCM_SHA256` to protect initial packets
-    /// (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>). These are the
-    /// same checks made when creating a QUIC server connection.
+    /// (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>), which is returned
+    /// on success: [`ServerConfig::quic_initial`] if that is set, and otherwise the one in
+    /// the provider's cipher suites. These are the same checks made when creating a QUIC
+    /// server connection.
     pub fn quic_initial_suite(&self) -> Result<quic::Suite, Error> {
         if !self.supports_version(ProtocolVersion::TLSv1_3, Protocol::Quic) {
             return Err(Error::General(
@@ -567,7 +590,9 @@ impl ServerConfig {
             ));
         }
 
-        let suite = self.provider.quic_initial()?;
+        let suite = self
+            .provider
+            .quic_initial(self.quic_initial)?;
 
         if self.max_early_data_size != 0 && self.max_early_data_size != 0xffff_ffff {
             return Err(Error::General(
@@ -585,14 +610,19 @@ impl ServerConfig {
     /// is concerned only with cryptography, whereas this _also_ covers TLS-level
     /// configuration that NIST recommends.
     pub fn fips(&self) -> bool {
+        let quic_initial_fips = self
+            .quic_initial
+            .as_ref()
+            .map_or(true, quic::Suite::fips);
+
         #[cfg(feature = "tls12")]
         {
-            self.provider.fips() && self.require_ems
+            self.provider.fips() && self.require_ems && quic_initial_fips
         }
 
         #[cfg(not(feature = "tls12"))]
         {
-            self.provider.fips()
+            self.provider.fips() && quic_initial_fips
         }
     }
 

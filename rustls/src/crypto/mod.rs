@@ -7,6 +7,7 @@ use zeroize::Zeroize;
 
 #[cfg(all(doc, feature = "tls12"))]
 use crate::Tls12CipherSuite;
+use crate::common_state::Protocol;
 use crate::enums::CipherSuite;
 use crate::msgs::ffdhe_groups::FfdheGroup;
 use crate::sign::SigningKey;
@@ -302,7 +303,35 @@ See the documentation of the CryptoProvider type for more information.
     /// QUIC requires at least one QUIC-compatible cipher suite, and a QUIC-compatible
     /// `TLS13_AES_128_GCM_SHA256` to protect initial packets
     /// (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>).
-    pub(crate) fn quic_initial(&self) -> Result<quic::Suite, Error> {
+    ///
+    /// `configured` is the configuration's own initial suite (`ClientConfig::quic_initial`
+    /// or `ServerConfig::quic_initial`). When it is given, it protects initial packets, and
+    /// [`CryptoProvider::cipher_suites`] need not include `TLS13_AES_128_GCM_SHA256`.
+    /// Otherwise the initial suite is taken from [`CryptoProvider::cipher_suites`].
+    pub(crate) fn quic_initial(
+        &self,
+        configured: Option<quic::Suite>,
+    ) -> Result<quic::Suite, Error> {
+        if let Some(initial) = configured {
+            if initial.suite.common.suite != CipherSuite::TLS13_AES_128_GCM_SHA256 {
+                return Err(Error::General(
+                    "the QUIC initial suite must be TLS13_AES_128_GCM_SHA256".into(),
+                ));
+            }
+
+            if !self
+                .cipher_suites
+                .iter()
+                .any(|cs| cs.usable_for_protocol(Protocol::Quic))
+            {
+                return Err(Error::General(
+                    "at least one ciphersuite must support QUIC".into(),
+                ));
+            }
+
+            return Ok(initial);
+        }
+
         for cs in &self.cipher_suites {
             let SupportedCipherSuite::Tls13(cs) = cs else {
                 continue;

@@ -157,6 +157,8 @@ pub trait ResolvesClientCert: fmt::Debug + Send + Sync {
 /// * [`ClientConfig::cert_decompressors`]: depends on the crate features, see [`compress::default_cert_decompressors()`].
 /// * [`ClientConfig::cert_compressors`]: depends on the crate features, see [`compress::default_cert_compressors()`].
 /// * [`ClientConfig::cert_compression_cache`]: caches the most recently used 4 compressions
+/// * [`ClientConfig::quic_initial`]: the default is `None` -- QUIC initial packets are protected
+///   with the provider's `TLS13_AES_128_GCM_SHA256`.
 ///
 /// [`RootCertStore`]: crate::RootCertStore
 #[derive(Clone, Debug)]
@@ -289,6 +291,25 @@ pub struct ClientConfig {
     /// a cache that does no caching.
     pub cert_compression_cache: Arc<compress::CompressionCache>,
 
+    /// The cipher suite that protects QUIC initial packets, if it is not to be offered.
+    ///
+    /// QUIC protects initial packets with `TLS13_AES_128_GCM_SHA256`'s AEAD and
+    /// key derivation, whichever cipher suite the handshake goes on to negotiate
+    /// ([RFC 9001 section 5.2]). If this is `None` (the default), that suite is the
+    /// QUIC-compatible `TLS13_AES_128_GCM_SHA256` in [`CryptoProvider::cipher_suites`], so
+    /// it is also offered in the `ClientHello`.
+    ///
+    /// Set this to protect initial packets without offering `TLS13_AES_128_GCM_SHA256`:
+    /// for example, to offer `TLS13_AES_256_GCM_SHA384` or `TLS13_CHACHA20_POLY1305_SHA256`
+    /// alone. The suite must be `TLS13_AES_128_GCM_SHA256`, and is obtained with
+    /// [`Tls13CipherSuite::quic_suite()`]. [`ClientConfig::check_quic()`] returns it.
+    ///
+    /// This has no effect on TCP connections.
+    ///
+    /// [RFC 9001 section 5.2]: https://www.rfc-editor.org/rfc/rfc9001#section-5.2
+    /// [`Tls13CipherSuite::quic_suite()`]: crate::Tls13CipherSuite::quic_suite
+    pub quic_initial: Option<quic::Suite>,
+
     /// How to offer Encrypted Client Hello (ECH). The default is to not offer ECH.
     pub(super) ech_mode: Option<EchMode>,
 
@@ -412,6 +433,10 @@ impl ClientConfig {
             is_fips = is_fips && ech_mode.fips();
         }
 
+        if let Some(initial) = &self.quic_initial {
+            is_fips = is_fips && initial.fips();
+        }
+
         is_fips
     }
 
@@ -431,7 +456,9 @@ impl ClientConfig {
     /// QUIC requires TLS 1.3 with at least one QUIC-compatible cipher suite. It also requires
     /// a QUIC-compatible `TLS13_AES_128_GCM_SHA256` to protect initial packets
     /// (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>), which is returned
-    /// on success. These are the same checks made when creating a QUIC client connection.
+    /// on success: [`ClientConfig::quic_initial`] if that is set, and otherwise the one in
+    /// the provider's cipher suites. These are the same checks made when creating a QUIC
+    /// client connection.
     pub fn check_quic(&self) -> Result<quic::Suite, Error> {
         if !self
             .versions
@@ -442,7 +469,8 @@ impl ClientConfig {
             ));
         }
 
-        self.provider.quic_initial()
+        self.provider
+            .quic_initial(self.quic_initial)
     }
 
     pub(super) fn needs_key_share(&self) -> bool {

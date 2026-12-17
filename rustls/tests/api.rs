@@ -5686,7 +5686,7 @@ fn split_records(mut flight: &[u8]) -> Vec<Vec<u8>> {
 
 mod test_quic {
     use rustls::quic::{self, ConnectionCommon, Space};
-    use rustls::{CipherSuiteCommon, Tls13CipherSuite};
+    use rustls::{CipherSuiteCommon, Side, Tls13CipherSuite};
 
     use super::*;
 
@@ -6126,6 +6126,39 @@ mod test_quic {
             ))
         );
 
+        let mut server_config = make_server_config(kt, &aes_256_provider);
+        server_config.quic_initial = Some(initial_suite());
+        assert_eq!(
+            server_config
+                .quic_initial_suite()
+                .unwrap()
+                .suite
+                .common
+                .suite,
+            CipherSuite::TLS13_AES_128_GCM_SHA256
+        );
+
+        server_config.quic_initial = quic_suite(provider::cipher_suite::TLS13_AES_256_GCM_SHA384);
+        assert_eq!(
+            server_config.quic_initial_suite().err(),
+            Some(Error::General(
+                "the QUIC initial suite must be TLS13_AES_128_GCM_SHA256".into()
+            ))
+        );
+
+        let no_quic_aes_256_provider = CryptoProvider {
+            cipher_suites: vec![TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC],
+            ..provider::default_provider()
+        };
+        let mut server_config = make_server_config(kt, &no_quic_aes_256_provider);
+        server_config.quic_initial = Some(initial_suite());
+        assert_eq!(
+            server_config.quic_initial_suite().err(),
+            Some(Error::General(
+                "at least one ciphersuite must support QUIC".into()
+            ))
+        );
+
         let mut server_config = make_server_config(kt, &provider);
         server_config.max_early_data_size = 5;
         assert_eq!(
@@ -6187,6 +6220,150 @@ mod test_quic {
                 "a QUIC-compatible TLS13_AES_128_GCM_SHA256 is required for initial packets".into()
             ))
         );
+
+        let mut client_config = make_client_config(kt, &aes_256_provider);
+        client_config.quic_initial = Some(initial_suite());
+        assert_eq!(
+            client_config
+                .check_quic()
+                .unwrap()
+                .suite
+                .common
+                .suite,
+            CipherSuite::TLS13_AES_128_GCM_SHA256
+        );
+
+        client_config.quic_initial = quic_suite(provider::cipher_suite::TLS13_AES_256_GCM_SHA384);
+        assert_eq!(
+            client_config.check_quic().err(),
+            Some(Error::General(
+                "the QUIC initial suite must be TLS13_AES_128_GCM_SHA256".into()
+            ))
+        );
+
+        let no_quic_aes_256_provider = CryptoProvider {
+            cipher_suites: vec![TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC],
+            ..provider::default_provider()
+        };
+        let mut client_config = make_client_config(kt, &no_quic_aes_256_provider);
+        client_config.quic_initial = Some(initial_suite());
+        assert_eq!(
+            client_config.check_quic().err(),
+            Some(Error::General(
+                "at least one ciphersuite must support QUIC".into()
+            ))
+        );
+    }
+
+    /// A client offering only `suite` (RFC 9001 section 5.2's initial suite held apart)
+    /// gets `suite` from a server that would rather have `TLS13_AES_128_GCM_SHA256`;
+    /// a server accepting only `suite` gets it from a client that prefers
+    /// `TLS13_AES_128_GCM_SHA256`.
+    #[test]
+    fn test_quic_handshake_with_initial_suite_apart() {
+        let kt = KeyType::Ed25519;
+        for suite in [
+            provider::cipher_suite::TLS13_AES_256_GCM_SHA384,
+            provider::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+        ] {
+            println!("suite: {:?}", suite.suite());
+            let only_suite = CryptoProvider {
+                cipher_suites: vec![suite],
+                ..provider::default_provider()
+            };
+            let aes_128_first = CryptoProvider {
+                cipher_suites: vec![provider::cipher_suite::TLS13_AES_128_GCM_SHA256, suite],
+                ..provider::default_provider()
+            };
+
+            let mut client_config = make_client_config(kt, &only_suite);
+            client_config.quic_initial = Some(initial_suite());
+            let mut server_config = make_server_config(kt, &aes_128_first);
+            server_config.ignore_client_order = true;
+            check_initial_keys(&client_config, &server_config);
+            assert_eq!(
+                quic_handshake(client_config, server_config),
+                Ok(suite.suite())
+            );
+
+            let client_config = make_client_config(kt, &aes_128_first);
+            let mut server_config = make_server_config(kt, &only_suite);
+            server_config.quic_initial = Some(initial_suite());
+            check_initial_keys(&client_config, &server_config);
+            assert_eq!(
+                quic_handshake(client_config, server_config),
+                Ok(suite.suite())
+            );
+        }
+    }
+
+    /// Checks that the initial suites the two configs yield protect each other's packets.
+    fn check_initial_keys(client_config: &ClientConfig, server_config: &ServerConfig) {
+        let dcid = b"initial dcid";
+        let client = client_config
+            .check_quic()
+            .unwrap()
+            .keys(dcid, Side::Client, quic::Version::V1);
+        let server = server_config
+            .quic_initial_suite()
+            .unwrap()
+            .keys(dcid, Side::Server, quic::Version::V1);
+
+        let mut packet = [0; 7 + 8 + 16];
+        packet[..15].copy_from_slice(b"header.payload.");
+        let (header, payload_tag) = packet.split_at_mut(7);
+        let (payload, tag_buf) = payload_tag.split_at_mut(8);
+        let tag = client
+            .local
+            .packet
+            .encrypt_in_place(0, header, payload)
+            .unwrap();
+        tag_buf.copy_from_slice(tag.as_ref());
+        assert_eq!(
+            server
+                .remote
+                .packet
+                .decrypt_in_place(0, header, payload_tag)
+                .unwrap(),
+            b"payload."
+        );
+    }
+
+    /// Completes a QUIC handshake, and returns the cipher suite it negotiated.
+    fn quic_handshake(
+        client_config: ClientConfig,
+        server_config: ServerConfig,
+    ) -> Result<CipherSuite, Error> {
+        let mut client = quic::ClientConnection::new(
+            Arc::new(client_config),
+            quic::Version::V1,
+            server_name("localhost"),
+            b"client params".to_vec(),
+        )?;
+        let mut server = quic::ServerConnection::new(
+            Arc::new(server_config),
+            quic::Version::V1,
+            b"server params".to_vec(),
+        )?;
+        while client.is_handshaking() || server.is_handshaking() {
+            step(&mut client, &mut server)?;
+            step(&mut server, &mut client)?;
+        }
+        Ok(client
+            .negotiated_cipher_suite()
+            .unwrap()
+            .suite())
+    }
+
+    /// The provider's QUIC-compatible `TLS13_AES_128_GCM_SHA256`, for initial packets.
+    fn initial_suite() -> quic::Suite {
+        quic_suite(provider::cipher_suite::TLS13_AES_128_GCM_SHA256).unwrap()
+    }
+
+    fn quic_suite(suite: SupportedCipherSuite) -> Option<quic::Suite> {
+        suite
+            .tls13()
+            .and_then(|suite| suite.quic_suite())
     }
 
     #[test]

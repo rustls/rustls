@@ -1,8 +1,7 @@
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-#[cfg(feature = "std")]
-use core::fmt::Debug;
+use core::fmt::{self, Debug};
 
 /// This module contains optional APIs for implementing QUIC TLS.
 use crate::common_state::Side;
@@ -920,6 +919,19 @@ impl Suite {
             client_dst_connection_id,
             side,
         )
+    }
+
+    /// Return `true` if this is backed by a FIPS-approved implementation.
+    pub fn fips(&self) -> bool {
+        self.suite.fips() && self.quic.fips()
+    }
+}
+
+impl Debug for Suite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Suite")
+            .field("suite", &self.suite.common.suite)
+            .finish_non_exhaustive()
     }
 }
 
