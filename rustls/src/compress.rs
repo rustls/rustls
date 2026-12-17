@@ -305,7 +305,8 @@ pub enum CompressionCache {
     Disabled,
 
     /// Compressions are stored in an LRU cache.
-    #[cfg(feature = "std")]
+    ///
+    /// This variant can only be constructed with the `std` feature.
     Enabled(CompressionCacheInner),
 }
 
@@ -323,6 +324,12 @@ pub struct CompressionCacheInner {
     /// First is least-used, last is most-used.
     entries: Mutex<VecDeque<Arc<CompressionCacheEntry>>>,
 }
+
+/// Keeps `CompressionCache` exhaustive across feature sets without allowing
+/// an enabled cache to be constructed without `std`.
+#[cfg(not(feature = "std"))]
+#[derive(Debug)]
+pub struct CompressionCacheInner(core::convert::Infallible);
 
 impl CompressionCache {
     /// Make a `CompressionCache` that stores up to `size` compressed certificate messages.
@@ -352,6 +359,8 @@ impl CompressionCache {
             Self::Disabled => Self::uncached_compression(compressor, original),
             #[cfg(feature = "std")]
             Self::Enabled(_) => self.compression_for_impl(compressor, original),
+            #[cfg(not(feature = "std"))]
+            Self::Enabled(inner) => match inner.0 {},
         }
     }
 
