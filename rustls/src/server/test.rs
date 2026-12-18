@@ -81,6 +81,7 @@ fn serversessionvalue_with_cert() {
             ),
             &[1, 2, 3],
             0x12345678,
+            None,
         ))
         .encoding()
     );
@@ -529,6 +530,18 @@ fn early_data_accepted_for_first_psk_identity() {
 }
 
 #[test]
+fn legacy_session_resumes_without_early_data() {
+    let mut config = ServerConfig::builder(TEST_PROVIDER.clone().into())
+        .with_no_client_auth()
+        .with_single_cert(server_identity(), server_key())
+        .unwrap();
+    config.max_early_data_size = 1024;
+    let (_, mut conn) = resume(config, b"legacy ticket", 0, None, |_| {});
+    assert_eq!(conn.handshake_kind(), Some(crate::HandshakeKind::Resumed));
+    assert!(conn.early_exporter().is_err());
+}
+
+#[test]
 fn early_data_rejected_for_later_psk_identity() {
     // RFC 9846 section 4.3.10: "In order to accept early data, the server MUST have
     // accepted a PSK cipher suite and selected the first key offered in the client's
@@ -560,7 +573,7 @@ fn resume_with_early_data(ticket: &[u8], index: usize) -> (Option<u16>, bool) {
         .unwrap();
     config.max_early_data_size = 1024;
 
-    let (flight, mut conn) = resume(config, ticket, index, |_| {});
+    let (flight, mut conn) = resume(config, ticket, index, Some(1024), |_| {});
 
     let mut r = Reader::new(&flight[HEADER_SIZE..]);
     let HandshakeMessagePayload(HandshakePayload::ServerHello(server_hello)) =
@@ -583,6 +596,7 @@ fn resume(
     config: ServerConfig,
     ticket: &[u8],
     index: usize,
+    issued_limit: Option<u32>,
     edit: impl FnOnce(&mut ClientHelloPayload),
 ) -> (Vec<u8>, Connection<ServerSide, Tcp>) {
     let secret = [0x42u8; 32];
@@ -598,6 +612,7 @@ fn resume(
         ),
         &secret,
         0,
+        issued_limit,
     ));
     assert!(
         config
@@ -700,6 +715,7 @@ fn test_server_omits_client_certificate_type_on_resumption() {
         server_config_with_rpk_client_auth(),
         b"resumable ticket",
         0,
+        None,
         offer_certificate_types,
     );
 

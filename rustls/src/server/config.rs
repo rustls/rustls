@@ -153,11 +153,14 @@ pub struct ServerConfig {
     /// [`ServerHandshake::EarlyData`][super::ServerHandshake::EarlyData] when using
     /// [`ServerHandshake`][super::ServerHandshake].
     ///
-    /// The units for this are _both_ plaintext bytes, _and_ ciphertext
-    /// bytes, depending on whether the server accepts a client's early_data
-    /// or not.  It is therefore recommended to include some slop in
-    /// this value to account for the unknown amount of ciphertext
-    /// expansion in the latter case.
+    /// Tickets advertise a plaintext limit. Lowering this value rejects early
+    /// data for sessions issued with a higher limit. Increasing it only
+    /// affects newly issued tickets.
+    ///
+    /// Rejected records are skipped up to a bounded ciphertext limit. Excessive
+    /// fragmentation or padding can exhaust it. Before a HelloRetryRequest or
+    /// when the original allowance is unknown, the server uses the larger
+    /// of 16 KiB of ciphertext and the current limit plus record overhead.
     pub max_early_data_size: u32,
 
     /// Whether the server should send "0.5RTT" data.  This means the server

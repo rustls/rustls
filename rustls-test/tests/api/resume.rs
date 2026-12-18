@@ -1046,6 +1046,126 @@ fn rejected_early_data_is_skipped() {
 }
 
 #[test]
+fn increased_early_data_limit_only_applies_to_new_tickets() {
+    let (client_config, mut server_config) =
+        early_data_configs_allowing_client_to_send_excess_data();
+    Arc::make_mut(&mut server_config).max_early_data_size = 4096;
+    let (mut client, mut server, mut buf) =
+        make_pair_for_arc_configs(&client_config, &server_config);
+    client
+        .early_data()
+        .unwrap()
+        .write((&[0xaa; 1235]).into(), &mut buf.client_output)
+        .unwrap();
+    assert_eq!(
+        buf.handshake_until_error(&mut client, &mut server),
+        Err(ErrorFromPeer::Server(Error::PeerMisbehaved(
+            PeerMisbehaved::TooMuchEarlyDataReceived
+        )))
+    );
+}
+
+#[test]
+fn rejected_early_data_at_advertised_limit_is_skipped() {
+    let (mut client_config, mut server_config) = early_data_configs();
+    Arc::make_mut(&mut client_config).alpn_protocols = vec![b"h2".into(), b"http/1.1".into()];
+    Arc::make_mut(&mut server_config).alpn_protocols = vec![b"h2".into()];
+    let (mut client, _, mut buf) = resumable_pair(&client_config, &server_config);
+    let mut rejecting_config = (*server_config).clone();
+    rejecting_config.alpn_protocols = vec![b"http/1.1".into()];
+    let mut server = Connection::new(Arc::new(rejecting_config)).unwrap();
+
+    assert_eq!(
+        client
+            .early_data()
+            .unwrap()
+            .write((&[0xaa; 1234]).into(), &mut buf.client_output)
+            .unwrap(),
+        1234
+    );
+    let mut received = Vec::new();
+    buf.handshake_collecting_early_data(&mut client, &mut server, &mut received);
+    assert!(received.is_empty());
+    assert!(!client.side().is_early_data_accepted());
+}
+
+#[test]
+fn lowered_early_data_limit_rejects_existing_ticket() {
+    // Exceed the receive buffer and exercise the stored allowance across reads.
+    let (client_config, mut server_config) = early_data_configs();
+    Arc::make_mut(&mut server_config).max_early_data_size = 128 * 1024;
+    let (mut client, _, mut buf) = resumable_pair(&client_config, &server_config);
+    Arc::make_mut(&mut server_config).max_early_data_size = 1;
+    let mut server = Connection::new(server_config).unwrap();
+
+    for _ in 0..8 {
+        assert_eq!(
+            client
+                .early_data()
+                .unwrap()
+                .write((&[0xaa; 16_384]).into(), &mut buf.client_output)
+                .unwrap(),
+            16_384
+        );
+        transfer(&mut buf.client_output, &mut buf.server_input);
+        assert_eq!(
+            server_read(&mut server, &mut buf.server_input, &mut buf.server_output),
+            (vec![], vec![])
+        );
+    }
+
+    buf.handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Resumed));
+    assert!(!client.side().is_early_data_accepted());
+}
+
+#[test]
+fn hello_retry_request_skips_full_early_data_allowance() {
+    use rustls::client::{KeyShareSelection, KeyShareSelector};
+    use rustls::crypto::kx::SupportedKxGroup;
+
+    #[derive(Debug)]
+    struct NoShares;
+    impl KeyShareSelector for NoShares {
+        fn select_key_shares(
+            &self,
+            _: Option<usize>,
+            _: &[&'static dyn SupportedKxGroup],
+        ) -> KeyShareSelection {
+            KeyShareSelection::new()
+        }
+    }
+
+    let (mut client_config, mut server_config) = early_data_configs();
+    Arc::make_mut(&mut server_config).max_early_data_size = 16_384;
+    let (mut client, mut server, mut buf) =
+        make_pair_for_arc_configs(&client_config, &server_config);
+    buf.handshake(&mut client, &mut server);
+
+    Arc::make_mut(&mut client_config).kx_selector = &NoShares;
+    let (mut client, mut server, mut buf) =
+        make_pair_for_arc_configs(&client_config, &server_config);
+    for _ in 0..4 {
+        assert_eq!(
+            client
+                .early_data()
+                .unwrap()
+                .write((&[0xaa; 4096]).into(), &mut buf.client_output)
+                .unwrap(),
+            4096
+        );
+    }
+    let mut received = Vec::new();
+    buf.handshake_collecting_early_data(&mut client, &mut server, &mut received);
+    assert_eq!(
+        client.handshake_kind(),
+        Some(HandshakeKind::ResumedWithHelloRetryRequest)
+    );
+    assert!(received.is_empty());
+    assert!(!client.side().is_early_data_accepted());
+}
+
+#[test]
 fn next_early_data_reports_excess_early_data() {
     let (client_config, server_config) = early_data_configs_allowing_client_to_send_excess_data();
     let mut server_input = VecInput::default();
