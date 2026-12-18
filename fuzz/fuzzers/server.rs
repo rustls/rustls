@@ -44,6 +44,11 @@ fn fuzz_handshake_api(data: &[u8]) {
             other => other,
         };
 
+        let next = match next {
+            Ok(ServerHandshake::SignHandshake(sign)) => sign.with_config(&mut output),
+            other => other,
+        };
+
         server = match next {
             Ok(ServerHandshake::NeedsInput(next)) => next,
             // the handshake completed, failed, or reached a state this

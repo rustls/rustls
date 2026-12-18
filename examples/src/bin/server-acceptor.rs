@@ -108,6 +108,10 @@ fn main() {
                         .expect("error choosing configuration for connection")
                 }
 
+                ServerHandshake::SignHandshake(sign) => sign
+                    .with_config(&mut output)
+                    .expect("error signing handshake for connection"),
+
                 ServerHandshake::VerifyClientIdentity(verify) => verify
                     .with_config(&mut output)
                     .expect("error verifying client certificate for connection"),

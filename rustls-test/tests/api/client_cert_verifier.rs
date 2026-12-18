@@ -237,8 +237,14 @@ fn server_external_verifier_test_setup(
     };
     client_output.clear();
 
-    let ServerHandshake::NeedsInput(server) = accepted
+    let ServerHandshake::SignHandshake(sign) = accepted
         .choose_config(server_config, &mut server_output)
+        .unwrap()
+    else {
+        panic!("unexpected state");
+    };
+    let ServerHandshake::NeedsInput(server) = sign
+        .with_config(&mut server_output)
         .unwrap()
     else {
         panic!("unexpected state");
