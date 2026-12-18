@@ -2,7 +2,9 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::{DataKind, SEQ_HARD_LIMIT, SEQ_SOFT_LIMIT};
-use crate::crypto::cipher::{EncodableVersion, OutboundPlain, Record, RecordEncrypter};
+use crate::crypto::cipher::{
+    EncodableVersion, EncryptInput, OutboundPlain, Record, RecordEncrypter, encode_record_header,
+};
 use crate::enums::{ContentType, ProtocolVersion};
 use crate::error::{AlertDescription, ApiMisuse, Error};
 use crate::msgs::{AlertLevel, Fragmenter, HEADER_SIZE, Message, MessagePayload};
@@ -283,6 +285,7 @@ enum EncryptionState {
 impl EncryptionState {
     fn set_encrypter(&mut self, encrypter: Encrypter) {
         let Encrypter {
+            version,
             encrypter,
             limit: max_records,
         } = encrypter;
@@ -290,6 +293,7 @@ impl EncryptionState {
         match self {
             Self::Handshake => {
                 *self = Self::Encrypting(Encrypting {
+                    version,
                     encrypter,
                     write_seq_max: Ord::min(SEQ_SOFT_LIMIT, max_records),
                     write_seq: 0,
@@ -299,6 +303,7 @@ impl EncryptionState {
                 });
             }
             Self::Encrypting(encrypting) => {
+                encrypting.version = version;
                 encrypting.encrypter = encrypter;
                 encrypting.write_seq_max = Ord::min(SEQ_SOFT_LIMIT, max_records);
                 encrypting.write_seq = 0;
@@ -310,6 +315,8 @@ impl EncryptionState {
 }
 
 struct Encrypting {
+    /// The protocol version whose record protection `encrypter` applies.
+    version: ProtocolVersion,
     encrypter: Box<dyn RecordEncrypter>,
     write_seq_max: u64,
     write_seq: u64,
@@ -372,8 +379,22 @@ impl Encrypting {
         assert!(self.write_seq < SEQ_HARD_LIMIT);
         let seq = self.write_seq;
         self.write_seq += 1;
-        self.encrypter
-            .encrypt(plain, seq, output)
+
+        let wire_version = plain.version;
+        let len = self.encrypted_len(plain.payload.len());
+        let input = EncryptInput::new(&*self.encrypter, self.version, plain, seq)?;
+        debug_assert!(len <= usize::from(u16::MAX));
+        output.reserve(HEADER_SIZE + len);
+        output.extend_from_slice(&encode_record_header(
+            input.record_type(),
+            wire_version,
+            len as u16,
+        ));
+
+        let start = output.len();
+        self.encrypter.encrypt(input, output)?;
+        debug_assert_eq!(output.len() - start, len);
+        Ok(())
     }
 
     fn send_key_update_request(&mut self, tls: &mut Vec<u8>) -> Result<(), Error> {
@@ -387,8 +408,13 @@ impl Encrypting {
             return Err(Error::HandshakeNotComplete);
         };
 
-        let Encrypter { encrypter, limit } = ks.update_encrypter();
+        let Encrypter {
+            version,
+            encrypter,
+            limit,
+        } = ks.update_encrypter();
         self.key_update_local = KeyUpdateLocal::Outstanding;
+        self.version = version;
         self.encrypter = encrypter;
         self.write_seq_max = Ord::min(SEQ_SOFT_LIMIT, limit);
         self.write_seq = 0;
@@ -480,6 +506,7 @@ pub(crate) trait SendOutput {
 }
 
 pub(crate) struct Encrypter {
+    pub(crate) version: ProtocolVersion,
     pub(crate) encrypter: Box<dyn RecordEncrypter>,
     pub(crate) limit: u64,
 }
@@ -495,6 +522,7 @@ mod tests {
     fn encrypt_records_checks_limits_for_all_records() {
         let encrypt = |write_seq_max, write_seq, records| {
             let mut encrypting = Encrypting {
+                version: ProtocolVersion::TLSv1_3,
                 encrypter: Box::new(Tls13Cipher),
                 write_seq_max,
                 write_seq,

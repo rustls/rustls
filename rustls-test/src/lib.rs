@@ -9,7 +9,8 @@ use rustls::client::{
     ClientSessionKey, ServerVerifierBuilder, Tls13Session, WantsClientCert, WebPkiServerVerifier,
 };
 use rustls::crypto::cipher::{
-    EncodableVersion, InboundOpaque, Payload, Record, RecordDecrypter, RecordEncrypter,
+    EncodableVersion, EncryptInput, InboundOpaque, Payload, Record, RecordDecrypter,
+    RecordEncrypter, encode_record_header,
 };
 use rustls::crypto::kx::{NamedGroup, SupportedKxGroup};
 use rustls::crypto::{
@@ -1454,6 +1455,7 @@ impl ClientVerifier for MockClientVerifier {
 /// It consumes one of the peers, extracts its secrets, and then reconstitutes the
 /// message encrypter/decrypter.  It does not do fragmentation/joining.
 pub struct RawTls {
+    version: ProtocolVersion,
     encrypter: Box<dyn RecordEncrypter>,
     enc_seq: u64,
     decrypter: Box<dyn RecordDecrypter>,
@@ -1486,6 +1488,12 @@ impl RawTls {
             tx: (tx_seq, tx_keys),
             rx: (rx_seq, rx_keys),
         } = secrets;
+
+        let version = match suite {
+            SupportedCipherSuite::Tls12(_) => ProtocolVersion::TLSv1_2,
+            SupportedCipherSuite::Tls13(_) => ProtocolVersion::TLSv1_3,
+            _ => unreachable!("only TLS1.2 and TLS1.3 cipher suites exist"),
+        };
 
         let encrypter = match (tx_keys, suite) {
             (
@@ -1528,6 +1536,7 @@ impl RawTls {
         };
 
         Self {
+            version,
             encrypter,
             enc_seq: tx_seq,
             decrypter,
@@ -1545,9 +1554,15 @@ impl RawTls {
     /// Encrypt `msg` into a complete TLS record, including its header
     pub fn encrypt(&mut self, msg: &Record<Payload<'_>>) -> Vec<u8> {
         let msg = msg.borrow_outbound();
-        let mut record = vec![];
+        let (version, len) = (
+            msg.version,
+            self.encrypter
+                .encrypted_payload_len(msg.payload.len()),
+        );
+        let input = EncryptInput::new(&*self.encrypter, self.version, msg, self.enc_seq).unwrap();
+        let mut record = encode_record_header(input.record_type(), version, len as u16).to_vec();
         self.encrypter
-            .encrypt(msg, self.enc_seq, &mut record)
+            .encrypt(input, &mut record)
             .unwrap();
 
         self.enc_seq += 1;
@@ -1975,8 +1990,8 @@ pub fn certificate_error_expecting_name(expected: &str) -> CertificateError {
 mod plaintext {
     use rustls::ConnectionTrafficSecrets;
     use rustls::crypto::cipher::{
-        AeadKey, InboundOpaque, Iv, OutboundPlain, RecordDecrypter, RecordEncrypter,
-        Tls13AeadAlgorithm, UnsupportedOperationError, encode_record_header,
+        AeadKey, EncryptInput, InboundOpaque, Iv, RecordDecrypter, RecordEncrypter,
+        Tls13AeadAlgorithm, UnsupportedOperationError,
     };
 
     use super::*;
@@ -2008,26 +2023,15 @@ mod plaintext {
     struct Encrypter;
 
     impl RecordEncrypter for Encrypter {
-        fn encrypt(
-            &mut self,
-            record: Record<OutboundPlain<'_>>,
-            _seq: u64,
-            out: &mut Vec<u8>,
-        ) -> Result<(), Error> {
-            out.extend_from_slice(&encode_record_header(
-                ContentType::ApplicationData,
-                record.version,
-                record.payload.len() as u16,
-            ));
-            for ch in record.payload.chunks() {
-                out.extend_from_slice(ch);
-            }
-
+        fn encrypt(&mut self, input: EncryptInput<'_>, out: &mut Vec<u8>) -> Result<(), Error> {
+            // Gathering the plaintext (and the inner content type) into the output is all
+            // the "encryption" this does.
+            input.collect(&[], out);
             Ok(())
         }
 
         fn encrypted_payload_len(&self, payload_len: usize) -> usize {
-            payload_len
+            payload_len + 1
         }
     }
 

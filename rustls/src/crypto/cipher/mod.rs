@@ -159,17 +159,14 @@ pub trait RecordDecrypter: Send + Sync {
 pub trait RecordEncrypter: Send + Sync {
     /// Encrypt the given TLS record, appending it to `out`.
     ///
-    /// `seq` is the sequence number of this record, which can be used to derive a unique [`Nonce`].
+    /// The [`EncryptInput`] carries all the context required for encrypting the record payload.
     ///
-    /// A full wire-format TLS record, including all framing the ciphersuite requires,
-    /// such as any explicit nonce, padding and/or authentication tag, must be appended to `out`.
+    /// The payload including all framing the ciphersuite requires, such as any explicit nonce,
+    /// padding and/or authentication tag, must be appended to `out`. Encoding the record header
+    /// is the caller's responsibility and implementations must not write it to `out` themselves.
+    ///
     /// Any existing data on the front of `out` must be left alone.
-    fn encrypt(
-        &mut self,
-        record: Record<OutboundPlain<'_>>,
-        seq: u64,
-        out: &mut Vec<u8>,
-    ) -> Result<(), Error>;
+    fn encrypt(&mut self, input: EncryptInput<'_>, out: &mut Vec<u8>) -> Result<(), Error>;
 
     /// Return the length of the ciphertext that results from encrypting plaintext of length `payload_len`.
     ///
@@ -179,6 +176,141 @@ pub trait RecordEncrypter: Send + Sync {
     /// payload to [`Self::encrypt()`] in chunks of length `F - A`.  Each `encrypt()`
     /// is then free to pad or otherwise transform the length at its option.
     fn encrypted_payload_len(&self, payload_len: usize) -> usize;
+}
+
+/// Context required for [`RecordEncrypter`]s to encrypt a TLS record.
+///
+/// Rather than prescribing one record layout, this offers what an implementation needs through
+/// methods, so that each implementation uses only those that match what its AEAD supports.
+pub struct EncryptInput<'a> {
+    version: ProtocolVersion,
+    record: Record<OutboundPlain<'a>>,
+    seq: u64,
+    encrypted_len: usize,
+}
+
+impl<'a> EncryptInput<'a> {
+    /// Prepare `record` for encryption by `encrypter`, under `version`.
+    ///
+    /// `version` selects TLS1.2 or TLS1.3 record protection; any other version
+    /// yields [`ApiMisuse::UnsupportedProtocolVersion`].
+    pub fn new(
+        encrypter: &dyn RecordEncrypter,
+        version: ProtocolVersion,
+        record: Record<OutboundPlain<'a>>,
+        seq: u64,
+    ) -> Result<Self, Error> {
+        if !matches!(version, ProtocolVersion::TLSv1_2 | ProtocolVersion::TLSv1_3) {
+            return Err(ApiMisuse::UnsupportedProtocolVersion(version).into());
+        }
+
+        Ok(Self {
+            version,
+            encrypted_len: encrypter.encrypted_payload_len(record.payload.len()),
+            record,
+            seq,
+        })
+    }
+
+    /// The additional data to authenticate along with the payload.
+    pub fn aad(&self) -> Aad {
+        let version = self.record.version.encode();
+        match self.version {
+            ProtocolVersion::TLSv1_3 => Aad::Tls13(make_tls13_aad(
+                ContentType::ApplicationData,
+                version,
+                self.encrypted_len,
+            )),
+            _ => Aad::Tls12(make_tls12_aad(
+                self.seq,
+                self.record.typ,
+                version,
+                self.record.payload.len(),
+            )),
+        }
+    }
+
+    /// Prepare `out` for sealing contiguous plaintext out of place.
+    ///
+    /// Appends `nonce` to `out`; the implementation is then responsible for appending
+    /// the ciphertext and authentication tag.
+    ///
+    /// Returns `None` (without touching `out`) if the plaintext is fragmented, in which
+    /// case the implementation must fall back to [`Self::collect()`].
+    pub fn contiguous<'o>(&self, nonce: &[u8], out: &'o mut Vec<u8>) -> Option<EncryptInto<'o>>
+    where
+        'a: 'o,
+    {
+        let plain = self.record.payload.single_chunk()?;
+        out.extend_from_slice(nonce);
+        Some(EncryptInto {
+            typ: self.record.typ,
+            plain,
+            out,
+        })
+    }
+
+    /// Gather the plaintext into `out` for sealing in place.
+    ///
+    /// Appends `nonce` and the plaintext to `out`, returning the part of `out` to seal.
+    /// The implementation is responsible for sealing it and appending the authentication tag.
+    pub fn collect<'o>(&self, nonce: &[u8], out: &'o mut Vec<u8>) -> &'o mut [u8] {
+        out.extend_from_slice(nonce);
+        let start = out.len();
+        self.record.payload.copy_to_vec(out);
+        if self.version == ProtocolVersion::TLSv1_3 {
+            out.extend_from_slice(&self.record.typ.to_array());
+        }
+        &mut out[start..]
+    }
+
+    /// The content type that the record header carries on the wire.
+    pub fn record_type(&self) -> ContentType {
+        match self.version {
+            ProtocolVersion::TLSv1_3 => ContentType::ApplicationData,
+            _ => self.record.typ,
+        }
+    }
+
+    /// The nonce derived from the given IV and the input record's sequence number.
+    pub fn nonce(&self, iv: &Iv) -> Nonce {
+        Nonce::new(iv, self.seq)
+    }
+
+    /// The sequence number for the outgoing record.
+    #[doc(hidden)] // Only for test purposes
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+}
+
+/// Contiguous plaintext to seal out of place, appending the ciphertext and tag to `out`.
+#[non_exhaustive]
+pub struct EncryptInto<'a> {
+    /// Record type of the plaintext.
+    pub typ: ContentType,
+    /// Plaintext input to encrypt.
+    pub plain: &'a [u8],
+    /// Output buffer to append the ciphertext and authentication tag to.
+    pub out: &'a mut Vec<u8>,
+}
+
+/// The additional data authenticated along with a record's payload.
+#[non_exhaustive]
+pub enum Aad {
+    /// The TLS1.2 encoding, see [`make_tls12_aad()`].
+    Tls12([u8; TLS12_AAD_SIZE]),
+    /// The TLS1.3 encoding, see [`make_tls13_aad()`].
+    Tls13([u8; TLS13_AAD_SIZE]),
+}
+
+impl AsRef<[u8]> for Aad {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Tls12(aad) => aad,
+            Self::Tls13(aad) => aad,
+        }
+    }
 }
 
 /// A write or read IV.
@@ -327,7 +459,11 @@ pub const NONCE_LEN: usize = 12;
 ///
 /// See RFC 9846 s5.2 for the `additional_data` definition.
 #[inline]
-pub fn make_tls13_aad(typ: ContentType, version: ProtocolVersion, payload_len: usize) -> [u8; 5] {
+pub fn make_tls13_aad(
+    typ: ContentType,
+    version: ProtocolVersion,
+    payload_len: usize,
+) -> [u8; TLS13_AAD_SIZE] {
     let version = version.to_array();
     [
         typ.into(),
@@ -356,6 +492,7 @@ pub fn make_tls12_aad(
     out
 }
 
+const TLS13_AAD_SIZE: usize = 1 + 2 + 2;
 const TLS12_AAD_SIZE: usize = 8 + 1 + 2 + 2;
 
 /// A key for an AEAD algorithm.

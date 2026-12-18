@@ -4,9 +4,9 @@ use alloc::vec::Vec;
 use aws_lc_rs::{aead, tls_prf};
 use pki_types::FipsStatus;
 use rustls::crypto::cipher::{
-    AeadKey, InboundOpaque, Iv, KeyBlockShape, NONCE_LEN, Nonce, OutboundPlain, Record,
+    AeadKey, EncryptInput, InboundOpaque, Iv, KeyBlockShape, NONCE_LEN, Nonce, Record,
     RecordDecrypter, RecordEncrypter, Tls12AeadAlgorithm, UnsupportedOperationError,
-    encode_record_header, make_tls12_aad,
+    make_tls12_aad,
 };
 use rustls::crypto::kx::{ActiveKeyExchange, KeyExchangeAlgorithm, SharedSecret};
 use rustls::crypto::tls12::{Prf, PrfSecret};
@@ -319,49 +319,24 @@ impl RecordDecrypter for GcmRecordDecrypter {
 }
 
 impl RecordEncrypter for GcmRecordEncrypter {
-    fn encrypt(
-        &mut self,
-        msg: Record<OutboundPlain<'_>>,
-        seq: u64,
-        out: &mut Vec<u8>,
-    ) -> Result<(), Error> {
-        let total_len = self.encrypted_payload_len(msg.payload.len());
-
-        let nonce = aead::Nonce::assume_unique_for_key(Nonce::new(&self.iv, seq).to_array()?);
-        let aad = aead::Aad::from(make_tls12_aad(
-            seq,
-            msg.typ,
-            msg.version.encode(),
-            msg.payload.len(),
-        ));
-
-        let header = encode_record_header(msg.typ, msg.version, total_len as u16);
-        out.reserve(header.len() + total_len);
-        out.extend_from_slice(&header);
-        out.extend_from_slice(&nonce.as_ref()[4..]);
-        let start = out.len();
-
-        match msg.payload.single_chunk() {
-            // Contiguous plaintext is sealed out-of-place, straight from the
-            // borrowed input, appending onto `out`.
-            Some(plain) => {
-                self.enc_key
-                    .seal_out_of_place_append(nonce, aad, plain, &[], out)
-                    .map_err(|_| Error::EncryptError)?;
-            }
-            // Fragmented plaintext is gathered into `out` and then sealed in place.
-            // We can't use the out-of-place seal as it requires contiguous input.
-            None => {
-                msg.payload.copy_to_vec(out);
-
-                let tag = self
-                    .enc_key
-                    .seal_in_place_separate_tag(nonce, aad, &mut out[start..])
-                    .map_err(|_| Error::EncryptError)?;
-                out.extend_from_slice(tag.as_ref());
-            }
+    fn encrypt(&mut self, input: EncryptInput<'_>, out: &mut Vec<u8>) -> Result<(), Error> {
+        let nonce = input.nonce(&self.iv);
+        let aad = aead::Aad::from(input.aad());
+        let explicit_nonce = &nonce.as_bytes()[4..];
+        let nonce = aead::Nonce::assume_unique_for_key(nonce.to_array()?);
+        if let Some(data) = input.contiguous(explicit_nonce, out) {
+            return self
+                .enc_key
+                .seal_out_of_place_append(nonce, aad, data.plain, &[], data.out)
+                .map_err(|_| Error::EncryptError);
         }
 
+        let payload = input.collect(explicit_nonce, out);
+        let tag = self
+            .enc_key
+            .seal_in_place_separate_tag(nonce, aad, payload)
+            .map_err(|_| Error::EncryptError)?;
+        out.extend_from_slice(tag.as_ref());
         Ok(())
     }
 
@@ -423,49 +398,27 @@ impl RecordDecrypter for ChaCha20Poly1305RecordDecrypter {
 }
 
 impl RecordEncrypter for ChaCha20Poly1305RecordEncrypter {
-    fn encrypt(
-        &mut self,
-        msg: Record<OutboundPlain<'_>>,
-        seq: u64,
-        out: &mut Vec<u8>,
-    ) -> Result<(), Error> {
-        let total_len = self.encrypted_payload_len(msg.payload.len());
+    fn encrypt(&mut self, input: EncryptInput<'_>, out: &mut Vec<u8>) -> Result<(), Error> {
+        let nonce = aead::Nonce::assume_unique_for_key(
+            input
+                .nonce(&self.enc_offset)
+                .to_array()?,
+        );
 
-        let nonce =
-            aead::Nonce::assume_unique_for_key(Nonce::new(&self.enc_offset, seq).to_array()?);
-        let aad = aead::Aad::from(make_tls12_aad(
-            seq,
-            msg.typ,
-            msg.version.encode(),
-            msg.payload.len(),
-        ));
-
-        let header = encode_record_header(msg.typ, msg.version, total_len as u16);
-        out.reserve(header.len() + total_len);
-        out.extend_from_slice(&header);
-        let start = out.len();
-
-        match msg.payload.single_chunk() {
-            // Contiguous plaintext is sealed out-of-place, straight from the
-            // borrowed input, appending onto `out`.
-            Some(plain) => {
-                self.enc_key
-                    .seal_out_of_place_append(nonce, aad, plain, &[], out)
-                    .map_err(|_| Error::EncryptError)?;
-            }
-            // Fragmented plaintext is gathered into `out` and then sealed in place.
-            // We can't use the out-of-place seal as it requires contiguous input.
-            None => {
-                msg.payload.copy_to_vec(out);
-
-                let tag = self
-                    .enc_key
-                    .seal_in_place_separate_tag(nonce, aad, &mut out[start..])
-                    .map_err(|_| Error::EncryptError)?;
-                out.extend_from_slice(tag.as_ref());
-            }
+        let aad = aead::Aad::from(input.aad());
+        if let Some(data) = input.contiguous(&[], out) {
+            return self
+                .enc_key
+                .seal_out_of_place_append(nonce, aad, data.plain, &[], data.out)
+                .map_err(|_| Error::EncryptError);
         }
 
+        let payload = input.collect(&[], out);
+        let tag = self
+            .enc_key
+            .seal_in_place_separate_tag(nonce, aad, payload)
+            .map_err(|_| Error::EncryptError)?;
+        out.extend_from_slice(tag.as_ref());
         Ok(())
     }
 
@@ -566,7 +519,7 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    use rustls::crypto::cipher::{EncodableVersion, InboundOpaque};
+    use rustls::crypto::cipher::{EncodableVersion, InboundOpaque, OutboundPlain};
     use rustls::enums::ContentType;
 
     use super::*;
@@ -621,13 +574,15 @@ mod tests {
             payload,
         );
         let payload_len = encrypter.encrypted_payload_len(record.payload.len());
+        let input =
+            EncryptInput::new(&*encrypter, ProtocolVersion::TLSv1_2, record, TEST_SEQ).unwrap();
         let mut out = vec![fill; PREFIX_LEN];
         encrypter
-            .encrypt(record, TEST_SEQ, &mut out)
+            .encrypt(input, &mut out)
             .unwrap();
         assert_eq!(out[..PREFIX_LEN], [fill; PREFIX_LEN]);
-        assert_eq!(out.len(), PREFIX_LEN + HEADER_LEN + payload_len);
-        out.split_off(PREFIX_LEN + HEADER_LEN)
+        assert_eq!(out.len(), PREFIX_LEN + payload_len);
+        out.split_off(PREFIX_LEN)
     }
 
     fn test_key(len: usize) -> AeadKey {
@@ -641,5 +596,4 @@ mod tests {
     const TEST_EXPLICIT: [u8; GCM_EXPLICIT_NONCE_LEN] = [0x66; GCM_EXPLICIT_NONCE_LEN];
     const TEST_SEQ: u64 = 7;
     const PREFIX_LEN: usize = 3;
-    const HEADER_LEN: usize = 5;
 }
