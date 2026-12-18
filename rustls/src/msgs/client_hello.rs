@@ -23,7 +23,7 @@ use crate::enums::{
     ApplicationProtocol, CertificateCompressionAlgorithm, CertificateType, EchClientHelloType,
     ProtocolVersion,
 };
-use crate::error::InvalidMessage;
+use crate::error::{ApiMisuse, Error, InvalidMessage};
 use crate::msgs::enums::ServerNameType;
 use crate::tracing::debug;
 use crate::verify::DistinguishedName;
@@ -101,8 +101,64 @@ impl ClientHelloPayload {
         }
     }
 
+    /// Check that the extensions of this `ClientHello` fit in their 16-bit length prefix.
+    ///
+    /// The extensions that can carry large values are sized up front, so that measuring
+    /// the extensions as a whole cannot overflow any of their nested length prefixes.
+    pub(crate) fn check_size(&self) -> Result<(), Error> {
+        // Extension type and length prefix.
+        const HEADER_LEN: usize = 4;
+        let fits = |len: usize| match len <= MAX_EXTENSIONS_LEN {
+            true => Ok(()),
+            false => Err(Error::from(ApiMisuse::ClientHelloTooLarge)),
+        };
+
+        if let Some(protocols) = &self.protocols {
+            let mut len = HEADER_LEN + 2;
+            for protocol in protocols {
+                let protocol = protocol.as_ref();
+                if !(1..=0xff).contains(&protocol.len()) {
+                    return Err(ApiMisuse::InvalidApplicationProtocol.into());
+                }
+                len += 1 + protocol.len();
+            }
+            fits(len)?;
+        }
+
+        if let Some(names) = &self.certificate_authority_names {
+            fits(
+                HEADER_LEN
+                    + 2
+                    + names
+                        .iter()
+                        .map(|name| 2 + name.as_ref().len())
+                        .sum::<usize>(),
+            )?;
+        }
+
+        if let Some(params) = &self.transport_parameters {
+            fits(HEADER_LEN + params.bytes().len())?;
+        }
+
+        if let Some(EncryptedClientHello::Outer(outer)) = &self.encrypted_client_hello {
+            fits(
+                HEADER_LEN + 4 + 1 + 2 + outer.enc.bytes().len() + 2 + outer.payload.bytes().len(),
+            )?;
+        }
+
+        let mut buf = Vec::new();
+        for typ in self.collect_used() {
+            self.encode_one(typ, &mut buf);
+        }
+
+        fits(buf.len())
+    }
+
     pub(crate) const TYPICAL_LEN: usize = 512;
 }
+
+/// RFC 9846: `Extension extensions<8..2^16-1>;`
+const MAX_EXTENSIONS_LEN: usize = 0xffff;
 
 impl Codec<'_> for ClientHelloPayload {
     fn encode(&self, bytes: &mut Vec<u8>) {

@@ -1817,6 +1817,20 @@ pub enum ApiMisuse {
 
     /// Secret extraction attempted while send data was pending.
     KernelConnectionWithPendingSendData,
+
+    /// An ALPN protocol name was empty or longer than 255 bytes.
+    ///
+    /// See [`ClientConfig::alpn_protocols`][crate::client::ClientConfig::alpn_protocols].
+    InvalidApplicationProtocol,
+
+    /// The extensions of the `ClientHello` exceed the 64KB the protocol allows.
+    ///
+    /// This is caused by excessive configuration, such as too many
+    /// [`ClientConfig::alpn_protocols`][crate::client::ClientConfig::alpn_protocols] or
+    /// too many distinguished names returned by [`ServerVerifier::root_hint_subjects()`][].
+    ///
+    /// [`ServerVerifier::root_hint_subjects()`]: crate::client::danger::ServerVerifier::root_hint_subjects()
+    ClientHelloTooLarge,
 }
 
 impl fmt::Display for ApiMisuse {

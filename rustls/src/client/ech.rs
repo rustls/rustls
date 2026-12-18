@@ -463,6 +463,7 @@ impl EchState {
         // To compute the encoded AAD we add a placeholder extension with an empty payload.
         outer_hello.encrypted_client_hello =
             Some(outer_hello_ext(self, enc.clone(), vec![0; payload_len]));
+        outer_hello.check_size()?;
 
         // Next we compute the proper extension payload.
         let payload = self
@@ -750,6 +751,7 @@ impl EchState {
         // the outer hello (e.g. the inner hello may omit SNI while the outer hello will
         // always have the ECH cover name in SNI).
         self.sent_extensions = inner_hello.collect_used();
+        inner_hello.check_size()?;
 
         // If we're resuming, we need to update the PSK binder in the inner hello.
         if let Some(resuming) = resuming.as_ref() {

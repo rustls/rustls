@@ -1814,6 +1814,71 @@ fn test_client_fips_service_indicator_includes_ech_hpke_suite() {
     }
 }
 
+/// Regression test for <https://github.com/rustls/rustls/issues/3544>
+#[test]
+fn test_client_rejects_client_hello_too_large_for_ech() {
+    let suite = ALL_SUPPORTED_SUITES[0];
+    let (public_key, _) = suite.generate_key_pair().unwrap();
+    let ech_config = EchConfig::new(
+        encoding::ech_config_list(suite.suite(), &public_key.0, "testserver.com"),
+        &[suite],
+    )
+    .unwrap();
+
+    let connect = |alpn_list_len: usize, ech_mode: Option<EchMode>| {
+        // Fill a protocol name list encoding of `alpn_list_len` bytes.
+        let mut alpn_protocols = Vec::new();
+        let mut remaining = alpn_list_len;
+        while remaining > 0 {
+            let name_len = match remaining {
+                ..=256 => remaining - 1,
+                257 => 128,
+                _ => 255,
+            };
+            alpn_protocols.push(ApplicationProtocol::from(vec![b'a'; name_len]));
+            remaining -= 1 + name_len;
+        }
+
+        let builder = ClientConfig::builder(provider::DEFAULT_TLS13_PROVIDER.into());
+        let mut config = match ech_mode {
+            Some(ech_mode) => builder
+                .with_ech(ech_mode)
+                .finish(KeyType::default()),
+            None => builder.finish(KeyType::default()),
+        };
+        config.alpn_protocols = alpn_protocols;
+        Arc::new(config)
+            .connect(server_name("private.example"))
+            .build(&mut Vec::new())
+            .map(|_| ())
+    };
+
+    // Find the largest list that fits without ECH.
+    let (mut fits, mut too_large) = (0, 0x10000);
+    while too_large - fits > 1 {
+        let len = (fits + too_large) / 2;
+        match connect(len, None) {
+            Ok(()) => fits = len,
+            Err(err) => {
+                assert_eq!(err, ApiMisuse::ClientHelloTooLarge.into());
+                too_large = len;
+            }
+        }
+    }
+
+    // The ECH extension does not fit alongside that list.
+    for ech_mode in [
+        EchMode::Grease(EchGreaseConfig::new(suite, public_key)),
+        EchMode::Enable(ech_config),
+    ] {
+        connect(1024, Some(ech_mode.clone())).unwrap();
+        assert_eq!(
+            connect(fits, Some(ech_mode)).unwrap_err(),
+            ApiMisuse::ClientHelloTooLarge.into()
+        );
+    }
+}
+
 #[test]
 fn test_client_sends_no_application_data_after_ech_rejection() {
     // The server has no ECH keys, so it rejects ECH and completes the outer handshake

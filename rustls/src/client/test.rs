@@ -27,7 +27,7 @@ use crate::crypto::{
 use crate::enums::{
     ApplicationProtocol, CertificateType, ContentType, HandshakeType, ProtocolVersion,
 };
-use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
+use crate::error::{ApiMisuse, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::msgs::{
     CertificateChain, CertificateRequestExtensions, CertificateRequestPayloadTls13,
     ChangeCipherSpecPayload, ClientHelloPayload, Codec, Compression, ECCurveType, EcParameters,
@@ -755,6 +755,67 @@ fn cas_extension_in_client_hello_if_server_verifier_requests_it() {
                 .certificate_authority_names
                 .is_some(),
             cas_extension_expected
+        );
+    }
+}
+
+/// Regression test for <https://github.com/rustls/rustls/issues/3544>
+#[test]
+fn test_client_rejects_alpn_protocols_overflowing_client_hello() {
+    let connect_with_alpn = |protocols: Vec<ApplicationProtocol<'static>>| {
+        let mut config = ClientConfig::builder(Arc::new(TEST_PROVIDER.clone()))
+            .with_root_certificates(roots())
+            .with_no_client_auth()
+            .unwrap();
+        config.alpn_protocols = protocols;
+        let mut bytes = Vec::new();
+        Arc::new(config)
+            .connect(ServerName::try_from("localhost").unwrap())
+            .build(&mut bytes)
+            .map(|_| bytes)
+    };
+
+    // Build a protocol name list whose encoding (excluding its length prefix) is `len` bytes.
+    let protocols_of_len = |mut len: usize| {
+        let mut protocols = Vec::new();
+        while len > 0 {
+            let name_len = match len {
+                ..=256 => len - 1,
+                257 => 128,
+                _ => 255,
+            };
+            protocols.push(ApplicationProtocol::from(vec![b'a'; name_len]));
+            len -= 1 + name_len;
+        }
+        protocols
+    };
+
+    let mut other_extensions = Vec::new();
+    client_hello_in(&connect_with_alpn(Vec::new()).unwrap())
+        .extensions
+        .encode(&mut other_extensions);
+    // Remaining room for the ALPN extension: its type, its length, and the list length.
+    let alpn_list_max = 0xffff - (other_extensions.len() - 2) - 6;
+
+    // The largest list that fits alongside the other extensions.
+    connect_with_alpn(protocols_of_len(alpn_list_max)).unwrap();
+
+    // The list fits in its own length prefix, but the extensions as a whole do not.
+    assert_eq!(
+        connect_with_alpn(protocols_of_len(alpn_list_max + 1)).unwrap_err(),
+        ApiMisuse::ClientHelloTooLarge.into()
+    );
+
+    // The list does not fit in its own length prefix.
+    assert_eq!(
+        connect_with_alpn(protocols_of_len(0x10000)).unwrap_err(),
+        ApiMisuse::ClientHelloTooLarge.into()
+    );
+
+    for name_len in [0, 256] {
+        assert_eq!(
+            connect_with_alpn(vec![ApplicationProtocol::from(vec![b'a'; name_len])]).unwrap_err(),
+            ApiMisuse::InvalidApplicationProtocol.into()
         );
     }
 }

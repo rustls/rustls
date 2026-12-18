@@ -825,6 +825,7 @@ fn emit_client_hello_for_retry(
         compression_methods: vec![Compression::Null],
         extensions: exts,
     };
+    chp_payload.check_size()?;
 
     let ech_grease_ext = config
         .ech_mode
@@ -858,6 +859,7 @@ fn emit_client_hello_for_retry(
                 // Add the GREASE ECH extension.
                 let grease_ext = grease_ext?;
                 chp_payload.encrypted_client_hello = Some(grease_ext.clone());
+                chp_payload.check_size()?;
                 ech_status = EchStatus::Grease;
                 output.emit(Event::EchStatus(ech_status));
                 // Store the GREASE ECH extension in case we need to carry it forward in a
