@@ -14,7 +14,6 @@ use crate::client::ClientSide;
 use crate::common_state::{ConnectionOutput, Event, OutputEvent, UnborrowedPayload};
 use crate::conn::private::SideOutput;
 use crate::crypto::cipher::OutboundPlain;
-use crate::enums::ProtocolVersion;
 use crate::error::{AlertDescription, ApiMisuse, Error};
 use crate::lock::Mutex;
 use crate::msgs::{AlertLevel, Delocator, Message};
@@ -539,12 +538,6 @@ impl<'a> SendAdapter<'a> {
 }
 
 impl SendOutput for SendAdapter<'_> {
-    fn negotiated_version(&mut self, version: ProtocolVersion) {
-        self.as_locked(false)
-            .send
-            .negotiated_version(version);
-    }
-
     fn queue_requested_key_update(&mut self) -> Result<(), Error> {
         // waking the sender here is a policy decision to encourage timely execution of
         // the write-side key update, it is not strictly required at a protocol level.
@@ -616,9 +609,6 @@ mod tests {
     #[test]
     fn send_adapter_flag() {
         let mut tls = Vec::new();
-        assert!(!send_flag_for(
-            |adapter| adapter.negotiated_version(ProtocolVersion::TLSv1_3)
-        ));
         assert!(send_flag_for(|adapter| adapter
             .queue_requested_key_update()
             .unwrap()));

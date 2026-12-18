@@ -18,7 +18,6 @@ pub(crate) struct SendPath {
     /// If we signaled end of stream.
     has_sent_close_notify: bool,
     fragmenter: Fragmenter,
-    negotiated_version: Option<ProtocolVersion>,
 }
 
 impl SendPath {
@@ -128,10 +127,6 @@ impl SendPath {
 }
 
 impl SendOutput for SendPath {
-    fn negotiated_version(&mut self, version: ProtocolVersion) {
-        self.negotiated_version = Some(version);
-    }
-
     fn queue_requested_key_update(&mut self) -> Result<(), Error> {
         let EncryptionState::Encrypting(encrypting) = &mut self.encrypt_state else {
             return Err(Error::EncryptError);
@@ -459,8 +454,6 @@ impl KeyUpdateRemote {
 }
 
 pub(crate) trait SendOutput {
-    fn negotiated_version(&mut self, version: ProtocolVersion);
-
     fn queue_requested_key_update(&mut self) -> Result<(), Error>;
 
     fn note_key_update_response(&mut self);
