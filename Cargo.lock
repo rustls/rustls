@@ -276,7 +276,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "nix",
- "rustls 0.24.0-dev.3",
+ "rustls 0.24.0-dev.4",
  "rustls-aws-lc-rs",
  "rustls-webpki 0.104.0-alpha.9",
  "tracing-subscriber",
@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.24.0-dev.3"
+version = "0.24.0-dev.4"
 dependencies = [
  "bencher",
  "brotli",
@@ -1747,13 +1747,13 @@ dependencies = [
 
 [[package]]
 name = "rustls-aws-lc-rs"
-version = "0.24.0-dev.3"
+version = "0.24.0-dev.4"
 dependencies = [
  "aws-lc-rs",
  "bencher",
  "criterion",
  "rcgen",
- "rustls 0.24.0-dev.3",
+ "rustls 0.24.0-dev.4",
  "rustls-pki-types",
  "rustls-provider-test",
  "rustls-test",
@@ -1768,7 +1768,7 @@ name = "rustls-bench"
 version = "0.1.0"
 dependencies = [
  "clap",
- "rustls 0.24.0-dev.3",
+ "rustls 0.24.0-dev.4",
  "rustls-aws-lc-rs",
  "rustls-graviola",
  "rustls-test",
@@ -1784,7 +1784,7 @@ dependencies = [
  "crabgrind",
  "itertools 0.16.0",
  "rayon",
- "rustls 0.24.0-dev.3",
+ "rustls 0.24.0-dev.4",
  "rustls-aws-lc-rs",
  "rustls-fuzzing-provider",
  "rustls-test",
@@ -1796,7 +1796,7 @@ version = "0.0.1"
 dependencies = [
  "regex",
  "ring",
- "rustls 0.24.0-dev.3",
+ "rustls 0.24.0-dev.4",
  "tokio",
 ]
 
@@ -1808,7 +1808,7 @@ dependencies = [
  "hickory-resolver",
  "mio",
  "rcgen",
- "rustls 0.24.0-dev.3",
+ "rustls 0.24.0-dev.4",
  "rustls-aws-lc-rs",
  "rustls-util",
  "serde",
@@ -1822,7 +1822,7 @@ dependencies = [
 name = "rustls-fuzzing-provider"
 version = "0.1.0"
 dependencies = [
- "rustls 0.24.0-dev.3",
+ "rustls 0.24.0-dev.4",
  "tracing-subscriber",
 ]
 
@@ -1844,7 +1844,7 @@ dependencies = [
  "base64",
  "num-bigint 0.5.1",
  "openssl",
- "rustls 0.24.0-dev.3",
+ "rustls 0.24.0-dev.4",
  "rustls-aws-lc-rs",
  "rustls-util",
 ]
@@ -1862,16 +1862,16 @@ dependencies = [
 name = "rustls-post-quantum"
 version = "0.3.0-dev.2"
 dependencies = [
- "rustls 0.24.0-dev.3",
+ "rustls 0.24.0-dev.4",
  "rustls-aws-lc-rs",
 ]
 
 [[package]]
 name = "rustls-provider-test"
-version = "0.24.0-dev.3"
+version = "0.24.0-dev.4"
 dependencies = [
  "hex",
- "rustls 0.24.0-dev.3",
+ "rustls 0.24.0-dev.4",
  "rustls-aws-lc-rs",
  "serde",
  "serde_json",
@@ -1883,7 +1883,7 @@ version = "0.1.0"
 dependencies = [
  "macro_rules_attribute",
  "num-bigint 0.5.1",
- "rustls 0.24.0-dev.3",
+ "rustls 0.24.0-dev.4",
  "rustls-aws-lc-rs",
  "rustls-pki-types",
  "rustls-util",
@@ -1895,9 +1895,9 @@ dependencies = [
 
 [[package]]
 name = "rustls-util"
-version = "0.24.0-dev.3"
+version = "0.24.0-dev.4"
 dependencies = [
- "rustls 0.24.0-dev.3",
+ "rustls 0.24.0-dev.4",
  "tracing",
 ]
 
