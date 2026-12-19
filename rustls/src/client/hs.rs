@@ -906,12 +906,8 @@ fn emit_client_hello_for_retry(
         (_, Some(tls13_session)) => {
             let key_schedule =
                 KeyScheduleEarlyClient::new(tls13_session.suite, tls13_session.secret.bytes())?;
-            let mut chp = HandshakeMessagePayload(HandshakePayload::ClientHello(chp_payload));
-            tls13::fill_in_psk_binder(&key_schedule, &transcript_buffer, &mut chp);
-            (
-                MessagePayload::handshake(chp),
-                Some((tls13_session.suite, key_schedule)),
-            )
+            let payload = tls13::fill_in_psk_binder(&key_schedule, &transcript_buffer, chp_payload);
+            (payload, Some((tls13_session.suite, key_schedule)))
         }
 
         // No early key schedule in other cases.
