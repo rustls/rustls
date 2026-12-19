@@ -481,6 +481,27 @@ impl ExpectServerHelloOrHelloRetryRequest {
 /// NSS appears to use up to 1024 bytes & OpenSSL uses around 400 bytes.
 const HRR_COOKIE_MAX_LEN: usize = 1024;
 
+/// Maximum encoded length of the ALPN `ProtocolNameList` extension body.
+///
+/// Leaves ample room for the remaining `ClientHello` extensions within the
+/// 65535 byte extensions length field.
+pub(super) const ALPN_LIST_MAX_LEN: usize = 4096;
+
+fn validate_alpn_protocols(protocols: &[ApplicationProtocol<'_>]) -> Result<(), Error> {
+    let mut list_len = 0usize;
+    for protocol in protocols {
+        let len = protocol.as_ref().len();
+        if len == 0 || len > u8::MAX as usize {
+            return Err(ApiMisuse::InvalidAlpnProtocol.into());
+        }
+        list_len = list_len
+            .checked_add(1 + len)
+            .filter(|&n| n <= ALPN_LIST_MAX_LEN)
+            .ok_or(ApiMisuse::AlpnProtocolListTooLong)?;
+    }
+    Ok(())
+}
+
 pub(crate) struct ClientHelloInput {
     pub(super) config: Arc<ClientConfig>,
     pub(super) resuming: Option<Retrieved<ClientSessionValue>>,
@@ -501,6 +522,10 @@ impl ClientHelloInput {
         output: &mut dyn Output<'_>,
         config: Arc<ClientConfig>,
     ) -> Result<Self, Error> {
+        if let Some(protocols) = &extra_exts.protocols {
+            validate_alpn_protocols(protocols)?;
+        }
+
         let session_key = ClientSessionKey {
             config_hash: config.config_hash(),
             server_name,
@@ -826,9 +851,6 @@ fn emit_client_hello_for_retry(
         extensions: exts,
     };
 
-    // Validate lengths before ECH, PSK binder, or message encoding can panic or truncate.
-    chp_payload.check_encoding_lengths()?;
-
     let ech_grease_ext = config
         .ech_mode
         .as_ref()
@@ -878,10 +900,6 @@ fn emit_client_hello_for_retry(
             }
         }
         _ => {}
-    }
-
-    if ech_status != EchStatus::NotOffered {
-        chp_payload.check_encoding_lengths()?;
     }
 
     // Note what extensions we sent.

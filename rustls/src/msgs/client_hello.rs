@@ -23,7 +23,7 @@ use crate::enums::{
     ApplicationProtocol, CertificateCompressionAlgorithm, CertificateType, EchClientHelloType,
     ProtocolVersion,
 };
-use crate::error::{ApiMisuse, Error, InvalidMessage};
+use crate::error::InvalidMessage;
 use crate::msgs::enums::ServerNameType;
 use crate::tracing::debug;
 use crate::verify::DistinguishedName;
@@ -99,13 +99,6 @@ impl ClientHelloPayload {
         } else {
             false
         }
-    }
-
-    pub(crate) fn check_encoding_lengths(&self) -> Result<(), Error> {
-        if self.cipher_suites.len() > u16::MAX as usize / 2 {
-            return Err(ApiMisuse::ClientHelloTooLarge.into());
-        }
-        self.extensions.check_encoding_lengths()
     }
 
     pub(crate) const TYPICAL_LEN: usize = 512;
@@ -257,171 +250,6 @@ extension_struct! {
 }
 
 impl ClientExtensions<'_> {
-    pub(crate) fn check_encoding_lengths(&self) -> Result<(), Error> {
-        // Validate each variable length field against its own wire length prefix
-        // before calling `encode_one`, so encoding cannot panic or truncate lengths.
-        if let Some(protocols) = &self.protocols {
-            if protocols.is_empty() {
-                return Err(ApiMisuse::InvalidAlpnProtocol.into());
-            }
-            let mut list_len = 0usize;
-            for protocol in protocols {
-                let len = protocol.as_ref().len();
-                if len == 0 || len > u8::MAX as usize {
-                    return Err(ApiMisuse::InvalidAlpnProtocol.into());
-                }
-                list_len = list_len
-                    .checked_add(1 + len)
-                    .filter(|&n| n <= u16::MAX as usize)
-                    .ok_or(ApiMisuse::ClientHelloTooLarge)?;
-            }
-        }
-
-        if let Some(groups) = &self.named_groups {
-            if groups.len() > u16::MAX as usize / 2 {
-                return Err(ApiMisuse::ClientHelloTooLarge.into());
-            }
-        }
-
-        if let Some(schemes) = &self.signature_schemes {
-            if schemes.len() > u16::MAX as usize / 2 {
-                return Err(ApiMisuse::ClientHelloTooLarge.into());
-            }
-        }
-
-        if let Some(types) = &self.client_certificate_types {
-            if types.len() > u8::MAX as usize {
-                return Err(ApiMisuse::ClientHelloTooLarge.into());
-            }
-        }
-
-        if let Some(types) = &self.server_certificate_types {
-            if types.len() > u8::MAX as usize {
-                return Err(ApiMisuse::ClientHelloTooLarge.into());
-            }
-        }
-
-        if let Some(algs) = &self.certificate_compression_algorithms {
-            if algs.len() > u8::MAX as usize / 2 {
-                return Err(ApiMisuse::ClientHelloTooLarge.into());
-            }
-        }
-
-        if let Some(cas) = &self.certificate_authority_names {
-            let mut list_len = 0usize;
-            for dn in cas {
-                let len = dn.as_ref().len();
-                if len > u16::MAX as usize {
-                    return Err(ApiMisuse::ClientHelloTooLarge.into());
-                }
-                list_len = list_len
-                    .checked_add(2 + len)
-                    .filter(|&n| n <= u16::MAX as usize)
-                    .ok_or(ApiMisuse::ClientHelloTooLarge)?;
-            }
-        }
-
-        if let Some(shares) = &self.key_shares {
-            let mut list_len = 0usize;
-            for share in shares {
-                let len = share.payload.bytes().len();
-                if len > u16::MAX as usize {
-                    return Err(ApiMisuse::ClientHelloTooLarge.into());
-                }
-                list_len = list_len
-                    .checked_add(4 + len)
-                    .filter(|&n| n <= u16::MAX as usize)
-                    .ok_or(ApiMisuse::ClientHelloTooLarge)?;
-            }
-        }
-
-        if let Some(tp) = &self.transport_parameters {
-            if tp.bytes().len() > u16::MAX as usize {
-                return Err(ApiMisuse::ClientHelloTooLarge.into());
-            }
-        }
-
-        if let Some(ClientSessionTicket::Offer(ticket)) = &self.session_ticket {
-            if ticket.bytes().len() > u16::MAX as usize {
-                return Err(ApiMisuse::ClientHelloTooLarge.into());
-            }
-        }
-
-        if let Some(renego) = &self.renegotiation_info {
-            if renego.bytes().len() > u8::MAX as usize {
-                return Err(ApiMisuse::ClientHelloTooLarge.into());
-            }
-        }
-
-        if let Some(outer) = &self.encrypted_client_hello_outer {
-            if outer.len() > u8::MAX as usize / 2 {
-                return Err(ApiMisuse::ClientHelloTooLarge.into());
-            }
-        }
-
-        if let Some(EncryptedClientHello::Outer(ech)) = &self.encrypted_client_hello {
-            // Outer header: type (1) + cipher_suite (4) + config_id (1) + enc len (2) + payload len (2).
-            let total = 10usize
-                .checked_add(ech.enc.bytes().len())
-                .and_then(|n| n.checked_add(ech.payload.bytes().len()));
-            if !total.is_some_and(|n| n <= u16::MAX as usize) {
-                return Err(ApiMisuse::ClientHelloTooLarge.into());
-            }
-        }
-
-        if let Some(psk) = &self.preshared_key_offer {
-            let mut ids_len = 0usize;
-            for id in &psk.identities {
-                let len = id.identity.bytes().len();
-                if len == 0 || len > u16::MAX as usize {
-                    return Err(ApiMisuse::ClientHelloTooLarge.into());
-                }
-                ids_len = ids_len
-                    .checked_add(6 + len)
-                    .filter(|&n| n <= u16::MAX as usize)
-                    .ok_or(ApiMisuse::ClientHelloTooLarge)?;
-            }
-            let mut binders_len = 0usize;
-            for binder in &psk.binders {
-                let len = binder.as_ref().len();
-                if len == 0 || len > u8::MAX as usize {
-                    return Err(ApiMisuse::ClientHelloTooLarge.into());
-                }
-                binders_len = binders_len
-                    .checked_add(1 + len)
-                    .filter(|&n| n <= u16::MAX as usize)
-                    .ok_or(ApiMisuse::ClientHelloTooLarge)?;
-            }
-            if 4usize
-                .checked_add(ids_len)
-                .and_then(|n| n.checked_add(binders_len))
-                .is_none_or(|n| n > u16::MAX as usize)
-            {
-                return Err(ApiMisuse::ClientHelloTooLarge.into());
-            }
-        }
-
-        let order = self.used_extensions_in_encoding_order();
-        if order.is_empty() {
-            return Ok(());
-        }
-
-        // Sum each encoded extension without wrapping the outer list in a u16
-        // LengthPrefixedBuffer, which would assert on overflow.
-        let mut total = 0usize;
-        let mut ext_buf = Vec::new();
-        for item in order {
-            ext_buf.clear();
-            self.encode_one(item, &mut ext_buf);
-            total = total
-                .checked_add(ext_buf.len())
-                .filter(|&n| n <= u16::MAX as usize)
-                .ok_or(ApiMisuse::ClientHelloTooLarge)?;
-        }
-
-        Ok(())
-    }
-
     pub(crate) fn into_owned(self) -> ClientExtensions<'static> {
         let Self {
             server_name,

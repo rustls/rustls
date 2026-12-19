@@ -1821,8 +1821,8 @@ pub enum ApiMisuse {
     /// An ALPN protocol name was empty or exceeded the 255 byte RFC 7301 limit.
     InvalidAlpnProtocol,
 
-    /// A `ClientHello` field or the encoded extensions list exceeded its TLS wire length limit.
-    ClientHelloTooLarge,
+    /// The encoded ALPN protocol list exceeded the maximum allowed length (4096 bytes).
+    AlpnProtocolListTooLong,
 }
 
 impl fmt::Display for ApiMisuse {

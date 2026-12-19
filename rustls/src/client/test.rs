@@ -1915,6 +1915,18 @@ fn base_client_config() -> ClientConfig {
         .unwrap()
 }
 
+fn make_alpn_list_of_encoded_len(mut target_list_len: usize) -> Vec<ApplicationProtocol<'static>> {
+    let mut protos = Vec::new();
+    while target_list_len > 256 {
+        let name_len = (target_list_len - 3).min(255);
+        protos.push(ApplicationProtocol::from(vec![b'p'; name_len]));
+        target_list_len -= name_len + 1;
+    }
+    assert!(target_list_len >= 2);
+    protos.push(ApplicationProtocol::from(vec![b'q'; target_list_len - 1]));
+    protos
+}
+
 #[test]
 fn rejects_invalid_alpn_protocol_lengths() {
     let mut config = base_client_config();
@@ -1937,101 +1949,37 @@ fn rejects_invalid_alpn_protocol_lengths() {
 }
 
 #[test]
-fn rejects_alpn_list_exceeding_u16_max() {
-    let mut config = base_client_config();
-    // 257 * (1 + 255) = 65792 > u16::MAX (65535)
-    config.alpn_protocols = vec![ApplicationProtocol::from(vec![b'a'; 255]); 257];
-    assert_eq!(
-        client_hello_sent_for_config(config).unwrap_err(),
-        Error::ApiMisuse(ApiMisuse::ClientHelloTooLarge)
-    );
-}
-
-fn read_fragmented_client_hello(flight: &[u8]) -> ClientHelloPayload {
-    let mut reader = Reader::new(flight);
-    let mut handshake_bytes = Vec::new();
-    while reader.any_left() {
-        let record = Record::<Payload<'_>>::read(&mut reader)
-            .unwrap()
-            .into_owned();
-        assert_eq!(record.typ, ContentType::Handshake);
-        handshake_bytes.extend_from_slice(record.payload.bytes());
-    }
-    let mut hs_reader = Reader::new(&handshake_bytes);
-    let hmp = HandshakeMessagePayload::read(&mut hs_reader).unwrap();
-    assert!(!hs_reader.any_left());
-    match hmp {
-        HandshakeMessagePayload(HandshakePayload::ClientHello(ch)) => ch,
-        other => panic!("expected ClientHello, got {other:?}"),
-    }
-}
-
-#[test]
-fn rejects_client_extensions_exceeding_u16_max() {
-    // ALPN list alone fits in u16 (255 * 256 + 251 = 65531 <= 65535),
-    // but combined with the other ClientHello extensions it exceeds u16::MAX.
-    let mut config = base_client_config();
-    let mut protocols = vec![ApplicationProtocol::from(vec![b'a'; 255]); 255];
-    protocols.push(ApplicationProtocol::from(vec![b'b'; 250]));
-    config.alpn_protocols = protocols;
-    assert_eq!(
-        client_hello_sent_for_config(config).unwrap_err(),
-        Error::ApiMisuse(ApiMisuse::ClientHelloTooLarge)
-    );
-}
-
-#[test]
-fn client_extensions_boundary_at_u16_max() {
-    let baseline = client_hello_sent_for_config(base_client_config()).unwrap();
-    let mut base_exts = Vec::new();
-    baseline
-        .extensions
-        .encode(&mut base_exts);
-    // Subtract the 2 byte outer extensions length prefix.
-    let base_body_len = base_exts.len() - 2;
-    // ALPN extension overhead: 2 (type) + 2 (ext len) + 2 (list len) = 6 bytes.
-    let remaining = u16::MAX as usize - base_body_len - 6;
-
-    let make_protocols = |mut target_list_len: usize| {
-        let mut protos = Vec::new();
-        while target_list_len > 256 {
-            protos.push(ApplicationProtocol::from(vec![b'p'; 255]));
-            target_list_len -= 256;
-        }
-        assert!(target_list_len >= 2);
-        protos.push(ApplicationProtocol::from(vec![b'q'; target_list_len - 1]));
-        protos
-    };
-
+fn alpn_list_boundary_at_max_len() {
     let mut exact_config = base_client_config();
-    exact_config.alpn_protocols = make_protocols(remaining);
-    let mut bytes = Vec::new();
-    Arc::new(exact_config)
-        .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut bytes)
-        .unwrap();
-    let ch = read_fragmented_client_hello(&bytes);
-    let mut encoded_exts = Vec::new();
-    ch.extensions.encode(&mut encoded_exts);
-    assert_eq!(encoded_exts.len() - 2, u16::MAX as usize);
+    exact_config.alpn_protocols = make_alpn_list_of_encoded_len(super::hs::ALPN_LIST_MAX_LEN);
+    assert!(client_hello_sent_for_config(exact_config).is_ok());
 
     let mut over_config = base_client_config();
-    over_config.alpn_protocols = make_protocols(remaining + 1);
+    over_config.alpn_protocols = make_alpn_list_of_encoded_len(super::hs::ALPN_LIST_MAX_LEN + 1);
     assert_eq!(
         client_hello_sent_for_config(over_config).unwrap_err(),
-        Error::ApiMisuse(ApiMisuse::ClientHelloTooLarge)
+        Error::ApiMisuse(ApiMisuse::AlpnProtocolListTooLong)
     );
 }
 
 #[test]
-fn rejects_oversized_quic_transport_parameters() {
-    let exts = crate::msgs::ClientExtensions {
-        transport_parameters: Some(Payload::new(vec![0u8; u16::MAX as usize + 1])),
-        ..Default::default()
-    };
-    assert_eq!(
-        exts.check_encoding_lengths()
-            .unwrap_err(),
-        Error::ApiMisuse(ApiMisuse::ClientHelloTooLarge)
+fn rejects_many_alpn_protocols_from_issue_3544() {
+    let mut protocols = vec![ApplicationProtocol::from(b"h3".to_vec())];
+    protocols.extend(
+        core::iter::repeat_with(|| ApplicationProtocol::from(b"fake_protocol".to_vec())).take(4579),
     );
+
+    let mut config = base_client_config();
+    config.alpn_protocols = protocols.clone();
+    assert_eq!(
+        client_hello_sent_for_config(config).unwrap_err(),
+        Error::ApiMisuse(ApiMisuse::AlpnProtocolListTooLong)
+    );
+
+    let err = Arc::new(base_client_config())
+        .connect(ServerName::try_from("localhost").unwrap())
+        .with_alpn(protocols)
+        .build(&mut Vec::new())
+        .unwrap_err();
+    assert_eq!(err, Error::ApiMisuse(ApiMisuse::AlpnProtocolListTooLong));
 }
