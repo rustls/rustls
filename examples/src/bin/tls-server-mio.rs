@@ -694,7 +694,9 @@ fn make_config(args: &Args) -> Arc<ServerConfig> {
     config.alpn_protocols = args
         .proto
         .iter()
-        .map(|bytes| ApplicationProtocol::from(bytes.as_slice()).to_owned())
+        .map(|bytes| {
+            ApplicationProtocol::try_from(bytes.clone()).expect("invalid ALPN protocol name")
+        })
         .collect();
 
     Arc::new(config)

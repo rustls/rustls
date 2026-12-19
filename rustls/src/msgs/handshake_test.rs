@@ -1165,7 +1165,7 @@ fn sample_client_hello_payload() -> ClientHelloPayload {
             session_ticket: Some(ClientSessionTicket::Request),
             ec_point_formats: Some(SupportedEcPointFormats::default()),
             named_groups: Some(vec![NamedGroup::X25519]),
-            protocols: Some(vec![ApplicationProtocol::from(vec![0])]),
+            protocols: Some(vec![ApplicationProtocol::from(&[0])]),
             supported_versions: Some(SupportedProtocolVersions {
                 tls13: true,
                 ..Default::default()
@@ -1210,7 +1210,7 @@ fn sample_server_hello_payload() -> ServerHelloPayload {
             server_name_ack: Some(()),
             session_ticket_ack: Some(()),
             renegotiation_info: Some(SizedPayload::from(vec![0])),
-            selected_protocol: Some(SingleProtocolName::new(ApplicationProtocol::from(vec![0]))),
+            selected_protocol: Some(SingleProtocolName::new(ApplicationProtocol::from(&[0]))),
             key_share: Some(KeyShareEntry::new(NamedGroup::X25519, &[1, 2, 3][..])),
             preshared_key: Some(3),
             early_data_ack: Some(()),
@@ -1426,7 +1426,7 @@ fn sample_new_session_ticket_payload_tls13() -> NewSessionTicketPayloadTls13 {
 fn sample_encrypted_extensions() -> Box<EncryptedExtensions<'static>> {
     Box::new(EncryptedExtensions {
         server_name_ack: Some(()),
-        selected_protocol: Some(SingleProtocolName::new(ApplicationProtocol::from(vec![0]))),
+        selected_protocol: Some(SingleProtocolName::new(ApplicationProtocol::from(&[0]))),
         client_certificate_type: Some(CertificateType::RawPublicKey),
         server_certificate_type: Some(CertificateType::RawPublicKey),
         transport_parameters: Some(Payload::new(vec![1, 2, 3])),
