@@ -1765,6 +1765,17 @@ pub enum ApiMisuse {
         actual: usize,
     },
 
+    /// An [`ApplicationProtocol`][] was constructed from a name that cannot be encoded.
+    ///
+    /// The name must not be empty, nor longer than [`ApplicationProtocol::MAX_LEN`][].
+    ///
+    /// [`ApplicationProtocol`]: crate::enums::ApplicationProtocol
+    /// [`ApplicationProtocol::MAX_LEN`]: crate::enums::ApplicationProtocol::MAX_LEN
+    InvalidApplicationProtocolLength {
+        /// The actual name length provided
+        actual: usize,
+    },
+
     /// [`Iv::new()`][] called with a value that exceeds the maximum IV length.
     ///
     /// The IV length must not exceed [`Iv::MAX_LEN`][].

@@ -491,7 +491,7 @@ fn second_client_hello_cannot_change_alpn() {
         .with_no_client_auth()
         .with_single_cert(server_identity(), server_key())
         .unwrap();
-    config.alpn_protocols = vec![ApplicationProtocol::from(b"h2".to_vec())];
+    config.alpn_protocols = vec![ApplicationProtocol::from(b"h2")];
     let mut conn = Connection::new(config.into()).unwrap();
     let mut input = VecInput::default();
 
@@ -506,7 +506,7 @@ fn second_client_hello_cannot_change_alpn() {
     };
 
     let mut first = minimal_client_hello();
-    first.extensions.protocols = Some(vec![ApplicationProtocol::from(b"h2".to_vec())]);
+    first.extensions.protocols = Some(vec![ApplicationProtocol::from(b"h2")]);
     first.extensions.key_shares = Some(vec![]);
     input
         .read(&mut encode(first).as_slice())
@@ -514,7 +514,7 @@ fn second_client_hello_cannot_change_alpn() {
     process(&mut input, &mut conn).unwrap();
 
     let mut second = minimal_client_hello();
-    second.extensions.protocols = Some(vec![ApplicationProtocol::from(b"http/1.1".to_vec())]);
+    second.extensions.protocols = Some(vec![ApplicationProtocol::from(b"http/1.1")]);
     input
         .read(&mut encode(second).as_slice())
         .unwrap();
