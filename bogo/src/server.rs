@@ -92,7 +92,7 @@ pub(crate) fn config(
         cfg.alpn_protocols = opts
             .protocols
             .iter()
-            .map(|proto| ApplicationProtocol::from(proto.as_bytes()).to_owned())
+            .map(|proto| ApplicationProtocol::try_from(proto.as_bytes().to_vec()).unwrap())
             .collect::<Vec<_>>();
     }
 

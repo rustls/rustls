@@ -533,7 +533,10 @@ fn make_config(args: &Args) -> Arc<ClientConfig> {
     config.alpn_protocols = args
         .proto
         .iter()
-        .map(|proto| ApplicationProtocol::from(proto.as_bytes()).to_owned())
+        .map(|proto| {
+            ApplicationProtocol::try_from(proto.as_bytes().to_vec())
+                .expect("invalid ALPN protocol name")
+        })
         .collect();
     config.max_fragment_size = args.max_frag_size;
 
