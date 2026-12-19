@@ -1817,6 +1817,12 @@ pub enum ApiMisuse {
 
     /// Secret extraction attempted while send data was pending.
     KernelConnectionWithPendingSendData,
+
+    /// An ALPN protocol name was empty or exceeded the 255 byte RFC 7301 limit.
+    InvalidAlpnProtocol,
+
+    /// A `ClientHello` field or the encoded extensions list exceeded its TLS wire length limit.
+    ClientHelloTooLarge,
 }
 
 impl fmt::Display for ApiMisuse {

@@ -826,6 +826,9 @@ fn emit_client_hello_for_retry(
         extensions: exts,
     };
 
+    // Validate lengths before ECH, PSK binder, or message encoding can panic or truncate.
+    chp_payload.check_encoding_lengths()?;
+
     let ech_grease_ext = config
         .ech_mode
         .as_ref()
@@ -875,6 +878,10 @@ fn emit_client_hello_for_retry(
             }
         }
         _ => {}
+    }
+
+    if ech_status != EchStatus::NotOffered {
+        chp_payload.check_encoding_lengths()?;
     }
 
     // Note what extensions we sent.
