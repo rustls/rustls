@@ -35,6 +35,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::crypto::cipher::{EncodableVersion, Payload, Record, RecordError};
+use crate::crypto::hmac::PublicTag;
 use crate::enums::{ContentType, ContentTypeName, HandshakeType, ProtocolVersion};
 use crate::error::{AlertDescription, InvalidMessage};
 use crate::verify::DigitallySignedStruct;
@@ -298,6 +299,48 @@ impl<'a> MessagePayload<'a> {
         }
     }
 
+    /// Like [`Self::handshake()`], for a ClientHello whose PSK binder covers its own encoding.
+    ///
+    /// This combines encoding the message with computing the binder over it.  The binder is
+    /// patched into the encoding (it is always at the end), as well as being edited into `ch`.
+    ///
+    /// `ch` must offer exactly one PSK, with a placeholder binder of the final length.
+    ///
+    /// `compute_binder` is given the encoding of `ch` up to the binders list, and returns
+    /// the real binder.  It is not called if `ch` has no PSK offer.
+    pub(crate) fn client_hello_with_binder(
+        ch: ClientHelloPayload,
+        compute_binder: impl FnOnce(&[u8]) -> PublicTag,
+    ) -> Self {
+        let mut parsed = HandshakeMessagePayload(HandshakePayload::ClientHello(ch));
+        let mut encoded = parsed.encoding();
+
+        let offer = match &mut parsed.0 {
+            HandshakePayload::ClientHello(ch) => ch.preshared_key_offer.as_mut(),
+            _ => None,
+        };
+
+        if let Some(offer) = offer {
+            let plaintext_len = encoded
+                .len()
+                .saturating_sub(offer.encoded_binders_len());
+            let binder = compute_binder(&encoded[..plaintext_len]);
+            let binder = binder.as_ref();
+
+            debug_assert_eq!(offer.identities.len(), 1);
+            debug_assert_eq!(offer.binders.len(), 1);
+            debug_assert_eq!(offer.binders[0].as_ref().len(), binder.len());
+            let placeholder = encoded.len() - binder.len();
+            encoded[placeholder..].copy_from_slice(binder);
+            offer.binders[0] = PresharedKeyBinder::from(binder.to_vec());
+        }
+
+        Self::Handshake {
+            encoded: Payload::new(encoded),
+            parsed,
+        }
+    }
+
     pub(crate) fn new(
         typ: ContentType,
         vers: ProtocolVersion,
@@ -494,15 +537,6 @@ impl<'a> HandshakeMessagePayload<'a> {
                     _ => HandshakePayload::Unknown((typ, Payload::read(sub))),
                 }))
             })
-    }
-
-    pub(crate) fn encoding_for_binder_signing(&self) -> Vec<u8> {
-        let mut ret = self.encoding();
-        let ret_len = ret
-            .len()
-            .saturating_sub(self.total_binder_length());
-        ret.truncate(ret_len);
-        ret
     }
 
     pub(crate) fn total_binder_length(&self) -> usize {

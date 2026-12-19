@@ -630,10 +630,11 @@ fn resume(
     // compute a genuine binder for the resumable PSK over the final ClientHello
     let key_schedule =
         KeyScheduleEarlyServer::new(Tls13ProtocolSuite::Tcp(TLS13_TEST_SUITE), &secret).unwrap();
+    let encoded = hmp.encoding();
     let handshake_hash = TLS13_TEST_SUITE
         .common
         .hash_provider
-        .hash(&hmp.encoding_for_binder_signing());
+        .hash(&encoded[..encoded.len() - hmp.total_binder_length()]);
     let binder = key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash);
     let HandshakePayload::ClientHello(ch) = &mut hmp.0 else {
         unreachable!();
