@@ -755,12 +755,15 @@ impl EchState {
         let payload = match resuming.as_ref() {
             // If we're resuming, we need to update the PSK binder in the inner hello.
             Some(resuming) => {
-                let mut chp = HandshakeMessagePayload(HandshakePayload::ClientHello(inner_hello));
                 let key_schedule =
                     KeyScheduleEarlyClient::new(resuming.suite, resuming.secret.bytes())?;
-                tls13::fill_in_psk_binder(&key_schedule, &self.inner_hello_transcript, &mut chp);
+                let payload = tls13::fill_in_psk_binder(
+                    &key_schedule,
+                    &self.inner_hello_transcript,
+                    inner_hello,
+                );
                 self.early_data_key_schedule = Some(key_schedule);
-                MessagePayload::handshake(chp)
+                payload
             }
             None => MessagePayload::handshake(HandshakeMessagePayload(
                 HandshakePayload::ClientHello(inner_hello),
