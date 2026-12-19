@@ -41,9 +41,9 @@ use crate::hash_hs::{HandshakeHash, HandshakeHashBuffer};
 use crate::key_log::KeyLog;
 use crate::msgs::{
     CERTIFICATE_MAX_SIZE_LIMIT, CertificatePayloadTls13, ChangeCipherSpecPayload, ClientExtensions,
-    Codec, EchConfigPayload, EncryptedExtensions, ExtensionType, HandshakeMessagePayload,
-    HandshakePayload, KeyShareEntry, KeyUpdateRequest, MaybeEmpty, Message, MessagePayload,
-    NewSessionTicketPayloadTls13, PresharedKeyBinder, PresharedKeyIdentity, PresharedKeyOffer,
+    ClientHelloPayload, Codec, EchConfigPayload, EncryptedExtensions, ExtensionType,
+    HandshakeMessagePayload, HandshakePayload, KeyShareEntry, KeyUpdateRequest, MaybeEmpty,
+    Message, MessagePayload, NewSessionTicketPayloadTls13, PresharedKeyIdentity, PresharedKeyOffer,
     ServerHelloPayload, SizedPayload,
 };
 use crate::sealed::Sealed;
@@ -463,32 +463,21 @@ impl KeyExchangeChoice {
 pub(super) fn fill_in_psk_binder(
     key_schedule: &KeyScheduleEarlyClient,
     transcript: &HandshakeHashBuffer,
-    hmp: &mut HandshakeMessagePayload<'_>,
-) {
+    ch: ClientHelloPayload,
+) -> MessagePayload<'static> {
     // The binder is calculated over the clienthello, but doesn't include itself or its
     // length, or the length of its container.
-    let binder_plaintext = hmp.encoding_for_binder_signing();
-    let handshake_hash = transcript.hash_given(key_schedule.hash(), &binder_plaintext);
+    //
+    // The caller of this function must have set up the desired identity, and a
+    // matching (dummy) binder; or else the binder we compute here will be incorrect.
+    // See `prepare_resumption()`.
+    MessagePayload::client_hello_with_binder(ch, |binder_plaintext| {
+        let handshake_hash = transcript.hash_given(key_schedule.hash(), binder_plaintext);
 
-    // Run a fake key_schedule to simulate what the server will do if it chooses
-    // to resume.
-    let real_binder = key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash);
-
-    if let HandshakePayload::ClientHello(ch) = &mut hmp.0 {
-        if let Some(PresharedKeyOffer {
-            binders,
-            identities,
-        }) = &mut ch.preshared_key_offer
-        {
-            // the caller of this function must have set up the desired identity, and a
-            // matching (dummy) binder; or else the binder we compute here will be incorrect.
-            // See `prepare_resumption()`.
-            debug_assert_eq!(identities.len(), 1);
-            debug_assert_eq!(binders.len(), 1);
-            debug_assert_eq!(binders[0].as_ref().len(), real_binder.as_ref().len());
-            binders[0] = PresharedKeyBinder::from(real_binder.as_ref().to_vec());
-        }
-    };
+        // Run a fake key_schedule to simulate what the server will do if it chooses
+        // to resume.
+        key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash)
+    })
 }
 
 pub(super) fn prepare_resumption(
