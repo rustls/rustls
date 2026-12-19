@@ -92,7 +92,7 @@ pub(crate) fn config(
         cfg.alpn_protocols = opts
             .protocols
             .iter()
-            .map(|proto| ApplicationProtocol::from(proto.clone()))
+            .map(|proto| ApplicationProtocol::try_from(proto.clone()).unwrap())
             .collect::<Vec<_>>();
     }
 

@@ -215,7 +215,7 @@ impl ConnectionOutput for ConnectionOutputs {
     fn handle(&mut self, ev: OutputEvent<'_>) {
         match ev {
             OutputEvent::ApplicationProtocol(protocol) => {
-                self.alpn_protocol = Some(ApplicationProtocol::from(protocol.as_ref()).to_owned())
+                self.alpn_protocol = Some(protocol.to_owned())
             }
             OutputEvent::CipherSuite(suite) => self.suite = Some(suite),
             OutputEvent::EarlyExporter(exporter) => self.early_exporter = Some(exporter),
