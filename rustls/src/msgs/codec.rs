@@ -365,8 +365,11 @@ impl From<U24> for usize {
 
 impl Codec<'_> for U24 {
     fn encode(&self, bytes: &mut EncodeOutput) {
-        let be_bytes = u32::to_be_bytes(self.0);
-        bytes.extend_from_slice(&be_bytes[1..]);
+        let [0, be_bytes @ ..] = u32::to_be_bytes(self.0) else {
+            bytes.overflow = true;
+            return;
+        };
+        bytes.extend_from_slice(&be_bytes);
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
@@ -711,6 +714,20 @@ mod tests {
 
         let too_long = vec![ProtocolVersion::TLSv1_3; 128];
         assert_eq!(too_long.try_encoding().unwrap_err(), Error::EncodeError);
+    }
+
+    #[test]
+    fn u24_flags_overflow() {
+        assert_eq!(
+            U24(0xff_ffff).try_encoding().unwrap(),
+            vec![0xff, 0xff, 0xff]
+        );
+        assert_eq!(
+            U24(0x100_0000)
+                .try_encoding()
+                .unwrap_err(),
+            Error::EncodeError
+        );
     }
 
     #[test]
