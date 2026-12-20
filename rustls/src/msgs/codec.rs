@@ -298,8 +298,11 @@ impl<'a> LengthPrefixedBuffer<'a> {
 
 impl Drop for LengthPrefixedBuffer<'_> {
     /// Goes back and corrects the length previously inserted at the start of the structure.
+    ///
+    /// If the body is too long for its length header, the header is left as it is and
+    /// the output is marked as overflowed.
     fn drop(&mut self) {
-        let buf = &mut self.buf.buf;
+        let EncodeOutput { buf, overflow } = &mut *self.buf;
         let header_len = match self.size_len {
             ListLength::NonZeroU8 { .. } => 1,
             ListLength::U16 | ListLength::NonZeroU16 { .. } => 2,
@@ -307,7 +310,11 @@ impl Drop for LengthPrefixedBuffer<'_> {
         };
         let body_offset = self.len_offset + header_len;
         let len = (buf.len() - body_offset) as u64;
-        debug_assert!(len < 1 << (8 * header_len));
+
+        if len >= 1 << (8 * header_len) {
+            *overflow = true;
+            return;
+        }
 
         buf[self.len_offset..body_offset].copy_from_slice(&len.to_be_bytes()[8 - header_len..]);
     }
@@ -437,6 +444,11 @@ pub(crate) trait Codec<'a>: Sized {
 #[derive(Default)]
 pub(crate) struct EncodeOutput {
     buf: Vec<u8>,
+
+    /// Set if any part of the encoding was too long for its length header.
+    ///
+    /// Once set, `buf` is not a valid encoding.
+    overflow: bool,
 }
 
 impl EncodeOutput {
@@ -447,10 +459,12 @@ impl EncodeOutput {
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             buf: Vec::with_capacity(capacity),
+            overflow: false,
         }
     }
 
     pub(crate) fn into_vec(self) -> Vec<u8> {
+        debug_assert!(!self.overflow);
         self.buf
     }
 
@@ -471,7 +485,10 @@ impl EncodeOutput {
 impl From<Vec<u8>> for EncodeOutput {
     /// Continue an encoding after the existing contents of `buf`.
     fn from(buf: Vec<u8>) -> Self {
-        Self { buf }
+        Self {
+            buf,
+            overflow: false,
+        }
     }
 }
 
@@ -666,5 +683,40 @@ mod tests {
         //    extension)
         drop(nested);
         assert_eq!(buf.into_vec(), vec![0x00, 0x01, 0xaa]);
+    }
+
+    #[test]
+    fn length_prefixed_buffer_flags_overflow() {
+        let cases: [(fn() -> ListLength, usize); 3] = [
+            (
+                || ListLength::NonZeroU8 {
+                    empty_error: InvalidMessage::IllegalEmptyList("test"),
+                },
+                0xff,
+            ),
+            (|| ListLength::U16, 0xffff),
+            (
+                || ListLength::U24 {
+                    max: 0xff_ffff,
+                    error: InvalidMessage::MessageTooLarge,
+                },
+                0xff_ffff,
+            ),
+        ];
+
+        for (size_len, max) in cases {
+            for (body_len, overflows) in [(max, false), (max + 1, true)] {
+                let mut buf = EncodeOutput::new();
+                let nested = LengthPrefixedBuffer::new(size_len(), &mut buf);
+                nested
+                    .buf
+                    .extend_from_slice(&vec![0xaa; body_len]);
+                drop(nested);
+                assert_eq!(buf.overflow, overflows);
+
+                let header = &buf.as_ref()[..buf.len() - body_len];
+                assert!(header.iter().all(|b| *b == 0xff));
+            }
+        }
     }
 }
