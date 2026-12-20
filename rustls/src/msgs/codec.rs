@@ -65,7 +65,10 @@ impl<'a, L: PayloadSize<'a>, C: Cardinality> Codec<'a> for SizedPayload<'a, L, C
     fn encode(&self, bytes: &mut EncodeOutput) {
         let inner = self.inner.bytes();
         debug_assert!(inner.len() >= C::MIN);
-        debug_assert!(inner.len() <= L::MAX);
+        if inner.len() > L::MAX {
+            bytes.overflow = true;
+            return;
+        }
         L::length(inner).encode(bytes);
         bytes.extend_from_slice(inner);
     }
@@ -708,6 +711,22 @@ mod tests {
 
         let too_long = vec![ProtocolVersion::TLSv1_3; 128];
         assert_eq!(too_long.try_encoding().unwrap_err(), Error::EncodeError);
+    }
+
+    #[test]
+    fn sized_payload_flags_overflow() {
+        fn encoding<'a, L: PayloadSize<'a>>(len: usize) -> Result<Vec<u8>, Error> {
+            SizedPayload::<L, MaybeEmpty> {
+                inner: Payload::Owned(vec![0xaa; len]),
+                _marker: PhantomData,
+            }
+            .try_encoding()
+        }
+
+        assert_eq!(encoding::<u8>(0xff).unwrap().len(), 1 + 0xff);
+        assert_eq!(encoding::<u8>(0x100).unwrap_err(), Error::EncodeError);
+        assert_eq!(encoding::<u16>(0xffff).unwrap().len(), 2 + 0xffff);
+        assert_eq!(encoding::<u16>(0x1_0000).unwrap_err(), Error::EncodeError);
     }
 
     #[test]
