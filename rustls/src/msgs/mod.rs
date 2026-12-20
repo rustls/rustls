@@ -296,7 +296,7 @@ impl<'a> MessagePayload<'a> {
 
     pub(crate) fn handshake(parsed: HandshakeMessagePayload<'a>) -> Result<Self, Error> {
         Ok(Self::Handshake {
-            encoded: Payload::new(parsed.encoding()),
+            encoded: Payload::new(parsed.try_encoding()?),
             parsed,
         })
     }
@@ -315,7 +315,7 @@ impl<'a> MessagePayload<'a> {
         compute_binder: impl FnOnce(&[u8]) -> PublicTag,
     ) -> Result<Self, Error> {
         let mut parsed = HandshakeMessagePayload(HandshakePayload::ClientHello(ch));
-        let mut encoded = parsed.encoding();
+        let mut encoded = parsed.try_encoding()?;
 
         let offer = match &mut parsed.0 {
             HandshakePayload::ClientHello(ch) => ch.preshared_key_offer.as_mut(),
@@ -763,6 +763,19 @@ mod tests {
 
     use super::*;
     use crate::error::AlertDescription;
+
+    #[test]
+    fn handshake_fails_if_body_too_long() {
+        let unknown = |len| {
+            MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Unknown((
+                HandshakeType(0xff),
+                Payload::new(vec![0u8; len]),
+            ))))
+        };
+
+        assert!(unknown(0xff_ffff).is_ok());
+        assert_eq!(unknown(0x100_0000).unwrap_err(), Error::EncodeError);
+    }
 
     #[test]
     fn test_read_fuzz_corpus() {

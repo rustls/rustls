@@ -7,7 +7,7 @@ use pki_types::{CertificateDer, SubjectPublicKeyInfoDer};
 use zeroize::Zeroize;
 
 use crate::crypto::cipher::Payload;
-use crate::error::InvalidMessage;
+use crate::error::{Error, InvalidMessage};
 
 /// A payload with unknown content.
 ///
@@ -424,6 +424,13 @@ pub(crate) trait Codec<'a>: Sized {
         bytes.into_vec()
     }
 
+    /// [`Codec::encoding()`], but fails if an internal length overflowed.
+    fn try_encoding(&self) -> Result<Vec<u8>, Error> {
+        let mut bytes = EncodeOutput::with_capacity(self.size_hint().unwrap_or_default());
+        self.encode(&mut bytes);
+        bytes.try_into_vec()
+    }
+
     /// Starting capacity for the [`Codec::encoding()`] buffer.
     fn size_hint(&self) -> Option<usize> {
         None
@@ -466,6 +473,14 @@ impl EncodeOutput {
     pub(crate) fn into_vec(self) -> Vec<u8> {
         debug_assert!(!self.overflow);
         self.buf
+    }
+
+    /// [`Self::into_vec()`], but fails if an internal length overflowed.
+    pub(crate) fn try_into_vec(self) -> Result<Vec<u8>, Error> {
+        match self.overflow {
+            true => Err(Error::EncodeError),
+            false => Ok(self.buf),
+        }
     }
 
     pub(crate) fn push(&mut self, byte: u8) {
@@ -670,6 +685,7 @@ mod tests {
     use std::vec;
 
     use super::*;
+    use crate::enums::ProtocolVersion;
 
     #[test]
     fn interrupted_length_prefixed_buffer_leaves_maximum_length() {
@@ -683,6 +699,15 @@ mod tests {
         //    extension)
         drop(nested);
         assert_eq!(buf.into_vec(), vec![0x00, 0x01, 0xaa]);
+    }
+
+    #[test]
+    fn try_encoding_fails_on_overflow() {
+        let longest = vec![ProtocolVersion::TLSv1_3; 127];
+        assert_eq!(longest.try_encoding().unwrap().len(), 1 + 127 * 2);
+
+        let too_long = vec![ProtocolVersion::TLSv1_3; 128];
+        assert_eq!(too_long.try_encoding().unwrap_err(), Error::EncodeError);
     }
 
     #[test]

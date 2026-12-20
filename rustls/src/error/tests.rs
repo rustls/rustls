@@ -312,6 +312,7 @@ fn error_display() {
             "encrypted client hello failure: NoCompatibleConfig",
         ),
         (Error::EncryptError, "cannot encrypt message"),
+        (Error::EncodeError, "cannot encode message"),
         (
             Error::NoSuitableCertificate,
             "no suitable certificate found",
@@ -455,6 +456,7 @@ fn alert_mapping() {
             Ok(AlertDescription::GeneralError),
         ),
         (Error::EncryptError, Err(())),
+        (Error::EncodeError, Err(())),
         (Error::HandshakeNotComplete, Err(())),
         (Error::FailedToGetCurrentTime, Err(())),
         (Error::FailedToGetRandomBytes, Err(())),
