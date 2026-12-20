@@ -23,7 +23,7 @@ use crate::enums::{
     ApplicationProtocol, CertificateCompressionAlgorithm, CertificateType, EchClientHelloType,
     ProtocolVersion,
 };
-use crate::error::InvalidMessage;
+use crate::error::{Error, InvalidMessage};
 use crate::msgs::enums::ServerNameType;
 use crate::tracing::debug;
 use crate::verify::DistinguishedName;
@@ -39,10 +39,13 @@ pub(crate) struct ClientHelloPayload {
 }
 
 impl ClientHelloPayload {
-    pub(crate) fn ech_inner_encoding(&self, to_compress: Vec<ExtensionType>) -> Vec<u8> {
+    pub(crate) fn ech_inner_encoding(
+        &self,
+        to_compress: Vec<ExtensionType>,
+    ) -> Result<Vec<u8>, Error> {
         let mut bytes = EncodeOutput::new();
         self.payload_encode(&mut bytes, Encoding::EchInnerHello { to_compress });
-        bytes.into_vec()
+        bytes.try_into_vec()
     }
 
     pub(crate) fn payload_encode(&self, bytes: &mut EncodeOutput, purpose: Encoding) {

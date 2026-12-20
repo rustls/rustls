@@ -467,7 +467,7 @@ impl EchState {
         // Next we compute the proper extension payload.
         let payload = self
             .sender
-            .seal(&outer_hello.encoding(), &encoded_inner_hello)?;
+            .seal(&outer_hello.try_encoding()?, &encoded_inner_hello)?;
 
         // And then we replace the placeholder extension with the real one.
         outer_hello.encrypted_client_hello = Some(outer_hello_ext(self, enc, payload));
@@ -800,7 +800,7 @@ impl EchState {
         // Encode the inner hello according to the rules required for ECH. This differs
         // from the standard encoding in several ways. Notably this is where we will
         // replace the block of contiguous to-be-compressed extensions with a marker.
-        let mut encoded_hello = inner_hello.ech_inner_encoding(compressed_exts);
+        let mut encoded_hello = inner_hello.ech_inner_encoding(compressed_exts)?;
 
         // Calculate padding
         // max_name_len = L
@@ -1140,6 +1140,21 @@ mod tests {
                 .handle_all(&mut Vec::new())
                 .unwrap_err(),
             PeerMisbehaved::SelectedPskWithRejectedEch.into()
+        );
+    }
+
+    /// The transport parameters fit in the inner hello, but not alongside the
+    /// encrypted inner hello in the outer hello's extensions.
+    #[test]
+    fn ech_hello_fails_if_outer_hello_too_long() {
+        let mut hello = outer_hello();
+        hello.transport_parameters = Some(Payload::new(vec![0u8; 0x8000]));
+
+        assert_eq!(
+            ech_state()
+                .ech_hello(hello, None, None)
+                .unwrap_err(),
+            Error::EncodeError
         );
     }
 
