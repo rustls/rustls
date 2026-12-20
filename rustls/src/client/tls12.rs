@@ -466,9 +466,9 @@ fn emit_certificate(
 ) -> Result<(), Error> {
     let cert = Message {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
-        payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Certificate(
-            cert_chain,
-        ))),
+        payload: MessagePayload::handshake(HandshakeMessagePayload(
+            HandshakePayload::Certificate(cert_chain),
+        ))?,
     };
 
     transcript.add_message(&cert);
@@ -497,7 +497,7 @@ fn emit_client_kx(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
         payload: MessagePayload::handshake(HandshakeMessagePayload(
             HandshakePayload::ClientKeyExchange(pubkey),
-        )),
+        ))?,
     };
 
     transcript.add_message(&ckx);
@@ -521,7 +521,7 @@ fn emit_certverify(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
         payload: MessagePayload::handshake(HandshakeMessagePayload(
             HandshakePayload::CertificateVerify(body),
-        )),
+        ))?,
     };
 
     transcript.add_message(&m);
@@ -552,7 +552,7 @@ fn emit_finished(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Finished(
             verify_data_payload,
-        ))),
+        )))?,
     };
 
     transcript.add_message(&f);

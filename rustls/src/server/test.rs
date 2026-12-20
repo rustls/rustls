@@ -110,9 +110,9 @@ fn null_compression_required() {
 fn test_process_client_hello(hello: ClientHelloPayload) -> Result<(), Error> {
     let m = Message {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
-        payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
-            hello,
-        ))),
+        payload: MessagePayload::handshake(HandshakeMessagePayload(
+            HandshakePayload::ClientHello(hello),
+        ))?,
     };
 
     ClientHelloInput::from_input(&Input {
@@ -163,7 +163,8 @@ fn select_cipher_suite(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
             client_hello,
-        ))),
+        )))
+        .unwrap(),
     };
 
     let mut input = VecInput::default();
@@ -204,7 +205,8 @@ fn test_server_rejects_no_extended_main_secret_extension_when_require_ems_or_fip
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
             ch,
-        ))),
+        )))
+        .unwrap(),
     };
     input
         .read(&mut ch.into_wire_bytes().as_slice())
@@ -234,7 +236,8 @@ fn test_server_rejects_non_empty_renegotiation_info_in_initial_handshake() {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
             ch,
-        ))),
+        )))
+        .unwrap(),
     };
     input
         .read(&mut ch.into_wire_bytes().as_slice())
@@ -270,7 +273,8 @@ fn server_rejects_oversized_plaintext_record() {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
             ch,
-        ))),
+        )))
+        .unwrap(),
     };
     let bytes = ch.into_wire_bytes();
     let mut rd = bytes.as_slice();
@@ -355,7 +359,8 @@ fn server_chooses_ffdhe_group_for_client_hello(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
             client_hello,
-        ))),
+        )))
+        .unwrap(),
     };
     input
         .read(&mut ch.into_wire_bytes().as_slice())
@@ -402,7 +407,8 @@ fn second_client_hello_can_withdraw_psk_offer() {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
             payload: MessagePayload::handshake(HandshakeMessagePayload(
                 HandshakePayload::ClientHello(hello),
-            )),
+            ))
+            .unwrap(),
         }
         .into_wire_bytes()
     };
@@ -454,7 +460,8 @@ fn second_client_hello_cannot_change_cipher_suite() {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
             payload: MessagePayload::handshake(HandshakeMessagePayload(
                 HandshakePayload::ClientHello(hello),
-            )),
+            ))
+            .unwrap(),
         }
         .into_wire_bytes()
     };
@@ -500,7 +507,8 @@ fn second_client_hello_cannot_change_alpn() {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
             payload: MessagePayload::handshake(HandshakeMessagePayload(
                 HandshakePayload::ClientHello(hello),
-            )),
+            ))
+            .unwrap(),
         }
         .into_wire_bytes()
     };
@@ -674,7 +682,8 @@ fn test_server_acks_client_certificate_type_in_full_handshake() {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
             ch,
-        ))),
+        )))
+        .unwrap(),
     };
     let mut input = VecInput::default();
     input
@@ -809,7 +818,8 @@ fn test_server_requiring_rpk_client_rejects_x509_client() {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
             ch,
-        ))),
+        )))
+        .unwrap(),
     };
 
     let mut conn = Connection::new(Arc::new(server_config)).unwrap();
@@ -832,7 +842,8 @@ fn test_rpk_only_server_rejects_x509_only_client() {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
             ch,
-        ))),
+        )))
+        .unwrap(),
     };
 
     let mut conn = Connection::new(Arc::new(server_config)).unwrap();
@@ -891,9 +902,9 @@ fn process_client_hello(provider: CryptoProvider, ch: ClientHelloPayload) -> Res
     let config = server_config_for_rpk(provider);
     let ch = Message {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
-        payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
-            ch,
-        ))),
+        payload: MessagePayload::handshake(HandshakeMessagePayload(
+            HandshakePayload::ClientHello(ch),
+        ))?,
     };
 
     let mut conn = Connection::new(Arc::new(config)).unwrap();
@@ -957,7 +968,8 @@ fn resolve_with_offered_server_cert_types(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
             ch,
-        ))),
+        )))
+        .unwrap(),
     };
 
     let mut conn = Connection::new(Arc::new(config)).unwrap();
@@ -1045,7 +1057,8 @@ fn choose_client_cert_type(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
             ch,
-        ))),
+        )))
+        .unwrap(),
     };
 
     let mut conn = Connection::new(Arc::new(config)).unwrap();

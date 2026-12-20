@@ -713,7 +713,7 @@ mod client_hello {
                     compression_method: Compression::Null,
                     extensions,
                 }),
-            )),
+            ))?,
         };
 
         let client_hello_hash = transcript.hash_given(&[]);
@@ -806,7 +806,7 @@ mod client_hello {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
             payload: MessagePayload::handshake(HandshakeMessagePayload(
                 HandshakePayload::HelloRetryRequest(req),
-            )),
+            ))?,
         };
 
         trace!("Requesting retry {m:?}");

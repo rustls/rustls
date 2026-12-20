@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 use crate::crypto::cipher::{EncodableVersion, Payload, Record, RecordError};
 use crate::crypto::hmac::PublicTag;
 use crate::enums::{ContentType, ContentTypeName, HandshakeType, ProtocolVersion};
-use crate::error::{AlertDescription, InvalidMessage};
+use crate::error::{AlertDescription, Error, InvalidMessage};
 use crate::verify::DigitallySignedStruct;
 
 #[macro_use]
@@ -169,20 +169,21 @@ impl Message<'_> {
     }
 
     pub(crate) fn build_key_update_notify() -> Self {
-        Self {
-            version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
-            payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::KeyUpdate(KeyUpdateRequest::UpdateNotRequested),
-            )),
-        }
+        Self::build_key_update(KeyUpdateRequest::UpdateNotRequested)
     }
 
     pub(crate) fn build_key_update_request() -> Self {
+        Self::build_key_update(KeyUpdateRequest::UpdateRequested)
+    }
+
+    fn build_key_update(request: KeyUpdateRequest) -> Self {
+        let parsed = HandshakeMessagePayload(HandshakePayload::KeyUpdate(request));
         Self {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
-            payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::KeyUpdate(KeyUpdateRequest::UpdateRequested),
-            )),
+            payload: MessagePayload::Handshake {
+                encoded: Payload::new(parsed.encoding()),
+                parsed,
+            },
         }
     }
 
@@ -293,11 +294,11 @@ impl<'a> MessagePayload<'a> {
         }
     }
 
-    pub(crate) fn handshake(parsed: HandshakeMessagePayload<'a>) -> Self {
-        Self::Handshake {
+    pub(crate) fn handshake(parsed: HandshakeMessagePayload<'a>) -> Result<Self, Error> {
+        Ok(Self::Handshake {
             encoded: Payload::new(parsed.encoding()),
             parsed,
-        }
+        })
     }
 
     /// Like [`Self::handshake()`], for a ClientHello whose PSK binder covers its own encoding.
@@ -312,7 +313,7 @@ impl<'a> MessagePayload<'a> {
     pub(crate) fn client_hello_with_binder(
         ch: ClientHelloPayload,
         compute_binder: impl FnOnce(&[u8]) -> PublicTag,
-    ) -> Self {
+    ) -> Result<Self, Error> {
         let mut parsed = HandshakeMessagePayload(HandshakePayload::ClientHello(ch));
         let mut encoded = parsed.encoding();
 
@@ -336,10 +337,10 @@ impl<'a> MessagePayload<'a> {
             offer.binders[0] = PresharedKeyBinder::from(binder.to_vec());
         }
 
-        Self::Handshake {
+        Ok(Self::Handshake {
             encoded: Payload::new(encoded),
             parsed,
-        }
+        })
     }
 
     pub(crate) fn new(

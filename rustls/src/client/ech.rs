@@ -761,13 +761,13 @@ impl EchState {
                     &key_schedule,
                     &self.inner_hello_transcript,
                     inner_hello,
-                );
+                )?;
                 self.early_data_key_schedule = Some(key_schedule);
                 payload
             }
             None => MessagePayload::handshake(HandshakeMessagePayload(
                 HandshakePayload::ClientHello(inner_hello),
-            )),
+            ))?,
         };
 
         let inner_hello_msg = Message {
@@ -939,7 +939,8 @@ mod tests {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
             payload: MessagePayload::handshake(HandshakeMessagePayload(
                 HandshakePayload::ServerHello(server_hello.clone()),
-            )),
+            ))
+            .unwrap(),
         };
         let Message {
             payload:
@@ -1057,7 +1058,8 @@ mod tests {
                         ..HelloRetryRequestExtensions::default()
                     },
                 }),
-            )),
+            ))
+            .unwrap(),
         };
         let mut input = VecInput::default();
         input
@@ -1122,7 +1124,8 @@ mod tests {
                         ..ServerExtensions::default()
                     }),
                 }),
-            )),
+            ))
+            .unwrap(),
         };
         let mut input = VecInput::default();
         input
@@ -1438,7 +1441,8 @@ mod tests {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
             payload: MessagePayload::handshake(HandshakeMessagePayload(
                 HandshakePayload::HelloRetryRequest(hrr.clone()),
-            )),
+            ))
+            .unwrap(),
         }
     }
 

@@ -918,7 +918,7 @@ fn emit_ticket(
                 ticket_lifetime,
                 ticket,
             )),
-        )),
+        ))?,
     };
 
     transcript.add_message(&m);
@@ -950,7 +950,7 @@ fn emit_finished(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Finished(
             verify_data_payload,
-        ))),
+        )))?,
     };
 
     transcript.add_message(&f);

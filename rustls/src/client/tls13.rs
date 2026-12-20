@@ -464,7 +464,7 @@ pub(super) fn fill_in_psk_binder(
     key_schedule: &KeyScheduleEarlyClient,
     transcript: &HandshakeHashBuffer,
     ch: ClientHelloPayload,
-) -> MessagePayload<'static> {
+) -> Result<MessagePayload<'static>, Error> {
     // The binder is calculated over the clienthello, but doesn't include itself or its
     // length, or the length of its container.
     //
@@ -1449,7 +1449,7 @@ fn emit_end_of_early_data_tls13(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
         payload: MessagePayload::handshake(HandshakeMessagePayload(
             HandshakePayload::EndOfEarlyData,
-        )),
+        ))?,
     };
 
     transcript.add_message(&m);

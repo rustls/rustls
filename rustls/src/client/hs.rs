@@ -894,7 +894,7 @@ fn emit_client_hello_for_retry(
         (Some(ech_state), Some(tls13_session)) => (
             MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
                 chp_payload,
-            ))),
+            )))?,
             ech_state
                 .early_data_key_schedule
                 .take()
@@ -906,7 +906,8 @@ fn emit_client_hello_for_retry(
         (_, Some(tls13_session)) => {
             let key_schedule =
                 KeyScheduleEarlyClient::new(tls13_session.suite, tls13_session.secret.bytes())?;
-            let payload = tls13::fill_in_psk_binder(&key_schedule, &transcript_buffer, chp_payload);
+            let payload =
+                tls13::fill_in_psk_binder(&key_schedule, &transcript_buffer, chp_payload)?;
             (payload, Some((tls13_session.suite, key_schedule)))
         }
 
@@ -914,7 +915,7 @@ fn emit_client_hello_for_retry(
         _ => (
             MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
                 chp_payload,
-            ))),
+            )))?,
             None,
         ),
     };
