@@ -993,7 +993,7 @@ pub enum Space {
     ApplicationData,
 }
 
-#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::crypto::TLS13_TEST_SUITE;
