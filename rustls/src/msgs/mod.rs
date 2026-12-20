@@ -32,11 +32,13 @@
 //! <https://langsec.org/ForWantOfANail-h2hc2014.pdf>
 
 use alloc::boxed::Box;
+#[cfg(test)]
 use alloc::vec::Vec;
 
 use crate::crypto::cipher::{EncodableVersion, Payload, Record, RecordError};
+use crate::crypto::hmac::PublicTag;
 use crate::enums::{ContentType, ContentTypeName, HandshakeType, ProtocolVersion};
-use crate::error::{AlertDescription, InvalidMessage};
+use crate::error::{AlertDescription, Error, InvalidMessage};
 use crate::verify::DigitallySignedStruct;
 
 #[macro_use]
@@ -52,8 +54,8 @@ pub(crate) use client_hello::{
 mod codec;
 use codec::U24;
 pub(crate) use codec::{
-    CERTIFICATE_MAX_SIZE_LIMIT, Codec, LengthPrefixedBuffer, ListLength, MaybeEmpty, NonEmpty,
-    Reader, SizedPayload, TlsListElement, hex, put_u16, put_u64,
+    CERTIFICATE_MAX_SIZE_LIMIT, Codec, EncodeOutput, LengthPrefixedBuffer, ListLength, MaybeEmpty,
+    NonEmpty, Reader, SizedPayload, TlsListElement, hex, put_u16, put_u64,
 };
 
 mod deframer;
@@ -167,20 +169,21 @@ impl Message<'_> {
     }
 
     pub(crate) fn build_key_update_notify() -> Self {
-        Self {
-            version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
-            payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::KeyUpdate(KeyUpdateRequest::UpdateNotRequested),
-            )),
-        }
+        Self::build_key_update(KeyUpdateRequest::UpdateNotRequested)
     }
 
     pub(crate) fn build_key_update_request() -> Self {
+        Self::build_key_update(KeyUpdateRequest::UpdateRequested)
+    }
+
+    fn build_key_update(request: KeyUpdateRequest) -> Self {
+        let parsed = HandshakeMessagePayload(HandshakePayload::KeyUpdate(request));
         Self {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
-            payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::KeyUpdate(KeyUpdateRequest::UpdateRequested),
-            )),
+            payload: MessagePayload::Handshake {
+                encoded: Payload::new(parsed.encoding()),
+                parsed,
+            },
         }
     }
 
@@ -281,21 +284,63 @@ pub(crate) enum MessagePayload<'a> {
 }
 
 impl<'a> MessagePayload<'a> {
-    pub(crate) fn encode(&self, bytes: &mut Vec<u8>) {
+    pub(crate) fn encode(&self, bytes: &mut EncodeOutput) {
         match self {
             Self::Alert(x) => x.encode(bytes),
-            Self::Handshake { encoded, .. } => bytes.extend(encoded.bytes()),
-            Self::HandshakeFlight(x) => bytes.extend(x.bytes()),
+            Self::Handshake { encoded, .. } => bytes.extend_from_slice(encoded.bytes()),
+            Self::HandshakeFlight(x) => bytes.extend_from_slice(x.bytes()),
             Self::ChangeCipherSpec(x) => x.encode(bytes),
             Self::ApplicationData(x) => x.encode(bytes),
         }
     }
 
-    pub(crate) fn handshake(parsed: HandshakeMessagePayload<'a>) -> Self {
-        Self::Handshake {
-            encoded: Payload::new(parsed.encoding()),
+    pub(crate) fn handshake(parsed: HandshakeMessagePayload<'a>) -> Result<Self, Error> {
+        Ok(Self::Handshake {
+            encoded: Payload::new(parsed.try_encoding()?),
             parsed,
+        })
+    }
+
+    /// Like [`Self::handshake()`], for a ClientHello whose PSK binder covers its own encoding.
+    ///
+    /// This combines encoding the message with computing the binder over it.  The binder is
+    /// patched into the encoding (it is always at the end), as well as being edited into `ch`.
+    ///
+    /// `ch` must offer exactly one PSK, with a placeholder binder of the final length.
+    ///
+    /// `compute_binder` is given the encoding of `ch` up to the binders list, and returns
+    /// the real binder.  It is not called if `ch` has no PSK offer.
+    pub(crate) fn client_hello_with_binder(
+        ch: ClientHelloPayload,
+        compute_binder: impl FnOnce(&[u8]) -> PublicTag,
+    ) -> Result<Self, Error> {
+        let mut parsed = HandshakeMessagePayload(HandshakePayload::ClientHello(ch));
+        let mut encoded = parsed.try_encoding()?;
+
+        let offer = match &mut parsed.0 {
+            HandshakePayload::ClientHello(ch) => ch.preshared_key_offer.as_mut(),
+            _ => None,
+        };
+
+        if let Some(offer) = offer {
+            let plaintext_len = encoded
+                .len()
+                .saturating_sub(offer.encoded_binders_len());
+            let binder = compute_binder(&encoded[..plaintext_len]);
+            let binder = binder.as_ref();
+
+            debug_assert_eq!(offer.identities.len(), 1);
+            debug_assert_eq!(offer.binders.len(), 1);
+            debug_assert_eq!(offer.binders[0].as_ref().len(), binder.len());
+            let placeholder = encoded.len() - binder.len();
+            encoded[placeholder..].copy_from_slice(binder);
+            offer.binders[0] = PresharedKeyBinder::from(binder.to_vec());
         }
+
+        Ok(Self::Handshake {
+            encoded: Payload::new(encoded),
+            parsed,
+        })
     }
 
     pub(crate) fn new(
@@ -354,9 +399,9 @@ impl From<Message<'_>> for Record<Payload<'_>> {
                 encoded: payload, ..
             } => payload.into_owned(),
             _ => {
-                let mut buf = Vec::new();
+                let mut buf = EncodeOutput::new();
                 msg.payload.encode(&mut buf);
-                Payload::Owned(buf)
+                Payload::Owned(buf.into_vec())
             }
         };
 
@@ -372,7 +417,7 @@ impl From<Message<'_>> for Record<Payload<'_>> {
 pub(crate) struct HandshakeMessagePayload<'a>(pub(crate) HandshakePayload<'a>);
 
 impl<'a> Codec<'a> for HandshakeMessagePayload<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.payload_encode(bytes, Encoding::Standard);
     }
 
@@ -496,15 +541,6 @@ impl<'a> HandshakeMessagePayload<'a> {
             })
     }
 
-    pub(crate) fn encoding_for_binder_signing(&self) -> Vec<u8> {
-        let mut ret = self.encoding();
-        let ret_len = ret
-            .len()
-            .saturating_sub(self.total_binder_length());
-        ret.truncate(ret_len);
-        ret
-    }
-
     pub(crate) fn total_binder_length(&self) -> usize {
         match &self.0 {
             HandshakePayload::ClientHello(ch) => match &ch.preshared_key_offer {
@@ -515,7 +551,7 @@ impl<'a> HandshakeMessagePayload<'a> {
         }
     }
 
-    pub(crate) fn payload_encode(&self, bytes: &mut Vec<u8>, encoding: Encoding) {
+    pub(crate) fn payload_encode(&self, bytes: &mut EncodeOutput, encoding: Encoding) {
         // output type, length, and encoded payload
         self.0
             .wire_handshake_type()
@@ -578,7 +614,7 @@ pub(crate) enum HandshakePayload<'a> {
 }
 
 impl HandshakePayload<'_> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         use self::HandshakePayload::*;
         match self {
             HelloRequest | ServerHelloDone | EndOfEarlyData => {}
@@ -674,7 +710,7 @@ pub(crate) struct AlertMessagePayload {
 }
 
 impl Codec<'_> for AlertMessagePayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.level.encode(bytes);
         self.description.encode(bytes);
     }
@@ -693,7 +729,7 @@ impl Codec<'_> for AlertMessagePayload {
 pub(crate) struct ChangeCipherSpecPayload;
 
 impl Codec<'_> for ChangeCipherSpecPayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         1u8.encode(bytes);
     }
 
@@ -727,6 +763,19 @@ mod tests {
 
     use super::*;
     use crate::error::AlertDescription;
+
+    #[test]
+    fn handshake_fails_if_body_too_long() {
+        let unknown = |len| {
+            MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Unknown((
+                HandshakeType(0xff),
+                Payload::new(vec![0u8; len]),
+            ))))
+        };
+
+        assert!(unknown(0xff_ffff).is_ok());
+        assert_eq!(unknown(0x100_0000).unwrap_err(), Error::EncodeError);
+    }
 
     #[test]
     fn test_read_fuzz_corpus() {

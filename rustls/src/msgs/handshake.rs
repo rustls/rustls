@@ -18,8 +18,8 @@ use crate::enums::{
 };
 use crate::error::InvalidMessage;
 use crate::msgs::codec::{
-    CERTIFICATE_MAX_SIZE_LIMIT, Codec, LengthPrefixedBuffer, ListLength, MaybeEmpty, NonEmpty,
-    Reader, SizedPayload, TlsListElement, TlsListIter, U24, hex,
+    CERTIFICATE_MAX_SIZE_LIMIT, Codec, EncodeOutput, LengthPrefixedBuffer, ListLength, MaybeEmpty,
+    NonEmpty, Reader, SizedPayload, TlsListElement, TlsListIter, U24, hex,
 };
 use crate::msgs::enums::{
     CertificateStatusType, ClientCertificateType, Compression, ECCurveType, ECPointFormat,
@@ -44,7 +44,7 @@ pub(super) const HELLO_RETRY_REQUEST_RANDOM: Random = Random([
 ]);
 
 impl Codec<'_> for Random {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         bytes.extend_from_slice(&self.0);
     }
 
@@ -95,7 +95,7 @@ impl SessionId {
 }
 
 impl Codec<'_> for SessionId {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         debug_assert!(self.len <= 32);
         bytes.push(self.len as u8);
         bytes.extend_from_slice(self.as_ref());
@@ -150,7 +150,7 @@ pub(crate) struct SupportedEcPointFormats {
 }
 
 impl Codec<'_> for SupportedEcPointFormats {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let inner = LengthPrefixedBuffer::new(ECPointFormat::SIZE_LEN, bytes);
 
         if self.uncompressed {
@@ -213,7 +213,7 @@ impl SingleProtocolName {
 }
 
 impl Codec<'_> for SingleProtocolName {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let body = LengthPrefixedBuffer::new(Self::SIZE_LEN, bytes);
         self.0.encode(body.buf);
     }
@@ -252,7 +252,7 @@ impl KeyShareEntry {
 }
 
 impl Codec<'_> for KeyShareEntry {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.group.encode(bytes);
         self.payload.encode(bytes);
     }
@@ -303,7 +303,7 @@ impl SupportedProtocolVersions {
 }
 
 impl Codec<'_> for SupportedProtocolVersions {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let inner = LengthPrefixedBuffer::new(Self::LIST_LENGTH, bytes);
         if self.tls13 {
             ProtocolVersion::TLSv1_3.encode(inner.buf);
@@ -451,7 +451,7 @@ impl HelloRetryRequestExtensions<'_> {
 }
 
 impl<'a> Codec<'a> for HelloRetryRequestExtensions<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let extensions = LengthPrefixedBuffer::new(ListLength::U16, bytes);
 
         for ext in self
@@ -495,7 +495,7 @@ pub(crate) struct HelloRetryRequest {
 }
 
 impl Codec<'_> for HelloRetryRequest {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.payload_encode(bytes, Encoding::Standard)
     }
 
@@ -518,7 +518,7 @@ impl Codec<'_> for HelloRetryRequest {
 }
 
 impl HelloRetryRequest {
-    pub(super) fn payload_encode(&self, bytes: &mut Vec<u8>, purpose: Encoding) {
+    pub(super) fn payload_encode(&self, bytes: &mut EncodeOutput, purpose: Encoding) {
         self.legacy_version.encode(bytes);
         HELLO_RETRY_REQUEST_RANDOM.encode(bytes);
         self.session_id.encode(bytes);
@@ -586,7 +586,7 @@ impl<'a> CertificateChain<'a> {
 }
 
 impl<'a> Codec<'a> for CertificateChain<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         Vec::encode(&self.0, bytes)
     }
 
@@ -624,7 +624,7 @@ impl CertificateExtensions<'_> {
 }
 
 impl<'a> Codec<'a> for CertificateExtensions<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let extensions = LengthPrefixedBuffer::new(ListLength::U16, bytes);
 
         for ext in Self::ALL_EXTENSIONS {
@@ -655,7 +655,7 @@ pub(crate) struct CertificateEntry<'a> {
 }
 
 impl<'a> Codec<'a> for CertificateEntry<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.cert.encode(bytes);
         self.extensions.encode(bytes);
     }
@@ -765,7 +765,7 @@ impl<'a> CertificatePayloadTls13<'a> {
 }
 
 impl<'a> Codec<'a> for CertificatePayloadTls13<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.context.encode(bytes);
         self.entries.encode(bytes);
     }
@@ -795,7 +795,7 @@ pub(crate) struct EcParameters {
 }
 
 impl Codec<'_> for EcParameters {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.curve_type.encode(bytes);
         self.named_group.encode(bytes);
     }
@@ -833,7 +833,7 @@ impl ClientKeyExchangeParams {
         }
     }
 
-    pub(crate) fn encode(&self, buf: &mut Vec<u8>) {
+    pub(crate) fn encode(&self, buf: &mut EncodeOutput) {
         match self {
             Self::Ecdh(ecdh) => ecdh.encode(buf),
             Self::Dh(dh) => dh.encode(buf),
@@ -857,7 +857,7 @@ pub(crate) struct ClientEcdhParams {
 }
 
 impl Codec<'_> for ClientEcdhParams {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.public.encode(bytes);
     }
 
@@ -874,7 +874,7 @@ pub(crate) struct ClientDhParams {
 }
 
 impl Codec<'_> for ClientDhParams {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.public.encode(bytes);
     }
 
@@ -905,7 +905,7 @@ impl ServerEcdhParams {
 }
 
 impl Codec<'_> for ServerEcdhParams {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.curve_params.encode(bytes);
         self.public.encode(bytes);
     }
@@ -950,7 +950,7 @@ impl ServerDhParams {
 }
 
 impl Codec<'_> for ServerDhParams {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.dh_p.encode(bytes);
         self.dh_g.encode(bytes);
         self.dh_ys.encode(bytes);
@@ -986,7 +986,7 @@ impl ServerKeyExchangeParams {
         }
     }
 
-    pub(crate) fn encode(&self, buf: &mut Vec<u8>) {
+    pub(crate) fn encode(&self, buf: &mut EncodeOutput) {
         match self {
             Self::Ecdh(ecdh) => ecdh.encode(buf),
             Self::Dh(dh) => dh.encode(buf),
@@ -1011,7 +1011,7 @@ pub(crate) struct ServerKeyExchange {
 }
 
 impl ServerKeyExchange {
-    pub(crate) fn encode(&self, buf: &mut Vec<u8>) {
+    pub(crate) fn encode(&self, buf: &mut EncodeOutput) {
         self.params.encode(buf);
         self.dss.encode(buf);
     }
@@ -1030,7 +1030,7 @@ impl From<ServerKeyExchange> for ServerKeyExchangePayload {
 }
 
 impl Codec<'_> for ServerKeyExchangePayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         match self {
             Self::Known(x) => x.encode(bytes),
             Self::Unknown(x) => x.encode(bytes),
@@ -1078,7 +1078,7 @@ pub(crate) struct CertificateRequestPayload {
 }
 
 impl Codec<'_> for CertificateRequestPayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.certtypes.encode(bytes);
         self.sigschemes.encode(bytes);
         self.canames.encode(bytes);
@@ -1133,7 +1133,7 @@ impl CertificateRequestExtensions {
 }
 
 impl Codec<'_> for CertificateRequestExtensions {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let extensions = LengthPrefixedBuffer::new(ListLength::U16, bytes);
 
         for ext in Self::ALL_EXTENSIONS {
@@ -1179,7 +1179,7 @@ pub(crate) struct CertificateRequestPayloadTls13 {
 }
 
 impl Codec<'_> for CertificateRequestPayloadTls13 {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.context.encode(bytes);
         self.extensions.encode(bytes);
     }
@@ -1218,7 +1218,7 @@ impl NewSessionTicketPayload {
 }
 
 impl Codec<'_> for NewSessionTicketPayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         (self.lifetime_hint.as_secs() as u32).encode(bytes);
         self.ticket.encode(bytes);
     }
@@ -1240,7 +1240,7 @@ extension_struct! {
 }
 
 impl Codec<'_> for NewSessionTicketExtensions {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let extensions = LengthPrefixedBuffer::new(ListLength::U16, bytes);
 
         for ext in Self::ALL_EXTENSIONS {
@@ -1303,7 +1303,7 @@ impl NewSessionTicketPayloadTls13 {
 }
 
 impl Codec<'_> for NewSessionTicketPayloadTls13 {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         (self.lifetime.as_secs() as u32).encode(bytes);
         self.age_add.encode(bytes);
         self.nonce.encode(bytes);
@@ -1343,7 +1343,7 @@ pub(crate) struct CertificateStatus<'a> {
 }
 
 impl<'a> Codec<'a> for CertificateStatus<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         CertificateStatusType::OCSP.encode(bytes);
         self.ocsp_response.encode(bytes);
     }
@@ -1389,7 +1389,7 @@ pub(crate) struct CompressedCertificatePayload<'a> {
 }
 
 impl<'a> Codec<'a> for CompressedCertificatePayload<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.alg.encode(bytes);
         U24(self.uncompressed_len).encode(bytes);
         self.compressed.encode(bytes);

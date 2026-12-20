@@ -11,7 +11,9 @@ use crate::crypto::cipher::Payload;
 use crate::crypto::{Identity, SignatureScheme};
 use crate::enums::CertificateType;
 use crate::error::{Error, InvalidMessage};
-use crate::msgs::{Codec, ListLength, MaybeEmpty, NonEmpty, Reader, SizedPayload, TlsListElement};
+use crate::msgs::{
+    Codec, EncodeOutput, ListLength, MaybeEmpty, NonEmpty, Reader, SizedPayload, TlsListElement,
+};
 use crate::sync::Arc;
 use crate::x509::wrap_in_sequence;
 
@@ -350,7 +352,7 @@ impl DigitallySignedStruct {
 }
 
 impl Codec<'_> for DigitallySignedStruct {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.scheme.encode(bytes);
         self.sig.encode(bytes);
     }
@@ -486,7 +488,7 @@ impl<'a> VerifiedIdentity<'a> {
 }
 
 impl<'a> Codec<'a> for VerifiedIdentity<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.identity.encode(bytes);
         match self.expiry {
             Some(expiry) => {

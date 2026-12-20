@@ -48,7 +48,7 @@ macro_rules! enum_builder {
         }
 
         impl crate::msgs::Codec<'_> for $struct_name {
-            fn encode(&self, bytes: &mut alloc::vec::Vec<u8>) {
+            fn encode(&self, bytes: &mut crate::msgs::EncodeOutput) {
                 self.0.encode(bytes);
             }
 
@@ -218,7 +218,7 @@ macro_rules! extension_struct {
             fn encode_one(
                 &self,
                 typ: ExtensionType,
-                output: &mut Vec<u8>,
+                output: &mut EncodeOutput,
             ) {
                 match typ {
                     $(
@@ -356,7 +356,7 @@ macro_rules! wrapped_payload(
     }
 
     impl Codec<'_> for $name {
-        fn encode(&self, bytes: &mut Vec<u8>) {
+        fn encode(&self, bytes: &mut EncodeOutput) {
             self.0.encode(bytes);
         }
 

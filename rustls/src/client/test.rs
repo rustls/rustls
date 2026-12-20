@@ -31,7 +31,7 @@ use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::msgs::{
     CertificateChain, CertificateRequestExtensions, CertificateRequestPayloadTls13,
     ChangeCipherSpecPayload, ClientHelloPayload, Codec, Compression, ECCurveType, EcParameters,
-    EncryptedExtensions, ExtensionType, HandshakeMessagePayload, HandshakePayload,
+    EncodeOutput, EncryptedExtensions, ExtensionType, HandshakeMessagePayload, HandshakePayload,
     HelloRetryRequest, HelloRetryRequestExtensions, KeyShareEntry, LengthPrefixedBuffer,
     ListLength, MaybeEmpty, Message, MessagePayload, NewSessionTicketExtensions,
     NewSessionTicketPayloadTls13, Random, Reader, ServerEcdhParams, ServerExtensions,
@@ -222,7 +222,8 @@ fn test_client_rejects_hrr_with_varied_session_id() {
                     ..HelloRetryRequestExtensions::default()
                 },
             }),
-        )),
+        ))
+        .unwrap(),
     };
 
     let mut input = VecInput::default();
@@ -261,7 +262,8 @@ fn test_client_rejects_hrr_selecting_tls12_cipher_suite() {
                     ..HelloRetryRequestExtensions::default()
                 },
             }),
-        )),
+        ))
+        .unwrap(),
     };
 
     let mut input = VecInput::default();
@@ -302,7 +304,8 @@ fn test_client_rejects_hrr_with_cookie_and_offered_group() {
                     ..HelloRetryRequestExtensions::default()
                 },
             }),
-        )),
+        ))
+        .unwrap(),
     };
 
     let mut input = VecInput::default();
@@ -363,7 +366,7 @@ fn client_hello_after_hrr_with_cookie(len: usize) -> Result<ClientHelloPayload, 
                     ..HelloRetryRequestExtensions::default()
                 },
             }),
-        )),
+        ))?,
     };
 
     let hrr = hrr.into_wire_bytes();
@@ -421,7 +424,8 @@ fn test_client_rejects_server_hello_with_varied_session_id() {
                     ..ServerExtensions::default()
                 }),
             },
-        ))),
+        )))
+        .unwrap(),
     };
 
     let mut input = VecInput::default();
@@ -470,7 +474,8 @@ fn test_client_rejects_server_hello_with_tls13_legacy_version() {
                     ..ServerExtensions::default()
                 }),
             },
-        ))),
+        )))
+        .unwrap(),
     };
 
     let mut input = VecInput::default();
@@ -509,7 +514,8 @@ fn test_client_rejects_hrr_with_wrong_legacy_version() {
                     ..HelloRetryRequestExtensions::default()
                 },
             }),
-        )),
+        ))
+        .unwrap(),
     };
 
     let mut input = VecInput::default();
@@ -583,7 +589,8 @@ fn test_client_rejects_tls12_server_hello_echoing_compatibility_session_id() {
                     ..ServerExtensions::default()
                 }),
             },
-        ))),
+        )))
+        .unwrap(),
     };
 
     let mut input = VecInput::default();
@@ -626,7 +633,8 @@ fn test_client_rejects_no_extended_main_secret_extension_when_require_ems_or_fip
                 session_id: SessionId::empty(),
                 extensions: Box::new(ServerExtensions::default()),
             },
-        ))),
+        )))
+        .unwrap(),
     };
     let mut input = VecInput::default();
     input
@@ -671,7 +679,8 @@ fn test_client_rejects_non_empty_renegotiation_info_in_initial_handshake() {
                     ..ServerExtensions::default()
                 }),
             },
-        ))),
+        )))
+        .unwrap(),
     };
     let mut input = VecInput::default();
     input
@@ -718,7 +727,8 @@ fn test_client_rejects_tls13_extension_in_tls12_server_hello() {
                     ..ServerExtensions::default()
                 }),
             },
-        ))),
+        )))
+        .unwrap(),
     };
     let mut input = VecInput::default();
     input
@@ -789,7 +799,8 @@ fn test_client_with_custom_verifier_can_accept_ecdsa_sha1_signatures() {
                     ..ServerExtensions::default()
                 }),
             },
-        ))),
+        )))
+        .unwrap(),
     };
     let mut input = VecInput::default();
     input
@@ -801,7 +812,8 @@ fn test_client_with_custom_verifier_can_accept_ecdsa_sha1_signatures() {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Certificate(
             CertificateChain(vec![CertificateDer::from(&b"does not matter"[..])]),
-        ))),
+        )))
+        .unwrap(),
     };
     input
         .read(&mut cert.into_wire_bytes().as_slice())
@@ -831,7 +843,8 @@ fn test_client_with_custom_verifier_can_accept_ecdsa_sha1_signatures() {
                     }),
                 },
             )),
-        )),
+        ))
+        .unwrap(),
     };
     input
         .read(&mut server_kx.into_wire_bytes().as_slice())
@@ -842,7 +855,8 @@ fn test_client_with_custom_verifier_can_accept_ecdsa_sha1_signatures() {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
         payload: MessagePayload::handshake(HandshakeMessagePayload(
             HandshakePayload::ServerHelloDone,
-        )),
+        ))
+        .unwrap(),
     };
     input
         .read(&mut server_done.into_wire_bytes().as_slice())
@@ -1118,7 +1132,8 @@ fn client_requiring_rpk_receives_encrypted(
                     ..ServerExtensions::default()
                 }),
             },
-        ))),
+        )))
+        .unwrap(),
     };
     let mut input = VecInput::default();
     input
@@ -1131,7 +1146,7 @@ fn client_requiring_rpk_receives_encrypted(
     for (seq, payload) in encrypted.into_iter().enumerate() {
         let msg = Message {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
-            payload: MessagePayload::handshake(HandshakeMessagePayload(payload)),
+            payload: MessagePayload::handshake(HandshakeMessagePayload(payload)).unwrap(),
         };
         let msg = Record::<Payload<'_>>::from(msg);
         let mut enc = Vec::new();
@@ -1188,7 +1203,7 @@ fn client_receives_tls13_server_hello_with_raw_extension(
     // so assemble the ServerHello body by hand and have
     // `HandshakePayload::Unknown` carry it: the handshake and record headers
     // are then computed by the usual encoding path.
-    let mut body = Vec::new();
+    let mut body = EncodeOutput::new();
     ProtocolVersion::TLSv1_2.encode(&mut body);
     Random([0; 32]).encode(&mut body);
     SessionId::empty().encode(&mut body);
@@ -1214,8 +1229,8 @@ fn client_receives_tls13_server_hello_with_raw_extension(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Unknown((
             HandshakeType::ServerHello,
-            Payload::new(body),
-        )))),
+            Payload::new(body.into_vec()),
+        ))))?,
     };
 
     let mut input = VecInput::default();
@@ -1266,7 +1281,8 @@ fn test_client_rejects_protected_change_cipher_spec() {
                     ..ServerExtensions::default()
                 }),
             },
-        ))),
+        )))
+        .unwrap(),
     };
     let mut input = VecInput::default();
     input
@@ -1375,8 +1391,8 @@ fn client_receives_ee_accepting_early_data(
 
     let sh = Message {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
-        payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ServerHello(
-            ServerHelloPayload {
+        payload: MessagePayload::handshake(HandshakeMessagePayload(
+            HandshakePayload::ServerHello(ServerHelloPayload {
                 random: Random([0; 32]),
                 compression_method: Compression::Null,
                 cipher_suite: TLS13_TEST_SUITE.suite(),
@@ -1396,8 +1412,8 @@ fn client_receives_ee_accepting_early_data(
                     selected_version: Some(ProtocolVersion::TLSv1_3),
                     ..ServerExtensions::default()
                 }),
-            },
-        ))),
+            }),
+        ))?,
     };
     let mut input = VecInput::default();
     input
@@ -1413,7 +1429,7 @@ fn client_receives_ee_accepting_early_data(
                 early_data_ack: Some(()),
                 ..EncryptedExtensions::default()
             })),
-        )),
+        ))?,
     };
 
     let mut encrypter = fake_server_crypto.server_handshake_encrypter();
@@ -1656,7 +1672,8 @@ fn hybrid_kx_component_not_offered_after_hrr_but_server_chooses_it() {
                     ..HelloRetryRequestExtensions::default()
                 },
             }),
-        )),
+        ))
+        .unwrap(),
     };
     let mut input = VecInput::default();
     input
@@ -1684,7 +1701,8 @@ fn hybrid_kx_component_not_offered_after_hrr_but_server_chooses_it() {
                     ..ServerExtensions::default()
                 }),
             },
-        ))),
+        )))
+        .unwrap(),
     };
     input
         .read(&mut sh.into_wire_bytes().as_slice())

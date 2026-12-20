@@ -65,6 +65,13 @@ pub enum Error {
     /// [`confidentiality_limit`][crate::crypto::CipherSuiteCommon::confidentiality_limit] allows.
     EncryptError,
 
+    /// We couldn't encode a message.
+    ///
+    /// This happens if part of the message was too long for the length field that
+    /// describes it: for example, if the extensions of a handshake message total
+    /// more than 65535 bytes.
+    EncodeError,
+
     /// The peer doesn't support a protocol version/feature we require.
     /// The parameter gives a hint as to what version/feature it is.
     PeerIncompatible(PeerIncompatible),
@@ -225,6 +232,7 @@ impl fmt::Display for Error {
                 write!(f, "encrypted client hello failure: {err:?}")
             }
             Self::EncryptError => write!(f, "cannot encrypt message"),
+            Self::EncodeError => write!(f, "cannot encode message"),
             Self::PeerSentOversizedRecord => write!(f, "peer sent excess record size"),
             Self::HandshakeNotComplete => write!(f, "handshake not complete"),
             Self::NoApplicationProtocol => write!(f, "peer doesn't support any known protocol"),
@@ -1611,10 +1619,7 @@ impl RejectedEch {
             return None;
         };
 
-        let mut tls_encoded_list = Vec::new();
-        retry_configs.encode(&mut tls_encoded_list);
-
-        Some(EchConfigListBytes::from(tls_encoded_list))
+        Some(EchConfigListBytes::from(retry_configs.encoding()))
     }
 }
 

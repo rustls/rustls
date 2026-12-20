@@ -20,11 +20,11 @@ use crate::enums::ProtocolVersion;
 use crate::error::{EncryptedClientHelloError, Error, PeerMisbehaved, RejectedEch};
 use crate::hash_hs::{HandshakeHash, HandshakeHashBuffer};
 use crate::msgs::{
-    ClientExtensions, ClientHelloPayload, Codec, EchConfigContents, EchConfigPayload, Encoding,
-    EncryptedClientHello, EncryptedClientHelloOuter, ExtensionType, HandshakeAlignedProof,
-    HandshakeMessagePayload, HandshakePayload, HelloRetryRequest, HpkeKeyConfig, Message,
-    MessagePayload, PresharedKeyBinder, PresharedKeyIdentity, PresharedKeyOffer, Random,
-    ServerHelloPayload, ServerNamePayload, SizedPayload,
+    ClientExtensions, ClientHelloPayload, Codec, EchConfigContents, EchConfigPayload, EncodeOutput,
+    Encoding, EncryptedClientHello, EncryptedClientHelloOuter, ExtensionType,
+    HandshakeAlignedProof, HandshakeMessagePayload, HandshakePayload, HelloRetryRequest,
+    HpkeKeyConfig, Message, MessagePayload, PresharedKeyBinder, PresharedKeyIdentity,
+    PresharedKeyOffer, Random, ServerHelloPayload, ServerNamePayload, SizedPayload,
 };
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::{
@@ -144,11 +144,11 @@ impl EchConfig {
     ///
     /// See <https://www.rfc-editor.org/info/rfc9849#section-6.1>.
     pub(crate) fn hpke_info(&self) -> Vec<u8> {
-        let mut info = Vec::with_capacity(128);
+        let mut info = EncodeOutput::with_capacity(128);
         // "tls ech" || 0x00 || ECHConfig
         info.extend_from_slice(b"tls ech\0");
         self.config.encode(&mut info);
-        info
+        info.into_vec()
     }
 
     fn new_for_configs(
@@ -467,7 +467,7 @@ impl EchState {
         // Next we compute the proper extension payload.
         let payload = self
             .sender
-            .seal(&outer_hello.encoding(), &encoded_inner_hello)?;
+            .seal(&outer_hello.try_encoding()?, &encoded_inner_hello)?;
 
         // And then we replace the placeholder extension with the real one.
         outer_hello.encrypted_client_hello = Some(outer_hello_ext(self, enc, payload));
@@ -751,30 +751,56 @@ impl EchState {
         // always have the ECH cover name in SNI).
         self.sent_extensions = inner_hello.collect_used();
 
-        // If we're resuming, we need to update the PSK binder in the inner hello.
-        if let Some(resuming) = resuming.as_ref() {
-            let mut chp = HandshakeMessagePayload(HandshakePayload::ClientHello(inner_hello));
+        // Construct the inner hello message that will be used for the transcript.
+        let payload = match resuming.as_ref() {
+            // If we're resuming, we need to update the PSK binder in the inner hello.
+            Some(resuming) => {
+                let key_schedule =
+                    KeyScheduleEarlyClient::new(resuming.suite, resuming.secret.bytes())?;
+                let payload = tls13::fill_in_psk_binder(
+                    &key_schedule,
+                    &self.inner_hello_transcript,
+                    inner_hello,
+                )?;
+                self.early_data_key_schedule = Some(key_schedule);
+                payload
+            }
+            None => MessagePayload::handshake(HandshakeMessagePayload(
+                HandshakePayload::ClientHello(inner_hello),
+            ))?,
+        };
 
-            let key_schedule =
-                KeyScheduleEarlyClient::new(resuming.suite, resuming.secret.bytes())?;
-            tls13::fill_in_psk_binder(&key_schedule, &self.inner_hello_transcript, &mut chp);
-            self.early_data_key_schedule = Some(key_schedule);
+        let inner_hello_msg = Message {
+            version: match retryreq {
+                // <https://www.rfc-editor.org/info/rfc9846#section-5.1>:
+                // "This value MUST be set to 0x0303 for all records generated
+                //  by a TLS 1.3 implementation ..."
+                Some(_) => EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
+                // "... other than an initial ClientHello (i.e., one not
+                // generated after a HelloRetryRequest), where it MAY also be
+                // 0x0301 for compatibility purposes"
+                //
+                // (retryreq == None means we're in the "initial ClientHello" case)
+                None => EncodableVersion::InitialClientHello(Protocol::Tcp),
+            },
+            payload,
+        };
 
-            // fill_in_psk_binder works on an owned HandshakeMessagePayload, so we need to
-            // extract our inner hello back out of it to retain ownership.
-            inner_hello = match chp.0 {
-                HandshakePayload::ClientHello(chp) => chp,
-                // Safety: we construct the HMP above and know its type unconditionally.
-                _ => unreachable!(),
-            };
-        }
+        let MessagePayload::Handshake {
+            parsed: HandshakeMessagePayload(HandshakePayload::ClientHello(inner_hello)),
+            ..
+        } = &inner_hello_msg.payload
+        else {
+            // Safety: we construct the message above and know its type unconditionally.
+            unreachable!();
+        };
 
         trace!("ECH Inner Hello: {inner_hello:#?}");
 
         // Encode the inner hello according to the rules required for ECH. This differs
         // from the standard encoding in several ways. Notably this is where we will
         // replace the block of contiguous to-be-compressed extensions with a marker.
-        let mut encoded_hello = inner_hello.ech_inner_encoding(compressed_exts);
+        let mut encoded_hello = inner_hello.ech_inner_encoding(compressed_exts)?;
 
         // Calculate padding
         // max_name_len = L
@@ -797,25 +823,6 @@ impl EchState {
         // Let N = 31 - ((L - 1) % 32) and add N bytes of padding.
         let padding_len = 31 - ((encoded_hello.len() - 1) % 32);
         encoded_hello.extend(iter::repeat_n(0, padding_len));
-
-        // Construct the inner hello message that will be used for the transcript.
-        let inner_hello_msg = Message {
-            version: match retryreq {
-                // <https://www.rfc-editor.org/info/rfc9846#section-5.1>:
-                // "This value MUST be set to 0x0303 for all records generated
-                //  by a TLS 1.3 implementation ..."
-                Some(_) => EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
-                // "... other than an initial ClientHello (i.e., one not
-                // generated after a HelloRetryRequest), where it MAY also be
-                // 0x0301 for compatibility purposes"
-                //
-                // (retryreq == None means we're in the "initial ClientHello" case)
-                None => EncodableVersion::InitialClientHello(Protocol::Tcp),
-            },
-            payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ClientHello(inner_hello),
-            )),
-        };
 
         // Update the inner transcript buffer with the inner hello message.
         self.inner_hello_transcript
@@ -856,12 +863,12 @@ impl EchState {
     }
 
     fn ech_conf_message(hmp: HandshakeMessagePayload<'_>) -> Message<'_> {
-        let mut hmp_encoded = Vec::new();
+        let mut hmp_encoded = EncodeOutput::new();
         hmp.payload_encode(&mut hmp_encoded, Encoding::EchConfirmation);
         Message {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
             payload: MessagePayload::Handshake {
-                encoded: Payload::new(hmp_encoded),
+                encoded: Payload::new(hmp_encoded.into_vec()),
                 parsed: hmp,
             },
         }
@@ -932,7 +939,8 @@ mod tests {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
             payload: MessagePayload::handshake(HandshakeMessagePayload(
                 HandshakePayload::ServerHello(server_hello.clone()),
-            )),
+            ))
+            .unwrap(),
         };
         let Message {
             payload:
@@ -1050,7 +1058,8 @@ mod tests {
                         ..HelloRetryRequestExtensions::default()
                     },
                 }),
-            )),
+            ))
+            .unwrap(),
         };
         let mut input = VecInput::default();
         input
@@ -1115,7 +1124,8 @@ mod tests {
                         ..ServerExtensions::default()
                     }),
                 }),
-            )),
+            ))
+            .unwrap(),
         };
         let mut input = VecInput::default();
         input
@@ -1130,6 +1140,21 @@ mod tests {
                 .handle_all(&mut Vec::new())
                 .unwrap_err(),
             PeerMisbehaved::SelectedPskWithRejectedEch.into()
+        );
+    }
+
+    /// The transport parameters fit in the inner hello, but not alongside the
+    /// encrypted inner hello in the outer hello's extensions.
+    #[test]
+    fn ech_hello_fails_if_outer_hello_too_long() {
+        let mut hello = outer_hello();
+        hello.transport_parameters = Some(Payload::new(vec![0u8; 0x8000]));
+
+        assert_eq!(
+            ech_state()
+                .ech_hello(hello, None, None)
+                .unwrap_err(),
+            Error::EncodeError
         );
     }
 
@@ -1431,7 +1456,8 @@ mod tests {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
             payload: MessagePayload::handshake(HandshakeMessagePayload(
                 HandshakePayload::HelloRetryRequest(hrr.clone()),
-            )),
+            ))
+            .unwrap(),
         }
     }
 

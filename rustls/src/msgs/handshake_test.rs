@@ -10,7 +10,9 @@ use super::client_hello::{
     EncryptedClientHello, PresharedKeyBinder, PresharedKeyIdentity, PresharedKeyOffer,
     PskKeyExchangeModes, ServerNamePayload,
 };
-use super::codec::{Codec, LengthPrefixedBuffer, ListLength, Reader, SizedPayload, put_u16};
+use super::codec::{
+    Codec, EncodeOutput, LengthPrefixedBuffer, ListLength, Reader, SizedPayload, put_u16,
+};
 use super::enums::{
     ClientCertificateType, Compression, ECCurveType, EchVersion, ExtensionType, KeyUpdateRequest,
 };
@@ -143,8 +145,7 @@ fn refuses_client_ext_with_misplaced_extension() {
 
     // `ech_outer_extensions` may only appear inside an EncodedClientHelloInner
     let misplaced = ExtensionType::EncryptedClientHelloOuterExtensions;
-    let mut body = Vec::new();
-    vec![ExtensionType::SCT].encode(&mut body);
+    let body = vec![ExtensionType::SCT].encoding();
     assert_eq!(
         ClientExtensions::read_bytes(&extension_list(misplaced, &body)).unwrap_err(),
         InvalidMessage::MisplacedExtension(u16::from(misplaced))
@@ -422,14 +423,14 @@ fn empty_extension_list(typ: ExtensionType) -> Vec<u8> {
 
 /// Encodes an extension list containing one `typ` extension with `body`.
 fn extension_list(typ: ExtensionType, body: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::new();
+    let mut bytes = EncodeOutput::new();
     {
         let list = LengthPrefixedBuffer::new(ListLength::U16, &mut bytes);
         typ.encode(list.buf);
         let ext_body = LengthPrefixedBuffer::new(ListLength::U16, list.buf);
         ext_body.buf.extend_from_slice(body);
     }
-    bytes
+    bytes.into_vec()
 }
 
 /// Every `ExtensionType` value recognized by rustls.
@@ -1103,9 +1104,7 @@ fn test_decode_config_list() {
 fn test_echconfig_serialization() {
     fn assert_round_trip_eq(original: &[u8]) {
         let configs = get_ech_config(original);
-        let mut output = Vec::new();
-        configs.encode(&mut output);
-        assert_eq!(original, output);
+        assert_eq!(original, configs.encoding());
     }
 
     assert_round_trip_eq(ECHCONFIG_LIST_LOCALHOST);

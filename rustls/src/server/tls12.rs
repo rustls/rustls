@@ -26,7 +26,7 @@ use crate::enums::{
 use crate::error::{ApiMisuse, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
 use crate::msgs::{
-    CertificateChain, ChangeCipherSpecPayload, ClientKeyExchangeParams, Codec,
+    CertificateChain, ChangeCipherSpecPayload, ClientKeyExchangeParams, Codec, EncodeOutput,
     HandshakeAlignedProof, HandshakeMessagePayload, HandshakePayload, MAX_TICKET_LIFETIME, Message,
     MessagePayload, NewSessionTicketPayload, NewSessionTicketPayloadTls13, Reader, SessionId,
 };
@@ -436,13 +436,13 @@ mod client_hello {
         let kx = selected_group.start()?.into_single();
         let kx_params = ServerKeyExchangeParams::new(&*kx);
 
-        let mut msg = Vec::new();
-        msg.extend(randoms.client);
-        msg.extend(randoms.server);
+        let mut msg = EncodeOutput::new();
+        msg.extend_from_slice(&randoms.client);
+        msg.extend_from_slice(&randoms.server);
         kx_params.encode(&mut msg);
 
         let sigscheme = credentials.scheme();
-        let sig = credentials.sign(&msg)?;
+        let sig = credentials.sign(msg.as_ref())?;
 
         let skx = ServerKeyExchangePayload::from(ServerKeyExchange {
             params: kx_params,
@@ -824,7 +824,7 @@ impl<'a> Tls12ServerSessionValue<'a> {
 }
 
 impl Codec<'_> for Tls12ServerSessionValue<'_> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.common.encode(bytes);
         bytes.extend_from_slice(self.master_secret.as_ref());
         (self.extended_ms as u8).encode(bytes);
@@ -893,11 +893,12 @@ fn emit_ticket(
         secrets.master_secret(),
         using_ems,
     ))
-    .encoding();
+    .try_encoding()
+    .ok();
 
     // If we can't produce a ticket for some reason, we can't
     // report an error. Send an empty one.
-    let ticket = match ticketer.encrypt(&plain) {
+    let ticket = match plain.and_then(|plain| ticketer.encrypt(&plain)) {
         Some(ticket) if ticket.len() > NewSessionTicketPayload::MAX_TICKET_LEN => {
             warn!(
                 "not issuing a {}-byte ticket: over the {}-byte limit",
@@ -918,7 +919,7 @@ fn emit_ticket(
                 ticket_lifetime,
                 ticket,
             )),
-        )),
+        ))?,
     };
 
     transcript.add_message(&m);
@@ -950,7 +951,7 @@ fn emit_finished(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Finished(
             verify_data_payload,
-        ))),
+        )))?,
     };
 
     transcript.add_message(&f);
@@ -1008,10 +1009,12 @@ impl State<ServerSide> for ExpectFinished {
                 self.hs.using_ems,
             ));
 
-            let worked = self.hs.config.session_storage.put(
-                ServerSessionKey::from(&self.hs.session_id),
-                value.encoding(),
-            );
+            let worked = value.try_encoding().is_ok_and(|value| {
+                self.hs
+                    .config
+                    .session_storage
+                    .put(ServerSessionKey::from(&self.hs.session_id), value)
+            });
             if worked {
                 debug!("Session saved");
             } else {

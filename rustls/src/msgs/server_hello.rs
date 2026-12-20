@@ -6,8 +6,8 @@ use core::ops::{Deref, DerefMut};
 use pki_types::DnsName;
 
 use super::codec::{
-    Codec, LengthPrefixedBuffer, ListLength, MaybeEmpty, NonEmpty, Reader, SizedPayload,
-    TlsListElement,
+    Codec, EncodeOutput, LengthPrefixedBuffer, ListLength, MaybeEmpty, NonEmpty, Reader,
+    SizedPayload, TlsListElement,
 };
 use super::enums::{Compression, EchVersion, ExtensionType};
 use super::handshake::{
@@ -31,7 +31,7 @@ pub(crate) struct ServerHelloPayload {
 }
 
 impl Codec<'_> for ServerHelloPayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.payload_encode(bytes, Encoding::Standard)
     }
 
@@ -68,7 +68,7 @@ impl Codec<'_> for ServerHelloPayload {
 }
 
 impl ServerHelloPayload {
-    pub(super) fn payload_encode(&self, bytes: &mut Vec<u8>, encoding: Encoding) {
+    pub(super) fn payload_encode(&self, bytes: &mut EncodeOutput, encoding: Encoding) {
         debug_assert!(
             !matches!(encoding, Encoding::EchConfirmation),
             "we cannot compute an ECH confirmation on a received ServerHello"
@@ -218,7 +218,7 @@ impl ServerExtensions<'_> {
 }
 
 impl<'a> Codec<'a> for ServerExtensions<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let extensions = LengthPrefixedBuffer::new(ListLength::U16, bytes);
 
         for ext in Self::ALL_EXTENSIONS {
@@ -333,7 +333,7 @@ impl EncryptedExtensions<'_> {
 }
 
 impl<'a> Codec<'a> for EncryptedExtensions<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let extensions = LengthPrefixedBuffer::new(ListLength::U16, bytes);
 
         for ext in Self::ALL_EXTENSIONS {
@@ -369,7 +369,7 @@ pub(crate) struct ServerEncryptedClientHello {
 }
 
 impl Codec<'_> for ServerEncryptedClientHello {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.retry_configs.encode(bytes);
     }
 
@@ -398,7 +398,7 @@ impl TlsListElement for EchConfigPayload {
 }
 
 impl Codec<'_> for EchConfigPayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         match self {
             Self::V18(c) => {
                 // Write the version, the length, and the contents.
@@ -488,7 +488,7 @@ impl EchConfigContents {
 }
 
 impl Codec<'_> for EchConfigContents {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.key_config.encode(bytes);
         self.maximum_name_length.encode(bytes);
         self.public_name.encode(bytes);
@@ -515,7 +515,7 @@ pub(crate) struct HpkeKeyConfig {
 }
 
 impl Codec<'_> for HpkeKeyConfig {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.config_id.encode(bytes);
         self.kem_id.encode(bytes);
         self.public_key.encode(bytes);
@@ -547,7 +547,7 @@ impl EchConfigExtension {
 }
 
 impl Codec<'_> for EchConfigExtension {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.ext_type().encode(bytes);
 
         let nested = LengthPrefixedBuffer::new(ListLength::U16, bytes);
@@ -580,7 +580,7 @@ pub(crate) struct UnknownExtension {
 }
 
 impl UnknownExtension {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.payload.encode(bytes);
     }
 
@@ -597,7 +597,7 @@ pub(crate) struct ServerTicketRequestHint {
 }
 
 impl Codec<'_> for ServerTicketRequestHint {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.expected_count.encode(bytes);
     }
 

@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
-use core::fmt;
 use core::ops::Deref;
 use core::time::Duration;
+use core::{fmt, mem};
 
 use pki_types::UnixTime;
 use zeroize::Zeroizing;
@@ -13,7 +13,7 @@ use crate::crypto::{CipherSuite, CryptoProvider, SelectedCredential, SignatureSc
 use crate::enums::{ApplicationProtocol, CertificateType};
 use crate::error::{ApiMisuse, Error, InvalidMessage};
 use crate::msgs::{
-    CertificateChain, Codec, ExtensionType, MAX_TICKET_LIFETIME, MaybeEmpty,
+    CertificateChain, Codec, EncodeOutput, ExtensionType, MAX_TICKET_LIFETIME, MaybeEmpty,
     NewSessionTicketPayloadTls13, Reader, SessionId, SizedPayload,
 };
 use crate::sync::Arc;
@@ -184,22 +184,24 @@ impl Tls13Session {
 
     /// Encode this ticket into `buf` for persistence.
     pub fn encode(&self, buf: &mut Vec<u8>) {
+        let mut out = EncodeOutput::from(mem::take(buf));
         self.suite
             .suite()
             .common
             .suite
-            .encode(buf);
-        self.secret.encode(buf);
-        buf.extend_from_slice(&self.age_add.to_be_bytes());
-        buf.extend_from_slice(&self.max_early_data_size.to_be_bytes());
-        self.common.encode(buf);
-        self.quic_params.encode(buf);
+            .encode(&mut out);
+        self.secret.encode(&mut out);
+        out.extend_from_slice(&self.age_add.to_be_bytes());
+        out.extend_from_slice(&self.max_early_data_size.to_be_bytes());
+        self.common.encode(&mut out);
+        self.quic_params.encode(&mut out);
         if let Some(alpn) = &self.alpn {
-            1u8.encode(buf);
-            alpn.encode(buf);
+            1u8.encode(&mut out);
+            alpn.encode(&mut out);
         } else {
-            0u8.encode(buf);
+            0u8.encode(&mut out);
         }
+        *buf = out.into_vec();
     }
 
     /// Test only: CAS `max_early_data_size` from `expected` to `desired`
@@ -315,11 +317,13 @@ impl Tls12Session {
 
     /// Encode this ticket into `buf` for persistence.
     pub fn encode(&self, buf: &mut Vec<u8>) {
-        self.suite.common.suite.encode(buf);
-        self.session_id.encode(buf);
-        buf.extend_from_slice(&*self.master_secret);
-        buf.push(self.extended_ms as u8);
-        self.common.encode(buf);
+        let mut out = EncodeOutput::from(mem::take(buf));
+        self.suite.common.suite.encode(&mut out);
+        self.session_id.encode(&mut out);
+        out.extend_from_slice(&*self.master_secret);
+        out.push(self.extended_ms as u8);
+        self.common.encode(&mut out);
+        *buf = out.into_vec();
     }
 
     /// Test only: rewind epoch by `delta` seconds.
@@ -407,7 +411,7 @@ impl ClientSessionCommon {
 }
 
 impl<'a> Codec<'a> for ClientSessionCommon {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.ticket.encode(bytes);
         bytes.extend_from_slice(&self.epoch.to_be_bytes());
         bytes.extend_from_slice(&self.lifetime.as_secs().to_be_bytes());

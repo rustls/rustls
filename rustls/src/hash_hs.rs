@@ -204,7 +204,8 @@ mod tests {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
             payload: MessagePayload::handshake(HandshakeMessagePayload(
                 HandshakePayload::ServerHelloDone,
-            )),
+            ))
+            .unwrap(),
         };
 
         let app_data_ignored = Message {

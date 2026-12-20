@@ -7,7 +7,7 @@ use zeroize::Zeroize;
 
 use crate::Error;
 use crate::error::InvalidMessage;
-use crate::msgs::{Codec, ListLength, Reader, TlsListElement};
+use crate::msgs::{Codec, EncodeOutput, ListLength, Reader, TlsListElement};
 
 /// An HPKE suite, specifying a key encapsulation mechanism and a symmetric cipher suite.
 #[expect(clippy::exhaustive_structs)]
@@ -147,7 +147,7 @@ pub struct HpkeSymmetricCipherSuite {
 }
 
 impl Codec<'_> for HpkeSymmetricCipherSuite {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.kdf_id.encode(bytes);
         self.aead_id.encode(bytes);
     }
