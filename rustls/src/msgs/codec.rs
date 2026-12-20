@@ -300,30 +300,16 @@ impl Drop for LengthPrefixedBuffer<'_> {
     /// Goes back and corrects the length previously inserted at the start of the structure.
     fn drop(&mut self) {
         let buf = &mut self.buf.buf;
-        match self.size_len {
-            ListLength::NonZeroU8 { .. } => {
-                let len = buf.len() - self.len_offset - 1;
-                debug_assert!(len <= 0xff);
-                buf[self.len_offset] = len as u8;
-            }
-            ListLength::U16 | ListLength::NonZeroU16 { .. } => {
-                let len = buf.len() - self.len_offset - 2;
-                debug_assert!(len <= 0xffff);
-                let out: &mut [u8; 2] = (&mut buf[self.len_offset..self.len_offset + 2])
-                    .try_into()
-                    .unwrap();
-                *out = u16::to_be_bytes(len as u16);
-            }
-            ListLength::U24 { .. } | ListLength::NonZeroU24 { .. } => {
-                let len = buf.len() - self.len_offset - 3;
-                debug_assert!(len <= 0xff_ffff);
-                let len_bytes = u32::to_be_bytes(len as u32);
-                let out: &mut [u8; 3] = (&mut buf[self.len_offset..self.len_offset + 3])
-                    .try_into()
-                    .unwrap();
-                out.copy_from_slice(&len_bytes[1..]);
-            }
-        }
+        let header_len = match self.size_len {
+            ListLength::NonZeroU8 { .. } => 1,
+            ListLength::U16 | ListLength::NonZeroU16 { .. } => 2,
+            ListLength::U24 { .. } | ListLength::NonZeroU24 { .. } => 3,
+        };
+        let body_offset = self.len_offset + header_len;
+        let len = (buf.len() - body_offset) as u64;
+        debug_assert!(len < 1 << (8 * header_len));
+
+        buf[self.len_offset..body_offset].copy_from_slice(&len.to_be_bytes()[8 - header_len..]);
     }
 }
 
