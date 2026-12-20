@@ -893,11 +893,12 @@ fn emit_ticket(
         secrets.master_secret(),
         using_ems,
     ))
-    .encoding();
+    .try_encoding()
+    .ok();
 
     // If we can't produce a ticket for some reason, we can't
     // report an error. Send an empty one.
-    let ticket = match ticketer.encrypt(&plain) {
+    let ticket = match plain.and_then(|plain| ticketer.encrypt(&plain)) {
         Some(ticket) if ticket.len() > NewSessionTicketPayload::MAX_TICKET_LEN => {
             warn!(
                 "not issuing a {}-byte ticket: over the {}-byte limit",
@@ -1008,10 +1009,12 @@ impl State<ServerSide> for ExpectFinished {
                 self.hs.using_ems,
             ));
 
-            let worked = self.hs.config.session_storage.put(
-                ServerSessionKey::from(&self.hs.session_id),
-                value.encoding(),
-            );
+            let worked = value.try_encoding().is_ok_and(|value| {
+                self.hs
+                    .config
+                    .session_storage
+                    .put(ServerSessionKey::from(&self.hs.session_id), value)
+            });
             if worked {
                 debug!("Session saved");
             } else {

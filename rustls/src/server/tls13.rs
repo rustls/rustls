@@ -1559,7 +1559,7 @@ impl ExpectFinished {
             },
         };
         let secret = resumption.derive_ticket_psk(&nonce);
-        let plain = ServerSessionValue::from(Tls13ServerSessionValue::new(
+        let Ok(plain) = ServerSessionValue::from(Tls13ServerSessionValue::new(
             CommonServerSessionValue::new(
                 sni,
                 suite.common.suite,
@@ -1572,7 +1572,10 @@ impl ExpectFinished {
             secret.as_ref(),
             age_add,
         ))
-        .encoding();
+        .try_encoding() else {
+            warn!("not issuing a ticket: session state cannot be encoded");
+            return Ok(());
+        };
 
         let (ticket, lifetime) = if let Some(ticketer) = ticketer {
             let Some(ticket) = ticketer.encrypt(&plain) else {
