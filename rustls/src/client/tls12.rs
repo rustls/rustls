@@ -491,7 +491,7 @@ fn emit_client_kx(
         }),
     }
     .encode(&mut buf);
-    let pubkey = Payload::new(buf.into_vec());
+    let pubkey = Payload::new(buf.try_into_vec()?);
 
     let ckx = Message {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
