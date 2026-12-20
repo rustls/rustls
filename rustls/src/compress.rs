@@ -382,7 +382,9 @@ impl CompressionCache {
         }
 
         // cache probe:
-        let encoding = original.encoding();
+        let encoding = original
+            .try_encoding()
+            .map_err(|_| CompressionFailed)?;
         let algorithm = compressor.algorithm();
 
         let mut cache = entries
@@ -428,7 +430,9 @@ impl CompressionCache {
         original: &CertificatePayloadTls13<'_>,
     ) -> Result<Arc<CompressionCacheEntry>, CompressionFailed> {
         let algorithm = compressor.algorithm();
-        let encoding = original.encoding();
+        let encoding = original
+            .try_encoding()
+            .map_err(|_| CompressionFailed)?;
         let uncompressed_len = encoding.len() as u32;
         let compressed = compressor.compress(encoding, CompressionLevel::Interactive)?;
 
@@ -484,6 +488,43 @@ mod tests {
     use std::{println, vec};
 
     use super::*;
+
+    /// The OCSP response is too long for the extensions of its certificate entry.
+    #[test]
+    fn unencodable_certificate_is_not_compressed() {
+        use pki_types::CertificateDer;
+
+        #[derive(Debug)]
+        struct NeverCompress;
+
+        impl CertCompressor for NeverCompress {
+            fn compress(
+                &self,
+                _input: Vec<u8>,
+                _level: CompressionLevel,
+            ) -> Result<Vec<u8>, CompressionFailed> {
+                unreachable!()
+            }
+
+            fn algorithm(&self) -> CertificateCompressionAlgorithm {
+                CertificateCompressionAlgorithm::Zlib
+            }
+        }
+
+        let ocsp_response = vec![0u8; 0x1_0000];
+        let cert = CertificatePayloadTls13::new(
+            [CertificateDer::from(vec![1])].into_iter(),
+            Some(&ocsp_response),
+        );
+
+        for cache in [CompressionCache::Disabled, CompressionCache::default()] {
+            assert!(
+                cache
+                    .compression_for(&NeverCompress, &cert)
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     #[cfg(feature = "zlib")]
