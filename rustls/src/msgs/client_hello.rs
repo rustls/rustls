@@ -7,8 +7,8 @@ use core::ops::{Deref, DerefMut};
 use pki_types::DnsName;
 
 use super::codec::{
-    Codec, LengthPrefixedBuffer, ListLength, MaybeEmpty, NonEmpty, Reader, SizedPayload,
-    TlsListElement, TlsListIter,
+    Codec, EncodeOutput, LengthPrefixedBuffer, ListLength, MaybeEmpty, NonEmpty, Reader,
+    SizedPayload, TlsListElement, TlsListIter,
 };
 use super::enums::{CertificateStatusType, Compression, ExtensionType, PskKeyExchangeMode};
 use super::handshake::{
@@ -40,12 +40,12 @@ pub(crate) struct ClientHelloPayload {
 
 impl ClientHelloPayload {
     pub(crate) fn ech_inner_encoding(&self, to_compress: Vec<ExtensionType>) -> Vec<u8> {
-        let mut bytes = Vec::new();
+        let mut bytes = EncodeOutput::new();
         self.payload_encode(&mut bytes, Encoding::EchInnerHello { to_compress });
-        bytes
+        bytes.into_vec()
     }
 
-    pub(crate) fn payload_encode(&self, bytes: &mut Vec<u8>, purpose: Encoding) {
+    pub(crate) fn payload_encode(&self, bytes: &mut EncodeOutput, purpose: Encoding) {
         self.client_version.encode(bytes);
         self.random.encode(bytes);
 
@@ -105,7 +105,7 @@ impl ClientHelloPayload {
 }
 
 impl Codec<'_> for ClientHelloPayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.payload_encode(bytes, Encoding::Standard)
     }
 
@@ -366,7 +366,7 @@ impl ClientExtensions<'_> {
 }
 
 impl<'a> Codec<'a> for ClientExtensions<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let order = self.used_extensions_in_encoding_order();
 
         if order.is_empty() {
@@ -450,7 +450,7 @@ pub(crate) enum EncryptedClientHello {
 }
 
 impl Codec<'_> for EncryptedClientHello {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         match self {
             Self::Outer(payload) => {
                 EchClientHelloType::ClientHelloOuter.encode(bytes);
@@ -493,7 +493,7 @@ pub(crate) struct EncryptedClientHelloOuter {
 }
 
 impl Codec<'_> for EncryptedClientHelloOuter {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.cipher_suite.encode(bytes);
         self.config_id.encode(bytes);
         self.enc.encode(bytes);
@@ -555,7 +555,7 @@ impl ServerNamePayload<'_> {
 /// - name types other than ServerNameType::HostName are not defined, and they and
 ///   any data that follows them cannot be skipped over.
 impl<'a> Codec<'a> for ServerNamePayload<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let server_name_list = LengthPrefixedBuffer::new(Self::SIZE_LEN, bytes);
 
         let ServerNamePayload::SingleDnsName(dns_name) = self else {
@@ -656,7 +656,7 @@ pub(crate) enum CertificateStatusRequest {
 }
 
 impl Codec<'_> for CertificateStatusRequest {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         match self {
             Self::Ocsp(r) => r.encode(bytes),
             Self::Unknown((typ, payload)) => {
@@ -699,7 +699,7 @@ pub(crate) struct OcspCertificateStatusRequest {
 }
 
 impl Codec<'_> for OcspCertificateStatusRequest {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         CertificateStatusType::OCSP.encode(bytes);
         self.responder_ids.encode(bytes);
         self.extensions.encode(bytes);
@@ -751,7 +751,7 @@ impl PresharedKeyOffer {
 }
 
 impl Codec<'_> for PresharedKeyOffer {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.identities.encode(bytes);
         self.binders.encode(bytes);
     }
@@ -781,7 +781,7 @@ impl PresharedKeyIdentity {
 }
 
 impl Codec<'_> for PresharedKeyIdentity {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.identity.encode(bytes);
         self.obfuscated_ticket_age.encode(bytes);
     }
@@ -821,7 +821,7 @@ pub(crate) struct PskKeyExchangeModes {
 }
 
 impl Codec<'_> for PskKeyExchangeModes {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let inner = LengthPrefixedBuffer::new(PskKeyExchangeMode::SIZE_LEN, bytes);
         if self.psk_dhe {
             PskKeyExchangeMode::PSK_DHE_KE.encode(inner.buf);
@@ -860,7 +860,7 @@ pub(crate) enum ClientSessionTicket {
 }
 
 impl<'a> Codec<'a> for ClientSessionTicket {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         match self {
             Self::Request => (),
             Self::Offer(p) => p.encode(bytes),
@@ -899,7 +899,7 @@ pub(crate) struct ClientTicketRequest {
 }
 
 impl Codec<'_> for ClientTicketRequest {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.new_session_count.encode(bytes);
         self.resumption_count.encode(bytes);
     }

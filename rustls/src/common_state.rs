@@ -13,7 +13,8 @@ use crate::enums::{ApplicationProtocol, ProtocolVersion};
 use crate::error::{AlertDescription, ApiMisuse, Error};
 use crate::hash_hs::HandshakeHash;
 use crate::msgs::{
-    AlertLevel, Codec, Delocator, HandshakeMessagePayload, Locator, Message, MessagePayload,
+    AlertLevel, Codec, Delocator, EncodeOutput, HandshakeMessagePayload, Locator, Message,
+    MessagePayload,
 };
 use crate::quic::{self, QuicOutput};
 use crate::suites::SupportedCipherSuite;
@@ -440,14 +441,14 @@ impl Protocol {
 
 pub(crate) struct HandshakeFlight<'a, const TLS13: bool> {
     pub(crate) transcript: &'a mut HandshakeHash,
-    body: Vec<u8>,
+    body: EncodeOutput,
 }
 
 impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
     pub(crate) fn new(transcript: &'a mut HandshakeHash) -> Self {
         Self {
             transcript,
-            body: Vec::with_capacity(512),
+            body: EncodeOutput::with_capacity(512),
         }
     }
 
@@ -455,7 +456,7 @@ impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
         let start_len = self.body.len();
         hs.encode(&mut self.body);
         self.transcript
-            .add(&self.body[start_len..]);
+            .add(&self.body.as_ref()[start_len..]);
     }
 
     pub(crate) fn finish(self, output: &mut dyn Output<'_>) -> Result<(), Error> {
@@ -464,7 +465,7 @@ impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
                 true => ProtocolVersion::TLSv1_3,
                 false => ProtocolVersion::TLSv1_2,
             }),
-            payload: MessagePayload::HandshakeFlight(Payload::new(self.body)),
+            payload: MessagePayload::HandshakeFlight(Payload::new(self.body.into_vec())),
         };
 
         output.send_msg(m, TLS13)

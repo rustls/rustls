@@ -5,7 +5,9 @@ use alloc::vec::Vec;
 
 use crate::crypto::cipher::Payload;
 use crate::error::InvalidMessage;
-use crate::msgs::{Codec, ListLength, NonEmpty, Reader, SizedPayload, TlsListElement};
+use crate::msgs::{
+    Codec, EncodeOutput, ListLength, NonEmpty, Reader, SizedPayload, TlsListElement,
+};
 
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +72,7 @@ impl<'a> ApplicationProtocol<'a> {
 }
 
 impl<'a> Codec<'a> for ApplicationProtocol<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         SizedPayload::<u8, NonEmpty>::from(Payload::Borrowed(self.as_ref())).encode(bytes);
     }
 

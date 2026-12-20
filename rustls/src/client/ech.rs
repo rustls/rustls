@@ -20,11 +20,11 @@ use crate::enums::ProtocolVersion;
 use crate::error::{EncryptedClientHelloError, Error, PeerMisbehaved, RejectedEch};
 use crate::hash_hs::{HandshakeHash, HandshakeHashBuffer};
 use crate::msgs::{
-    ClientExtensions, ClientHelloPayload, Codec, EchConfigContents, EchConfigPayload, Encoding,
-    EncryptedClientHello, EncryptedClientHelloOuter, ExtensionType, HandshakeAlignedProof,
-    HandshakeMessagePayload, HandshakePayload, HelloRetryRequest, HpkeKeyConfig, Message,
-    MessagePayload, PresharedKeyBinder, PresharedKeyIdentity, PresharedKeyOffer, Random,
-    ServerHelloPayload, ServerNamePayload, SizedPayload,
+    ClientExtensions, ClientHelloPayload, Codec, EchConfigContents, EchConfigPayload, EncodeOutput,
+    Encoding, EncryptedClientHello, EncryptedClientHelloOuter, ExtensionType,
+    HandshakeAlignedProof, HandshakeMessagePayload, HandshakePayload, HelloRetryRequest,
+    HpkeKeyConfig, Message, MessagePayload, PresharedKeyBinder, PresharedKeyIdentity,
+    PresharedKeyOffer, Random, ServerHelloPayload, ServerNamePayload, SizedPayload,
 };
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::{
@@ -144,11 +144,11 @@ impl EchConfig {
     ///
     /// See <https://www.rfc-editor.org/info/rfc9849#section-6.1>.
     pub(crate) fn hpke_info(&self) -> Vec<u8> {
-        let mut info = Vec::with_capacity(128);
+        let mut info = EncodeOutput::with_capacity(128);
         // "tls ech" || 0x00 || ECHConfig
         info.extend_from_slice(b"tls ech\0");
         self.config.encode(&mut info);
-        info
+        info.into_vec()
     }
 
     fn new_for_configs(
@@ -863,12 +863,12 @@ impl EchState {
     }
 
     fn ech_conf_message(hmp: HandshakeMessagePayload<'_>) -> Message<'_> {
-        let mut hmp_encoded = Vec::new();
+        let mut hmp_encoded = EncodeOutput::new();
         hmp.payload_encode(&mut hmp_encoded, Encoding::EchConfirmation);
         Message {
             version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
             payload: MessagePayload::Handshake {
-                encoded: Payload::new(hmp_encoded),
+                encoded: Payload::new(hmp_encoded.into_vec()),
                 parsed: hmp,
             },
         }

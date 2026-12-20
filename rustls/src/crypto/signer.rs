@@ -14,7 +14,7 @@ use crate::client::{ClientCredentialResolver, CredentialRequest};
 use crate::crypto::SignatureScheme;
 use crate::enums::CertificateType;
 use crate::error::{ApiMisuse, Error, InvalidMessage, PeerIncompatible};
-use crate::msgs::{Codec, Reader};
+use crate::msgs::{Codec, EncodeOutput, Reader};
 use crate::server::{ClientHello, ServerCredentialResolver};
 use crate::sync::Arc;
 pub use crate::verify::VerifiedIdentity;
@@ -310,7 +310,7 @@ impl<'a> Identity<'a> {
 }
 
 impl<'a> Codec<'a> for Identity<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         match self {
             Self::X509(certificates) => {
                 0u8.encode(bytes);

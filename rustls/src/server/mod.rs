@@ -7,7 +7,7 @@ use crate::crypto::CipherSuite;
 use crate::crypto::cipher::Payload;
 use crate::enums::{ApplicationProtocol, ProtocolVersion};
 use crate::error::InvalidMessage;
-use crate::msgs::{Codec, MaybeEmpty, Reader, SessionId, SizedPayload};
+use crate::msgs::{Codec, EncodeOutput, MaybeEmpty, Reader, SessionId, SizedPayload};
 pub use crate::verify::NoClientAuth;
 use crate::verify::VerifiedIdentity;
 #[cfg(feature = "webpki")]
@@ -59,7 +59,7 @@ pub(crate) enum ServerSessionValue<'a> {
 }
 
 impl<'a> Codec<'a> for ServerSessionValue<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         match self {
             Self::Tls12(value) => {
                 ProtocolVersion::TLSv1_2.encode(bytes);
@@ -168,7 +168,7 @@ impl<'a> CommonServerSessionValue<'a> {
 }
 
 impl Codec<'_> for CommonServerSessionValue<'_> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.creation_time_sec.encode(bytes);
         self.expiry_sec.encode(bytes);
         if let Some(sni) = &self.sni {

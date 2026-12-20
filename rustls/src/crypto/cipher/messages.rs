@@ -5,7 +5,9 @@ use core::{fmt, slice};
 use crate::Protocol;
 use crate::enums::{ContentType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage, PeerMisbehaved};
-use crate::msgs::{Codec, HEADER_SIZE, MAX_FRAGMENT_LEN, Reader, hex, read_record_header};
+use crate::msgs::{
+    Codec, EncodeOutput, HEADER_SIZE, MAX_FRAGMENT_LEN, Reader, hex, read_record_header,
+};
 
 /// A TLS record with encoded (but not necessarily encrypted) payload.
 #[expect(clippy::exhaustive_structs)]
@@ -430,7 +432,7 @@ impl Payload<'static> {
 }
 
 impl<'a> Codec<'a> for Payload<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         bytes.extend_from_slice(self.bytes());
     }
 

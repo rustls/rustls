@@ -31,7 +31,7 @@ use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::msgs::{
     CertificateChain, CertificateRequestExtensions, CertificateRequestPayloadTls13,
     ChangeCipherSpecPayload, ClientHelloPayload, Codec, Compression, ECCurveType, EcParameters,
-    EncryptedExtensions, ExtensionType, HandshakeMessagePayload, HandshakePayload,
+    EncodeOutput, EncryptedExtensions, ExtensionType, HandshakeMessagePayload, HandshakePayload,
     HelloRetryRequest, HelloRetryRequestExtensions, KeyShareEntry, LengthPrefixedBuffer,
     ListLength, MaybeEmpty, Message, MessagePayload, NewSessionTicketExtensions,
     NewSessionTicketPayloadTls13, Random, Reader, ServerEcdhParams, ServerExtensions,
@@ -1188,7 +1188,7 @@ fn client_receives_tls13_server_hello_with_raw_extension(
     // so assemble the ServerHello body by hand and have
     // `HandshakePayload::Unknown` carry it: the handshake and record headers
     // are then computed by the usual encoding path.
-    let mut body = Vec::new();
+    let mut body = EncodeOutput::new();
     ProtocolVersion::TLSv1_2.encode(&mut body);
     Random([0; 32]).encode(&mut body);
     SessionId::empty().encode(&mut body);
@@ -1214,7 +1214,7 @@ fn client_receives_tls13_server_hello_with_raw_extension(
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Unknown((
             HandshakeType::ServerHello,
-            Payload::new(body),
+            Payload::new(body.into_vec()),
         )))),
     };
 

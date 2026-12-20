@@ -10,7 +10,9 @@ use super::client_hello::{
     EncryptedClientHello, PresharedKeyBinder, PresharedKeyIdentity, PresharedKeyOffer,
     PskKeyExchangeModes, ServerNamePayload,
 };
-use super::codec::{Codec, LengthPrefixedBuffer, ListLength, Reader, SizedPayload, put_u16};
+use super::codec::{
+    Codec, EncodeOutput, LengthPrefixedBuffer, ListLength, Reader, SizedPayload, put_u16,
+};
 use super::enums::{
     ClientCertificateType, Compression, ECCurveType, EchVersion, ExtensionType, KeyUpdateRequest,
 };
@@ -421,14 +423,14 @@ fn empty_extension_list(typ: ExtensionType) -> Vec<u8> {
 
 /// Encodes an extension list containing one `typ` extension with `body`.
 fn extension_list(typ: ExtensionType, body: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::new();
+    let mut bytes = EncodeOutput::new();
     {
         let list = LengthPrefixedBuffer::new(ListLength::U16, &mut bytes);
         typ.encode(list.buf);
         let ext_body = LengthPrefixedBuffer::new(ListLength::U16, list.buf);
         ext_body.buf.extend_from_slice(body);
     }
-    bytes
+    bytes.into_vec()
 }
 
 /// Every `ExtensionType` value recognized by rustls.

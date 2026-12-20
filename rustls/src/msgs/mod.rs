@@ -32,6 +32,7 @@
 //! <https://langsec.org/ForWantOfANail-h2hc2014.pdf>
 
 use alloc::boxed::Box;
+#[cfg(test)]
 use alloc::vec::Vec;
 
 use crate::crypto::cipher::{EncodableVersion, Payload, Record, RecordError};
@@ -53,8 +54,8 @@ pub(crate) use client_hello::{
 mod codec;
 use codec::U24;
 pub(crate) use codec::{
-    CERTIFICATE_MAX_SIZE_LIMIT, Codec, LengthPrefixedBuffer, ListLength, MaybeEmpty, NonEmpty,
-    Reader, SizedPayload, TlsListElement, hex, put_u16, put_u64,
+    CERTIFICATE_MAX_SIZE_LIMIT, Codec, EncodeOutput, LengthPrefixedBuffer, ListLength, MaybeEmpty,
+    NonEmpty, Reader, SizedPayload, TlsListElement, hex, put_u16, put_u64,
 };
 
 mod deframer;
@@ -282,11 +283,11 @@ pub(crate) enum MessagePayload<'a> {
 }
 
 impl<'a> MessagePayload<'a> {
-    pub(crate) fn encode(&self, bytes: &mut Vec<u8>) {
+    pub(crate) fn encode(&self, bytes: &mut EncodeOutput) {
         match self {
             Self::Alert(x) => x.encode(bytes),
-            Self::Handshake { encoded, .. } => bytes.extend(encoded.bytes()),
-            Self::HandshakeFlight(x) => bytes.extend(x.bytes()),
+            Self::Handshake { encoded, .. } => bytes.extend_from_slice(encoded.bytes()),
+            Self::HandshakeFlight(x) => bytes.extend_from_slice(x.bytes()),
             Self::ChangeCipherSpec(x) => x.encode(bytes),
             Self::ApplicationData(x) => x.encode(bytes),
         }
@@ -397,9 +398,9 @@ impl From<Message<'_>> for Record<Payload<'_>> {
                 encoded: payload, ..
             } => payload.into_owned(),
             _ => {
-                let mut buf = Vec::new();
+                let mut buf = EncodeOutput::new();
                 msg.payload.encode(&mut buf);
-                Payload::Owned(buf)
+                Payload::Owned(buf.into_vec())
             }
         };
 
@@ -415,7 +416,7 @@ impl From<Message<'_>> for Record<Payload<'_>> {
 pub(crate) struct HandshakeMessagePayload<'a>(pub(crate) HandshakePayload<'a>);
 
 impl<'a> Codec<'a> for HandshakeMessagePayload<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.payload_encode(bytes, Encoding::Standard);
     }
 
@@ -549,7 +550,7 @@ impl<'a> HandshakeMessagePayload<'a> {
         }
     }
 
-    pub(crate) fn payload_encode(&self, bytes: &mut Vec<u8>, encoding: Encoding) {
+    pub(crate) fn payload_encode(&self, bytes: &mut EncodeOutput, encoding: Encoding) {
         // output type, length, and encoded payload
         self.0
             .wire_handshake_type()
@@ -612,7 +613,7 @@ pub(crate) enum HandshakePayload<'a> {
 }
 
 impl HandshakePayload<'_> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         use self::HandshakePayload::*;
         match self {
             HelloRequest | ServerHelloDone | EndOfEarlyData => {}
@@ -708,7 +709,7 @@ pub(crate) struct AlertMessagePayload {
 }
 
 impl Codec<'_> for AlertMessagePayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.level.encode(bytes);
         self.description.encode(bytes);
     }
@@ -727,7 +728,7 @@ impl Codec<'_> for AlertMessagePayload {
 pub(crate) struct ChangeCipherSpecPayload;
 
 impl Codec<'_> for ChangeCipherSpecPayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         1u8.encode(bytes);
     }
 

@@ -24,9 +24,9 @@ use crate::error::{ApiMisuse, Error, InvalidMessage, PeerIncompatible, PeerMisbe
 use crate::hash_hs::HandshakeHash;
 use crate::msgs::{
     CertificateChain, ChangeCipherSpecPayload, ClientDhParams, ClientEcdhParams,
-    ClientKeyExchangeParams, HandshakeAlignedProof, HandshakeMessagePayload, HandshakePayload,
-    Message, MessagePayload, NewSessionTicketPayload, NewSessionTicketPayloadTls13,
-    ServerKeyExchangeParams, SessionId, SizedPayload,
+    ClientKeyExchangeParams, EncodeOutput, HandshakeAlignedProof, HandshakeMessagePayload,
+    HandshakePayload, Message, MessagePayload, NewSessionTicketPayload,
+    NewSessionTicketPayloadTls13, ServerKeyExchangeParams, SessionId, SizedPayload,
 };
 use crate::suites::{PartiallyExtractedSecrets, Suite};
 use crate::sync::Arc;
@@ -417,9 +417,9 @@ impl ExpectServerKx {
             .ok_or(InvalidMessage::MissingKeyExchange)?;
 
         // Save the signature and signed parameters for later verification.
-        let mut kx_params = Vec::new();
+        let mut kx_params = EncodeOutput::new();
         kx.params.encode(&mut kx_params);
-        let server_kx = ServerKxDetails::new(kx_params, kx.dss);
+        let server_kx = ServerKxDetails::new(kx_params.into_vec(), kx.dss);
 
         match &kx.params {
             ServerKeyExchangeParams::Ecdh(ecdhe) => {
@@ -481,7 +481,7 @@ fn emit_client_kx(
     output: &mut dyn Output<'_>,
     pub_key: &[u8],
 ) -> Result<(), Error> {
-    let mut buf = Vec::new();
+    let mut buf = EncodeOutput::new();
     match kxa {
         KeyExchangeAlgorithm::ECDHE => ClientKeyExchangeParams::Ecdh(ClientEcdhParams {
             public: pub_key.to_vec().into(),
@@ -491,7 +491,7 @@ fn emit_client_kx(
         }),
     }
     .encode(&mut buf);
-    let pubkey = Payload::new(buf);
+    let pubkey = Payload::new(buf.into_vec());
 
     let ckx = Message {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),

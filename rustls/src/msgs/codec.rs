@@ -62,7 +62,7 @@ impl<'a, L: PayloadSize<'a>> SizedPayload<'a, L, MaybeEmpty> {
 }
 
 impl<'a, L: PayloadSize<'a>, C: Cardinality> Codec<'a> for SizedPayload<'a, L, C> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let inner = self.inner.bytes();
         debug_assert!(inner.len() >= C::MIN);
         debug_assert!(inner.len() <= L::MAX);
@@ -169,9 +169,10 @@ impl Cardinality for NonEmpty {
 }
 
 impl<'a> Codec<'a> for CertificateDer<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let nest = LengthPrefixedBuffer::new(Self::SIZE_LEN, bytes);
-        nest.buf.extend(self.as_ref());
+        nest.buf
+            .extend_from_slice(self.as_ref());
     }
 
     fn read(r: &mut Reader<'a>) -> Result<Self, InvalidMessage> {
@@ -196,9 +197,10 @@ impl TlsListElement for CertificateDer<'_> {
 }
 
 impl<'a> Codec<'a> for SubjectPublicKeyInfoDer<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let nest = LengthPrefixedBuffer::new(Self::SIZE_LEN, bytes);
-        nest.buf.extend(self.as_ref());
+        nest.buf
+            .extend_from_slice(self.as_ref());
     }
 
     fn read(r: &mut Reader<'a>) -> Result<Self, InvalidMessage> {
@@ -248,7 +250,7 @@ impl<'a, T: Codec<'a> + TlsListElement> Iterator for TlsListIter<'a, T> {
 ///
 /// `TlsListElement` provides the size of the length prefix for the list.
 impl<'a, T: Codec<'a> + TlsListElement + Debug> Codec<'a> for Vec<T> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let nest = LengthPrefixedBuffer::new(T::SIZE_LEN, bytes);
 
         for i in self {
@@ -268,7 +270,7 @@ impl<'a, T: Codec<'a> + TlsListElement + Debug> Codec<'a> for Vec<T> {
 
 /// Tracks encoding a length-delimited structure in a single pass.
 pub(crate) struct LengthPrefixedBuffer<'a> {
-    pub(crate) buf: &'a mut Vec<u8>,
+    pub(crate) buf: &'a mut EncodeOutput,
     len_offset: usize,
     size_len: ListLength,
 }
@@ -278,9 +280,9 @@ impl<'a> LengthPrefixedBuffer<'a> {
     ///
     /// After this, the body of the length-delimited structure should be appended to `LengthPrefixedBuffer::buf`.
     /// The length header is corrected in [`LengthPrefixedBuffer::drop`].
-    pub(crate) fn new(size_len: ListLength, buf: &'a mut Vec<u8>) -> Self {
+    pub(crate) fn new(size_len: ListLength, buf: &'a mut EncodeOutput) -> Self {
         let len_offset = buf.len();
-        buf.extend(match size_len {
+        buf.extend_from_slice(match size_len {
             ListLength::NonZeroU8 { .. } => &[0xff][..],
             ListLength::U16 | ListLength::NonZeroU16 { .. } => &[0xff, 0xff],
             ListLength::U24 { .. } | ListLength::NonZeroU24 { .. } => &[0xff, 0xff, 0xff],
@@ -297,25 +299,26 @@ impl<'a> LengthPrefixedBuffer<'a> {
 impl Drop for LengthPrefixedBuffer<'_> {
     /// Goes back and corrects the length previously inserted at the start of the structure.
     fn drop(&mut self) {
+        let buf = &mut self.buf.buf;
         match self.size_len {
             ListLength::NonZeroU8 { .. } => {
-                let len = self.buf.len() - self.len_offset - 1;
+                let len = buf.len() - self.len_offset - 1;
                 debug_assert!(len <= 0xff);
-                self.buf[self.len_offset] = len as u8;
+                buf[self.len_offset] = len as u8;
             }
             ListLength::U16 | ListLength::NonZeroU16 { .. } => {
-                let len = self.buf.len() - self.len_offset - 2;
+                let len = buf.len() - self.len_offset - 2;
                 debug_assert!(len <= 0xffff);
-                let out: &mut [u8; 2] = (&mut self.buf[self.len_offset..self.len_offset + 2])
+                let out: &mut [u8; 2] = (&mut buf[self.len_offset..self.len_offset + 2])
                     .try_into()
                     .unwrap();
                 *out = u16::to_be_bytes(len as u16);
             }
             ListLength::U24 { .. } | ListLength::NonZeroU24 { .. } => {
-                let len = self.buf.len() - self.len_offset - 3;
+                let len = buf.len() - self.len_offset - 3;
                 debug_assert!(len <= 0xff_ffff);
                 let len_bytes = u32::to_be_bytes(len as u32);
-                let out: &mut [u8; 3] = (&mut self.buf[self.len_offset..self.len_offset + 3])
+                let out: &mut [u8; 3] = (&mut buf[self.len_offset..self.len_offset + 3])
                     .try_into()
                     .unwrap();
                 out.copy_from_slice(&len_bytes[1..]);
@@ -325,7 +328,7 @@ impl Drop for LengthPrefixedBuffer<'_> {
 }
 
 impl Codec<'_> for u8 {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         bytes.push(*self);
     }
 
@@ -340,7 +343,7 @@ pub(crate) fn put_u16(v: u16, out: &mut [u8]) {
 }
 
 impl Codec<'_> for u16 {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let mut b16 = [0u8; 2];
         put_u16(*self, &mut b16);
         bytes.extend_from_slice(&b16);
@@ -365,7 +368,7 @@ impl From<U24> for usize {
 }
 
 impl Codec<'_> for U24 {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let be_bytes = u32::to_be_bytes(self.0);
         bytes.extend_from_slice(&be_bytes[1..]);
     }
@@ -377,8 +380,8 @@ impl Codec<'_> for U24 {
 }
 
 impl Codec<'_> for u32 {
-    fn encode(&self, bytes: &mut Vec<u8>) {
-        bytes.extend(Self::to_be_bytes(*self));
+    fn encode(&self, bytes: &mut EncodeOutput) {
+        bytes.extend_from_slice(&Self::to_be_bytes(*self));
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
@@ -393,7 +396,7 @@ pub(crate) fn put_u64(v: u64, bytes: &mut [u8]) {
 }
 
 impl Codec<'_> for u64 {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         let mut b64 = [0u8; 8];
         put_u64(*self, &mut b64);
         bytes.extend_from_slice(&b64);
@@ -406,7 +409,7 @@ impl Codec<'_> for u64 {
 }
 
 impl Codec<'_> for () {
-    fn encode(&self, _: &mut Vec<u8>) {}
+    fn encode(&self, _: &mut EncodeOutput) {}
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
         r.all("Empty", |_| Ok(()))
@@ -416,16 +419,16 @@ impl Codec<'_> for () {
 /// A type that has a TLS wire encoding.
 pub(crate) trait Codec<'a>: Sized {
     /// Encode self by appending to `bytes`.
-    fn encode(&self, bytes: &mut Vec<u8>);
+    fn encode(&self, bytes: &mut EncodeOutput);
 
     /// Decode self from the provided [`Reader`].
     fn read(_: &mut Reader<'a>) -> Result<Self, InvalidMessage>;
 
     /// Convenience function for [`Codec::encode()`] into a vec.
     fn encoding(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.size_hint().unwrap_or_default());
+        let mut bytes = EncodeOutput::with_capacity(self.size_hint().unwrap_or_default());
         self.encode(&mut bytes);
-        bytes
+        bytes.into_vec()
     }
 
     /// Starting capacity for the [`Codec::encoding()`] buffer.
@@ -439,6 +442,56 @@ pub(crate) trait Codec<'a>: Sized {
     /// [`Codec::read()`] does not read the entirety of `bytes`.
     fn read_bytes(bytes: &'a [u8]) -> Result<Self, InvalidMessage> {
         Reader::new(bytes).all("read_bytes", Self::read)
+    }
+}
+
+/// The destination of [`Codec::encode()`].
+///
+/// Encodings are appended to the end.
+#[derive(Default)]
+pub(crate) struct EncodeOutput {
+    buf: Vec<u8>,
+}
+
+impl EncodeOutput {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(capacity),
+        }
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<u8> {
+        self.buf
+    }
+
+    pub(crate) fn push(&mut self, byte: u8) {
+        self.buf.push(byte);
+    }
+
+    pub(crate) fn extend_from_slice(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// How many bytes have been written so far.
+    pub(crate) fn len(&self) -> usize {
+        self.buf.len()
+    }
+}
+
+impl From<Vec<u8>> for EncodeOutput {
+    /// Continue an encoding after the existing contents of `buf`.
+    fn from(buf: Vec<u8>) -> Self {
+        Self { buf }
+    }
+}
+
+impl AsRef<[u8]> for EncodeOutput {
+    fn as_ref(&self) -> &[u8] {
+        &self.buf
     }
 }
 
@@ -617,15 +670,15 @@ mod tests {
 
     #[test]
     fn interrupted_length_prefixed_buffer_leaves_maximum_length() {
-        let mut buf = Vec::new();
+        let mut buf = EncodeOutput::new();
         let nested = LengthPrefixedBuffer::new(ListLength::U16, &mut buf);
         nested.buf.push(0xaa);
-        assert_eq!(nested.buf, &vec![0xff, 0xff, 0xaa]);
+        assert_eq!(nested.buf.as_ref(), &[0xff, 0xff, 0xaa]);
         // <- if the buffer is accidentally read here, there is no possibility
         //    that the contents of the length-prefixed buffer are interpreted
         //    as a subsequent encoding (perhaps allowing injection of a different
         //    extension)
         drop(nested);
-        assert_eq!(buf, vec![0x00, 0x01, 0xaa]);
+        assert_eq!(buf.into_vec(), vec![0x00, 0x01, 0xaa]);
     }
 }

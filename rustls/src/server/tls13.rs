@@ -25,10 +25,10 @@ use crate::enums::{
 use crate::error::{ApiMisuse, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
 use crate::msgs::{
-    CERTIFICATE_MAX_SIZE_LIMIT, CertificatePayloadTls13, Codec, HandshakeMessagePayload,
-    HandshakePayload, KeyUpdateRequest, MAX_TICKET_LIFETIME, Message, MessagePayload,
-    NewSessionTicketPayloadTls13, PresharedKeyIdentity, Reader, ServerTicketRequestHint,
-    SizedPayload,
+    CERTIFICATE_MAX_SIZE_LIMIT, CertificatePayloadTls13, Codec, EncodeOutput,
+    HandshakeMessagePayload, HandshakePayload, KeyUpdateRequest, MAX_TICKET_LIFETIME, Message,
+    MessagePayload, NewSessionTicketPayloadTls13, PresharedKeyIdentity, Reader,
+    ServerTicketRequestHint, SizedPayload,
 };
 use crate::server::ServerSide;
 use crate::suites::PartiallyExtractedSecrets;
@@ -1476,7 +1476,7 @@ impl<'a> Tls13ServerSessionValue<'a> {
 }
 
 impl<'a> Codec<'a> for Tls13ServerSessionValue<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.common.encode(bytes);
         self.secret.encode(bytes);
         self.age_obfuscation_offset
@@ -1514,7 +1514,7 @@ impl<'a> ZeroizingCow<'a> {
 }
 
 impl<'a> Codec<'a> for ZeroizingCow<'a> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         match self {
             ZeroizingCow::Borrowed(b) => b.encode(bytes),
             ZeroizingCow::Owned(o) => o.encode(bytes),

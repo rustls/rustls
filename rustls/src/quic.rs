@@ -14,7 +14,9 @@ use crate::conn::{
 use crate::crypto::cipher::{AeadKey, Iv, Payload};
 use crate::crypto::tls13::{Hkdf, HkdfExpander, Label, OkmBlock};
 use crate::error::{ApiMisuse, Error, PeerMisbehaved};
-use crate::msgs::{Message, MessagePayload, ServerExtensionsInput, TransportParameters};
+use crate::msgs::{
+    EncodeOutput, Message, MessagePayload, ServerExtensionsInput, TransportParameters,
+};
 use crate::server::{ServerConfig, ServerSide};
 use crate::suites::SupportedCipherSuite;
 use crate::sync::Arc;
@@ -375,10 +377,10 @@ impl Quic {
             ),
             "QUIC uses TLS for the cryptographic handshake only"
         );
-        let mut bytes = Vec::new();
+        let mut bytes = EncodeOutput::new();
         m.payload.encode(&mut bytes);
         self.events
-            .push(QuicEvent::Message(bytes));
+            .push(QuicEvent::Message(bytes.into_vec()));
     }
 
     pub(crate) fn events(&mut self) -> impl Iterator<Item = QuicEvent> {

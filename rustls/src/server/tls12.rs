@@ -26,7 +26,7 @@ use crate::enums::{
 use crate::error::{ApiMisuse, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
 use crate::msgs::{
-    CertificateChain, ChangeCipherSpecPayload, ClientKeyExchangeParams, Codec,
+    CertificateChain, ChangeCipherSpecPayload, ClientKeyExchangeParams, Codec, EncodeOutput,
     HandshakeAlignedProof, HandshakeMessagePayload, HandshakePayload, MAX_TICKET_LIFETIME, Message,
     MessagePayload, NewSessionTicketPayload, NewSessionTicketPayloadTls13, Reader, SessionId,
 };
@@ -436,13 +436,13 @@ mod client_hello {
         let kx = selected_group.start()?.into_single();
         let kx_params = ServerKeyExchangeParams::new(&*kx);
 
-        let mut msg = Vec::new();
-        msg.extend(randoms.client);
-        msg.extend(randoms.server);
+        let mut msg = EncodeOutput::new();
+        msg.extend_from_slice(&randoms.client);
+        msg.extend_from_slice(&randoms.server);
         kx_params.encode(&mut msg);
 
         let sigscheme = credentials.scheme();
-        let sig = credentials.sign(&msg)?;
+        let sig = credentials.sign(msg.as_ref())?;
 
         let skx = ServerKeyExchangePayload::from(ServerKeyExchange {
             params: kx_params,
@@ -824,7 +824,7 @@ impl<'a> Tls12ServerSessionValue<'a> {
 }
 
 impl Codec<'_> for Tls12ServerSessionValue<'_> {
-    fn encode(&self, bytes: &mut Vec<u8>) {
+    fn encode(&self, bytes: &mut EncodeOutput) {
         self.common.encode(bytes);
         bytes.extend_from_slice(self.master_secret.as_ref());
         (self.extended_ms as u8).encode(bytes);

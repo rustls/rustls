@@ -14,7 +14,7 @@ use crate::crypto::tls12::PrfSecret;
 use crate::crypto::{self, CipherSuite, SignatureAlgorithm, SignatureScheme, hash};
 use crate::enums::ProtocolVersion;
 use crate::error::{ApiMisuse, Error, InvalidMessage};
-use crate::msgs::{Codec, HandshakeAlignedProof, KxDecode, Reader};
+use crate::msgs::{HandshakeAlignedProof, KxDecode, Reader};
 use crate::suites::{CipherSuiteCommon, PartiallyExtractedSecrets, Suite, SupportedCipherSuite};
 use crate::version::Tls12Version;
 
@@ -393,7 +393,7 @@ impl Exporter for Tls12Exporter {
             let Ok(len) = u16::try_from(context.len()) else {
                 return Err(ApiMisuse::ExporterContextTooLong.into());
             };
-            len.encode(&mut randoms);
+            randoms.extend_from_slice(&len.to_be_bytes());
             randoms.extend_from_slice(context);
         }
 
@@ -469,7 +469,7 @@ pub(crate) const DOWNGRADE_SENTINEL: [u8; 8] = [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x
 mod tests {
     use super::*;
     use crate::crypto::test_provider::KEY_EXCHANGE_GROUP;
-    use crate::msgs::{ServerEcdhParams, ServerKeyExchangeParams};
+    use crate::msgs::{Codec, ServerEcdhParams, ServerKeyExchangeParams};
 
     #[test]
     fn server_ecdhe_remaining_bytes() {
