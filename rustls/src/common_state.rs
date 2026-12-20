@@ -465,7 +465,7 @@ impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
                 true => ProtocolVersion::TLSv1_3,
                 false => ProtocolVersion::TLSv1_2,
             }),
-            payload: MessagePayload::HandshakeFlight(Payload::new(self.body.into_vec())),
+            payload: MessagePayload::HandshakeFlight(Payload::new(self.body.try_into_vec()?)),
         };
 
         output.send_msg(m, TLS13)
@@ -474,3 +474,69 @@ impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
 
 pub(crate) type HandshakeFlightTls12<'a> = HandshakeFlight<'a, false>;
 pub(crate) type HandshakeFlightTls13<'a> = HandshakeFlight<'a, true>;
+
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
+mod tests {
+    use alloc::vec;
+
+    use super::*;
+    use crate::crypto::test_provider::SHA256;
+    use crate::enums::HandshakeType;
+    use crate::hash_hs::HandshakeHashBuffer;
+    use crate::msgs::HandshakePayload;
+
+    #[test]
+    fn flight_fails_if_message_too_long() {
+        assert_eq!(flight_with_body_len(0xff_ffff), Ok(4 + 0xff_ffff));
+        assert_eq!(flight_with_body_len(0x100_0000), Err(Error::EncodeError));
+    }
+
+    /// Sends a flight of one handshake message with a body of `len` bytes.
+    ///
+    /// Returns the length of the flight.
+    fn flight_with_body_len(len: usize) -> Result<usize, Error> {
+        let mut transcript = HandshakeHashBuffer::new().start_hash(SHA256);
+        let mut flight = HandshakeFlightTls13::new(&mut transcript);
+        flight.add(HandshakeMessagePayload(HandshakePayload::Unknown((
+            HandshakeType(0xff),
+            Payload::new(vec![0u8; len]),
+        ))));
+
+        let mut output = SentLength(None);
+        flight.finish(&mut output)?;
+        Ok(output.0.unwrap())
+    }
+
+    /// Records the length of the one flight sent to it.
+    struct SentLength(Option<usize>);
+
+    impl Output<'_> for SentLength {
+        fn emit(&mut self, _ev: Event) {
+            unreachable!()
+        }
+
+        fn output(&mut self, _ev: OutputEvent<'_>) {
+            unreachable!()
+        }
+
+        fn send_msg(&mut self, m: Message<'_>, _must_encrypt: bool) -> Result<(), Error> {
+            let MessagePayload::HandshakeFlight(payload) = m.payload else {
+                unreachable!()
+            };
+            self.0 = Some(payload.bytes().len());
+            Ok(())
+        }
+
+        fn start_traffic(&mut self) {
+            unreachable!()
+        }
+
+        fn receive(&mut self) -> &mut ReceivePath {
+            unreachable!()
+        }
+
+        fn send(&mut self) -> &mut dyn SendOutput {
+            unreachable!()
+        }
+    }
+}
