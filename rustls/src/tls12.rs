@@ -475,8 +475,7 @@ mod tests {
     fn server_ecdhe_remaining_bytes() {
         let key = KEY_EXCHANGE_GROUP.start().unwrap();
         let server_params = ServerEcdhParams::new(&*key);
-        let mut server_buf = Vec::new();
-        server_params.encode(&mut server_buf);
+        let mut server_buf = server_params.encoding();
         server_buf.push(34);
 
         assert!(

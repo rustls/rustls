@@ -143,8 +143,7 @@ fn refuses_client_ext_with_misplaced_extension() {
 
     // `ech_outer_extensions` may only appear inside an EncodedClientHelloInner
     let misplaced = ExtensionType::EncryptedClientHelloOuterExtensions;
-    let mut body = Vec::new();
-    vec![ExtensionType::SCT].encode(&mut body);
+    let body = vec![ExtensionType::SCT].encoding();
     assert_eq!(
         ClientExtensions::read_bytes(&extension_list(misplaced, &body)).unwrap_err(),
         InvalidMessage::MisplacedExtension(u16::from(misplaced))
@@ -1103,9 +1102,7 @@ fn test_decode_config_list() {
 fn test_echconfig_serialization() {
     fn assert_round_trip_eq(original: &[u8]) {
         let configs = get_ech_config(original);
-        let mut output = Vec::new();
-        configs.encode(&mut output);
-        assert_eq!(original, output);
+        assert_eq!(original, configs.encoding());
     }
 
     assert_round_trip_eq(ECHCONFIG_LIST_LOCALHOST);

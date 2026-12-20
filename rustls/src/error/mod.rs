@@ -1611,10 +1611,7 @@ impl RejectedEch {
             return None;
         };
 
-        let mut tls_encoded_list = Vec::new();
-        retry_configs.encode(&mut tls_encoded_list);
-
-        Some(EchConfigListBytes::from(tls_encoded_list))
+        Some(EchConfigListBytes::from(retry_configs.encoding()))
     }
 }
 

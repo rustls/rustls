@@ -213,8 +213,6 @@ pub(crate) mod tests {
     // These tests are intended to provide coverage and
     // check panic-safety of relatively unused values.
 
-    use alloc::vec::Vec;
-
     use super::*;
     use crate::msgs::codec::Codec;
 
@@ -248,8 +246,7 @@ pub(crate) mod tests {
         let last_v = get8(&last);
 
         for val in first_v..last_v + 1 {
-            let mut buf = Vec::new();
-            val.encode(&mut buf);
+            let buf = val.encoding();
             assert_eq!(buf.len(), 1);
 
             let t = T::read_bytes(&buf).unwrap();
@@ -277,8 +274,7 @@ pub(crate) mod tests {
         let last_v = get16(&last);
 
         for val in first_v..last_v + 1 {
-            let mut buf = Vec::new();
-            val.encode(&mut buf);
+            let buf = val.encoding();
             assert_eq!(buf.len(), 2);
 
             let t = T::read_bytes(&buf).unwrap();
