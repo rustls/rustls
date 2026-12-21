@@ -1212,7 +1212,7 @@ impl ExpectCertificate {
             return Err(PeerMisbehaved::UnsolicitedCertExtension.into());
         }
 
-        let ocsp_response = cert_chain.end_entity_ocsp().to_vec();
+        let ocsp_response = cert_chain.end_entity_ocsp();
 
         // "The server's certificate_list MUST always be non-empty"
         let presented_identity = Identity::from_peer(
