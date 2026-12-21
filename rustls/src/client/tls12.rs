@@ -776,7 +776,7 @@ struct AwaitServerIdentityVerification {
 }
 
 impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
-    fn presented_identity(&self) -> Result<ServerIdentity<'static, '_>, Error> {
+    fn presented_identity(&self) -> Result<ServerIdentity<'_>, Error> {
         Ok(ServerIdentity {
             identity: &self.peer_identity,
             server_name: &self.hs.session_key.server_name,
@@ -785,7 +785,7 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
         })
     }
 
-    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error> {
+    fn verify_with_config(&self) -> Result<VerifiedIdentity, Error> {
         self.hs
             .config
             .verifier()
@@ -794,7 +794,7 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
 
     fn continue_with(
         mut self: Box<Self>,
-        peer_identity: VerifiedIdentity<'static>,
+        peer_identity: VerifiedIdentity,
         output: &mut dyn Output<'_>,
     ) -> Result<ClientState, Error> {
         let suite = self.suite;
@@ -963,7 +963,7 @@ impl From<Box<AwaitServerIdentityVerification>> for ClientState {
 struct ExpectNewTicket {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
-    peer_identity: VerifiedIdentity<'static>,
+    peer_identity: VerifiedIdentity,
     resuming: Option<(Tls12Session, Box<dyn RecordEncrypter>)>,
     pending_decrypter: Box<dyn RecordDecrypter>,
     sig_verified: HandshakeSignatureValid,
@@ -1017,7 +1017,7 @@ impl From<Box<ExpectNewTicket>> for ClientState {
 struct ExpectCcs {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
-    peer_identity: VerifiedIdentity<'static>,
+    peer_identity: VerifiedIdentity,
     resuming: Option<(Tls12Session, Box<dyn RecordEncrypter>)>,
     pending_decrypter: Box<dyn RecordDecrypter>,
     ticket: Option<NewSessionTicketPayload>,
@@ -1069,7 +1069,7 @@ impl From<Box<ExpectCcs>> for ClientState {
 
 pub(super) struct ExpectFinished {
     hs: HandshakeState,
-    peer_identity: VerifiedIdentity<'static>,
+    peer_identity: VerifiedIdentity,
     resuming: Option<(Tls12Session, Box<dyn RecordEncrypter>)>,
     ticket: Option<NewSessionTicketPayload>,
     secrets: ConnectionSecrets,

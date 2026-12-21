@@ -1258,14 +1258,14 @@ struct AwaitClientIdentityVerification {
 }
 
 impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
-    fn presented_identity(&self) -> Result<ClientIdentity<'static, '_>, Error> {
+    fn presented_identity(&self) -> Result<ClientIdentity<'_>, Error> {
         Ok(ClientIdentity {
             identity: &self.peer_identity,
             now: self.hs.config.current_time()?,
         })
     }
 
-    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error> {
+    fn verify_with_config(&self) -> Result<VerifiedIdentity, Error> {
         self.hs
             .config
             .verifier
@@ -1274,7 +1274,7 @@ impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
 
     fn continue_with(
         self: Box<Self>,
-        peer_identity: VerifiedIdentity<'static>,
+        peer_identity: VerifiedIdentity,
         _output: &mut dyn Output<'_>,
     ) -> Result<ServerState, Error> {
         Ok(Box::new(ExpectCertificateVerify {
@@ -1295,7 +1295,7 @@ impl From<Box<AwaitClientIdentityVerification>> for ServerState {
 struct ExpectCertificateVerify {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
-    peer_identity: VerifiedIdentity<'static>,
+    peer_identity: VerifiedIdentity,
 }
 
 impl State<ServerSide> for ExpectCertificateVerify {
@@ -1345,7 +1345,7 @@ impl From<Box<ExpectCertificateVerify>> for ServerState {
 struct ExpectEarlyData {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
-    peer_identity: Option<VerifiedIdentity<'static>>,
+    peer_identity: Option<VerifiedIdentity>,
     remaining_length: usize,
 }
 
@@ -1529,14 +1529,14 @@ impl<'a> Codec<'a> for ZeroizingCow<'a> {
 struct ExpectFinished {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
-    peer_identity: Option<VerifiedIdentity<'static>>,
+    peer_identity: Option<VerifiedIdentity>,
 }
 
 impl ExpectFinished {
     fn emit_ticket(
         flight: &mut HandshakeFlightTls13<'_>,
         suite: &'static Tls13CipherSuite,
-        peer_identity: Option<VerifiedIdentity<'static>>,
+        peer_identity: Option<VerifiedIdentity>,
         chosen_alpn_protocol: Option<ApplicationProtocol<'static>>,
         sni: Option<&DnsName<'static>>,
         resumption_data: &[u8],

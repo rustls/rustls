@@ -342,12 +342,6 @@ impl<'a> Codec<'a> for Identity<'a> {
     }
 }
 
-impl<'a> From<VerifiedIdentity<'a>> for Identity<'a> {
-    fn from(val: VerifiedIdentity<'a>) -> Self {
-        val.into_inner()
-    }
-}
-
 enum IdentityCertificateIterator<C, R> {
     X509(C),
     RawPublicKey(R),

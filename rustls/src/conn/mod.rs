@@ -573,10 +573,10 @@ pub(crate) trait State<Side: SideData>: Send + Sync {
 /// Trait to maintain static unreachablity of per-protocol-version code.
 pub(crate) trait VerifySidePeerIdentity<Side: SideData>: Send + Sync {
     fn presented_identity(&self) -> Result<Side::PeerIdentity<'_>, Error>;
-    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error>;
+    fn verify_with_config(&self) -> Result<VerifiedIdentity, Error>;
     fn continue_with(
         self: Box<Self>,
-        verified: VerifiedIdentity<'static>,
+        verified: VerifiedIdentity,
         output: &mut dyn Output<'_>,
     ) -> Result<Side::State, Error>;
 }

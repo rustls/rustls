@@ -759,10 +759,7 @@ fn first_encrypted_extensions(flight: &mut [u8]) -> EncryptedExtensions<'static>
 struct RpkClientVerifier;
 
 impl ClientVerifier for RpkClientVerifier {
-    fn verify_identity<'a>(
-        &self,
-        _: &ClientIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, _: &ClientIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         unreachable!()
     }
 
@@ -1065,10 +1062,7 @@ struct ChoosingClientVerifier {
 }
 
 impl ClientVerifier for ChoosingClientVerifier {
-    fn verify_identity<'a>(
-        &self,
-        _: &ClientIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, _: &ClientIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         unreachable!()
     }
 

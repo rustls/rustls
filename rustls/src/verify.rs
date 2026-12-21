@@ -26,10 +26,7 @@ pub trait ServerVerifier: Debug + Send + Sync + Any {
     ///
     /// [Certificate]: https://www.rfc-editor.org/info/rfc9846#section-4.5.1
     /// [`CertificateError::BadEncoding`]: crate::error::CertificateError::BadEncoding
-    fn verify_identity<'a>(
-        &self,
-        identity: &ServerIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error>;
+    fn verify_identity(&self, identity: &ServerIdentity<'_>) -> Result<VerifiedIdentity, Error>;
 
     /// Verify a signature allegedly by the given server certificate.
     ///
@@ -104,25 +101,25 @@ pub trait ServerVerifier: Debug + Send + Sync + Any {
 /// Data required to verify a server's identity.
 #[non_exhaustive]
 #[derive(Debug)]
-pub struct ServerIdentity<'a, 'b> {
+pub struct ServerIdentity<'a> {
     /// Identity information presented by the server.
-    pub identity: &'b Arc<Identity<'a>>,
+    pub identity: &'a Arc<Identity<'static>>,
     /// The server name the client specified when connecting to the server.
-    pub server_name: &'b ServerName<'a>,
+    pub server_name: &'a ServerName<'a>,
     /// OCSP response stapled to the server's `Certificate` message, if any.
     ///
     /// Empty if no OCSP response was received, and that also
     /// covers the case where `request_ocsp_response()` returns false.
-    pub ocsp_response: &'b [u8],
+    pub ocsp_response: &'a [u8],
     /// Current time against which time-sensitive inputs should be validated.
     pub now: UnixTime,
 }
 
-impl<'a, 'b> ServerIdentity<'a, 'b> {
+impl<'a> ServerIdentity<'a> {
     /// Create a new `ServerIdentity` instance with empty OCSP response.
     pub fn new(
-        identity: &'b Arc<Identity<'a>>,
-        server_name: &'b ServerName<'a>,
+        identity: &'a Arc<Identity<'static>>,
+        server_name: &'a ServerName<'a>,
         now: UnixTime,
     ) -> Self {
         Self {
@@ -143,10 +140,7 @@ pub trait ClientVerifier: Debug + Send + Sync {
     /// a [`CertificateError::BadEncoding`] error when these cases are encountered.
     ///
     /// [`CertificateError::BadEncoding`]: crate::error::CertificateError::BadEncoding
-    fn verify_identity<'a>(
-        &self,
-        identity: &ClientIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error>;
+    fn verify_identity(&self, identity: &ClientIdentity<'_>) -> Result<VerifiedIdentity, Error>;
 
     /// Verify a signature allegedly by the given client certificate.
     ///
@@ -253,9 +247,9 @@ pub trait ClientVerifier: Debug + Send + Sync {
 /// Data required to verify a client's identity.
 #[non_exhaustive]
 #[derive(Debug)]
-pub struct ClientIdentity<'a, 'b> {
+pub struct ClientIdentity<'a> {
     /// Identity information presented by the client.
-    pub identity: &'b Arc<Identity<'a>>,
+    pub identity: &'a Arc<Identity<'static>>,
     /// Current time against which time-sensitive inputs should be validated.
     pub now: UnixTime,
 }
@@ -297,10 +291,7 @@ pub enum SignerPublicKey<'a> {
 pub struct NoClientAuth;
 
 impl ClientVerifier for NoClientAuth {
-    fn verify_identity<'a>(
-        &self,
-        _identity: &ClientIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, _identity: &ClientIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         unimplemented!();
     }
 
@@ -449,9 +440,9 @@ pub(crate) struct PeerVerified(());
 /// A peer's identity, which has been verified.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
-pub struct VerifiedIdentity<'a> {
+pub struct VerifiedIdentity {
     /// The identity.
-    pub identity: Arc<Identity<'a>>,
+    pub identity: Arc<Identity<'static>>,
     /// The last moment at which the verification of this identity holds, if known.
     ///
     /// For example, this could be the earliest `notAfter` time of the certificates
@@ -461,35 +452,21 @@ pub struct VerifiedIdentity<'a> {
     pub expiry: Option<UnixTime>,
 }
 
-impl<'a> VerifiedIdentity<'a> {
+impl VerifiedIdentity {
     /// Make a `VerifiedIdentity`, noting that `identity` has been verified somehow.
     ///
     /// `expiry` is used to bound the assertion of the identity.  If `None`, it
     /// lasts forever.
-    pub fn assertion(identity: Arc<Identity<'a>>, expiry: Option<UnixTime>) -> Self {
+    pub fn assertion(identity: Arc<Identity<'static>>, expiry: Option<UnixTime>) -> Self {
         Self { identity, expiry }
-    }
-
-    /// Convert the value into an owned one.
-    ///
-    /// This copies the identity if it is shared.
-    pub fn into_owned(self) -> VerifiedIdentity<'static> {
-        VerifiedIdentity {
-            identity: Arc::new(Arc::unwrap_or_clone(self.identity).into_owned()),
-            expiry: self.expiry,
-        }
     }
 
     pub(crate) fn as_marker(&self) -> PeerVerified {
         PeerVerified(())
     }
-
-    pub(crate) fn into_inner(self) -> Identity<'a> {
-        Arc::unwrap_or_clone(self.identity)
-    }
 }
 
-impl<'a> Codec<'a> for VerifiedIdentity<'a> {
+impl<'a> Codec<'a> for VerifiedIdentity {
     fn encode(&self, bytes: &mut Vec<u8>) {
         self.identity.encode(bytes);
         match self.expiry {
@@ -502,7 +479,7 @@ impl<'a> Codec<'a> for VerifiedIdentity<'a> {
     }
 
     fn read(r: &mut Reader<'a>) -> Result<Self, InvalidMessage> {
-        let identity = Identity::read(r)?;
+        let identity = Identity::read(r)?.into_owned();
         let expiry = match u8::read(r)? {
             1 => Some(UnixTime::since_unix_epoch(Duration::from_secs(u64::read(
                 r,
@@ -516,8 +493,8 @@ impl<'a> Codec<'a> for VerifiedIdentity<'a> {
     }
 }
 
-impl<'a> Deref for VerifiedIdentity<'a> {
-    type Target = Identity<'a>;
+impl Deref for VerifiedIdentity {
+    type Target = Identity<'static>;
 
     fn deref(&self) -> &Self::Target {
         &self.identity

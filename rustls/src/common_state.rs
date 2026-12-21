@@ -78,7 +78,7 @@ pub struct ConnectionOutputs {
     suite: Option<SupportedCipherSuite>,
     negotiated_kx_group: Option<&'static dyn SupportedKxGroup>,
     alpn_protocol: Option<ApplicationProtocol<'static>>,
-    peer_identity: Option<VerifiedIdentity<'static>>,
+    peer_identity: Option<VerifiedIdentity>,
     extended_main_secret: Option<bool>,
     exporter: Option<Box<dyn Exporter>>,
     pub(crate) early_exporter: Option<Box<dyn Exporter>>,
@@ -108,7 +108,7 @@ impl ConnectionOutputs {
     /// client, if client authentication was completed.
     ///
     /// The return value is None until this value is available.
-    pub fn peer_identity(&self) -> Option<&VerifiedIdentity<'static>> {
+    pub fn peer_identity(&self) -> Option<&VerifiedIdentity> {
         self.peer_identity.as_ref()
     }
 
@@ -349,7 +349,7 @@ pub(crate) enum OutputEvent<'a> {
     ExtendedMainSecret(bool),
     HandshakeKind(HandshakeKind),
     KeyExchangeGroup(&'static dyn SupportedKxGroup),
-    PeerIdentity(VerifiedIdentity<'static>),
+    PeerIdentity(VerifiedIdentity),
     ProtocolVersion(ProtocolVersion),
 }
 

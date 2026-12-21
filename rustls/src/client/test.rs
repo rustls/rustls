@@ -864,10 +864,7 @@ struct ExpectSha1EcdsaVerifier {
 }
 
 impl ServerVerifier for ExpectSha1EcdsaVerifier {
-    fn verify_identity<'a>(
-        &self,
-        identity: &ServerIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, identity: &ServerIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         Ok(VerifiedIdentity::assertion(identity.identity.clone(), None))
     }
 
@@ -1461,10 +1458,7 @@ impl ServerVerifier for ServerVerifierWithAuthorityNames {
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))]
-    fn verify_identity<'a>(
-        &self,
-        _identity: &ServerIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, _identity: &ServerIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         unreachable!()
     }
 
@@ -1500,10 +1494,7 @@ struct ServerVerifierRequiringRpk;
 
 impl ServerVerifier for ServerVerifierRequiringRpk {
     #[cfg_attr(coverage_nightly, coverage(off))]
-    fn verify_identity<'a>(
-        &self,
-        _identity: &ServerIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, _identity: &ServerIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         todo!()
     }
 

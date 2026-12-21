@@ -357,7 +357,7 @@ impl SideData for ClientSide {
     type Handshake = ClientHandshake;
     type QuicHandshake = quic::ClientHandshake;
 
-    type PeerIdentity<'a> = ServerIdentity<'static, 'a>;
+    type PeerIdentity<'a> = ServerIdentity<'a>;
 }
 
 impl SideOutput for ClientSide {

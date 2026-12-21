@@ -861,10 +861,7 @@ struct ServerVerifierWithCasExt {
 }
 
 impl ServerVerifier for ServerVerifierWithCasExt {
-    fn verify_identity<'a>(
-        &self,
-        identity: &ServerIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, identity: &ServerIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         self.verifier.verify_identity(identity)
     }
 

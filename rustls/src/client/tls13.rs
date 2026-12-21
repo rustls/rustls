@@ -1316,7 +1316,7 @@ struct AwaitServerIdentityVerification {
 }
 
 impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
-    fn presented_identity(&self) -> Result<ServerIdentity<'static, '_>, Error> {
+    fn presented_identity(&self) -> Result<ServerIdentity<'_>, Error> {
         Ok(ServerIdentity {
             identity: &self.peer_identity,
             server_name: &self.hs.session_key.server_name,
@@ -1325,7 +1325,7 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
         })
     }
 
-    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error> {
+    fn verify_with_config(&self) -> Result<VerifiedIdentity, Error> {
         self.hs
             .config
             .verifier()
@@ -1334,10 +1334,10 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
 
     fn continue_with(
         self: Box<Self>,
-        peer_identity: VerifiedIdentity<'static>,
+        peer_identity: VerifiedIdentity,
         _output: &mut dyn Output<'_>,
     ) -> Result<ClientState, Error> {
-        // 2. Verify their signature on the handshake.
+        // Verify their signature on the handshake.
         let sig_verified = self
             .hs
             .config
