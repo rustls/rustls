@@ -1,0 +1,11 @@
+name = "rustls-proofs"
+defaultTargets = ["RustlsProofs"]
+
+[[lean_lib]]
+name = "RustlsProofs"
+roots = ["rfc9846", "Model", "ModelProof"]
+
+[[require]]
+name = "aeneas"
+git = { url = "https://github.com/AeneasVerif/aeneas", subDir = "backends/lean" }
+rev = "6aaefc2be07fd1dc53a4074c383c29b33ff369fb"
