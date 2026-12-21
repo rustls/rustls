@@ -888,27 +888,39 @@ fn emit_client_hello_for_retry(
         .map(|share| share.group)
         .collect();
 
-    let mut chp = HandshakeMessagePayload(HandshakePayload::ClientHello(chp_payload));
-
-    let tls13_early_data_key_schedule = match (ech_state.as_mut(), tls13_session) {
+    let (payload, tls13_early_data_key_schedule) = match (ech_state.as_mut(), tls13_session) {
         // If we're performing ECH and resuming, then the PSK binder will have been dealt with
         // separately, and we need to take the early_data_key_schedule computed for the inner hello.
-        (Some(ech_state), Some(tls13_session)) => ech_state
-            .early_data_key_schedule
-            .take()
-            .map(|schedule| (tls13_session.suite, schedule)),
+        (Some(ech_state), Some(tls13_session)) => (
+            MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
+                chp_payload,
+            ))),
+            ech_state
+                .early_data_key_schedule
+                .take()
+                .map(|schedule| (tls13_session.suite, schedule)),
+        ),
 
         // When we're not doing ECH and resuming, then the PSK binder need to be filled in as
         // normal.
         (_, Some(tls13_session)) => {
             let key_schedule =
                 KeyScheduleEarlyClient::new(tls13_session.suite, tls13_session.secret.bytes())?;
+            let mut chp = HandshakeMessagePayload(HandshakePayload::ClientHello(chp_payload));
             tls13::fill_in_psk_binder(&key_schedule, &transcript_buffer, &mut chp);
-            Some((tls13_session.suite, key_schedule))
+            (
+                MessagePayload::handshake(chp),
+                Some((tls13_session.suite, key_schedule)),
+            )
         }
 
         // No early key schedule in other cases.
-        _ => None,
+        _ => (
+            MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
+                chp_payload,
+            ))),
+            None,
+        ),
     };
 
     let ch = Message {
@@ -924,7 +936,7 @@ fn emit_client_hello_for_retry(
             // (retryreq == None means we're in the "initial ClientHello" case)
             None => EncodableVersion::InitialClientHello(input.protocol),
         },
-        payload: MessagePayload::handshake(chp),
+        payload,
     };
 
     if retryreq.is_some() {

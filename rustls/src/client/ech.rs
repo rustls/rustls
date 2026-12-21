@@ -751,23 +751,46 @@ impl EchState {
         // always have the ECH cover name in SNI).
         self.sent_extensions = inner_hello.collect_used();
 
-        // If we're resuming, we need to update the PSK binder in the inner hello.
-        if let Some(resuming) = resuming.as_ref() {
-            let mut chp = HandshakeMessagePayload(HandshakePayload::ClientHello(inner_hello));
+        // Construct the inner hello message that will be used for the transcript.
+        let payload = match resuming.as_ref() {
+            // If we're resuming, we need to update the PSK binder in the inner hello.
+            Some(resuming) => {
+                let mut chp = HandshakeMessagePayload(HandshakePayload::ClientHello(inner_hello));
+                let key_schedule =
+                    KeyScheduleEarlyClient::new(resuming.suite, resuming.secret.bytes())?;
+                tls13::fill_in_psk_binder(&key_schedule, &self.inner_hello_transcript, &mut chp);
+                self.early_data_key_schedule = Some(key_schedule);
+                MessagePayload::handshake(chp)
+            }
+            None => MessagePayload::handshake(HandshakeMessagePayload(
+                HandshakePayload::ClientHello(inner_hello),
+            )),
+        };
 
-            let key_schedule =
-                KeyScheduleEarlyClient::new(resuming.suite, resuming.secret.bytes())?;
-            tls13::fill_in_psk_binder(&key_schedule, &self.inner_hello_transcript, &mut chp);
-            self.early_data_key_schedule = Some(key_schedule);
+        let inner_hello_msg = Message {
+            version: match retryreq {
+                // <https://www.rfc-editor.org/info/rfc9846#section-5.1>:
+                // "This value MUST be set to 0x0303 for all records generated
+                //  by a TLS 1.3 implementation ..."
+                Some(_) => EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
+                // "... other than an initial ClientHello (i.e., one not
+                // generated after a HelloRetryRequest), where it MAY also be
+                // 0x0301 for compatibility purposes"
+                //
+                // (retryreq == None means we're in the "initial ClientHello" case)
+                None => EncodableVersion::InitialClientHello(Protocol::Tcp),
+            },
+            payload,
+        };
 
-            // fill_in_psk_binder works on an owned HandshakeMessagePayload, so we need to
-            // extract our inner hello back out of it to retain ownership.
-            inner_hello = match chp.0 {
-                HandshakePayload::ClientHello(chp) => chp,
-                // Safety: we construct the HMP above and know its type unconditionally.
-                _ => unreachable!(),
-            };
-        }
+        let MessagePayload::Handshake {
+            parsed: HandshakeMessagePayload(HandshakePayload::ClientHello(inner_hello)),
+            ..
+        } = &inner_hello_msg.payload
+        else {
+            // Safety: we construct the message above and know its type unconditionally.
+            unreachable!();
+        };
 
         trace!("ECH Inner Hello: {inner_hello:#?}");
 
@@ -797,25 +820,6 @@ impl EchState {
         // Let N = 31 - ((L - 1) % 32) and add N bytes of padding.
         let padding_len = 31 - ((encoded_hello.len() - 1) % 32);
         encoded_hello.extend(iter::repeat_n(0, padding_len));
-
-        // Construct the inner hello message that will be used for the transcript.
-        let inner_hello_msg = Message {
-            version: match retryreq {
-                // <https://www.rfc-editor.org/info/rfc9846#section-5.1>:
-                // "This value MUST be set to 0x0303 for all records generated
-                //  by a TLS 1.3 implementation ..."
-                Some(_) => EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
-                // "... other than an initial ClientHello (i.e., one not
-                // generated after a HelloRetryRequest), where it MAY also be
-                // 0x0301 for compatibility purposes"
-                //
-                // (retryreq == None means we're in the "initial ClientHello" case)
-                None => EncodableVersion::InitialClientHello(Protocol::Tcp),
-            },
-            payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ClientHello(inner_hello),
-            )),
-        };
 
         // Update the inner transcript buffer with the inner hello message.
         self.inner_hello_transcript
