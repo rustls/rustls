@@ -12,8 +12,8 @@ use super::hs::{
     process_alpn_protocol,
 };
 use super::{
-    ClientAuthDetails, ClientHelloDetails, ClientSide, Retrieved, ServerCertDetails,
-    Tls13ClientSessionInput, Tls13Session,
+    ClientAuthDetails, ClientHelloDetails, ClientSide, Retrieved, Tls13ClientSessionInput,
+    Tls13Session,
 };
 use crate::check::inappropriate_handshake_message;
 use crate::client::AlpnPolicy;
@@ -1212,22 +1212,26 @@ impl ExpectCertificate {
             return Err(PeerMisbehaved::UnsolicitedCertExtension.into());
         }
 
-        let end_entity_ocsp = cert_chain.end_entity_ocsp().to_vec();
-        let server_cert = ServerCertDetails::new(
-            cert_chain
-                .into_certificate_chain()
-                .into_owned(),
-            end_entity_ocsp,
-        );
+        let ocsp_response = cert_chain.end_entity_ocsp().to_vec();
+
+        // "The server's certificate_list MUST always be non-empty"
+        let presented_identity = Identity::from_peer(
+            cert_chain.into_certificate_chain().0,
+            self.expected_certificate_type,
+        )?
+        .ok_or(PeerMisbehaved::NoCertificatesPresented)?
+        .into_owned();
+
+        trace!("Server identity is {presented_identity:?}");
 
         Ok(Box::new(ExpectCertificateVerify {
             hs: self.hs,
             suite: self.suite,
             quic_params: self.quic_params,
-            server_cert,
+            presented_identity,
+            ocsp_response,
             client_auth: self.client_auth,
             ech: self.ech,
-            expected_certificate_type: self.expected_certificate_type,
         })
         .into())
     }
@@ -1254,10 +1258,10 @@ struct ExpectCertificateVerify {
     hs: HandshakeState,
     suite: Tls13ProtocolSuite,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
-    server_cert: ServerCertDetails,
+    presented_identity: Identity<'static>,
+    ocsp_response: Vec<u8>,
     client_auth: Option<ClientAuthDetails>,
     ech: Ech,
-    expected_certificate_type: CertificateType,
 }
 
 impl State<ClientSide> for ExpectCertificateVerify {
@@ -1273,15 +1277,6 @@ impl State<ClientSide> for ExpectCertificateVerify {
         )?
         .clone();
 
-        trace!("Server cert is {:?}", self.server_cert.cert_chain);
-
-        // 1. Verify the certificate chain.
-        let presented_identity = Identity::from_peer(
-            self.server_cert.cert_chain.0,
-            self.expected_certificate_type,
-        )?
-        .ok_or(PeerMisbehaved::NoCertificatesPresented)?;
-
         // the signature covers the transcript up to (but excluding) this message.
         let handshake_hash = self.hs.transcript.current_hash();
         self.hs.transcript.add_message(&message);
@@ -1290,10 +1285,10 @@ impl State<ClientSide> for ExpectCertificateVerify {
             hs: self.hs,
             suite: self.suite,
             quic_params: self.quic_params,
-            ocsp_response: self.server_cert.ocsp_response,
+            ocsp_response: self.ocsp_response,
             client_auth: self.client_auth,
             ech: self.ech,
-            peer_identity: presented_identity.into_owned(),
+            peer_identity: self.presented_identity,
             cert_verify,
             handshake_hash,
         })
