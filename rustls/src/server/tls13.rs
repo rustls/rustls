@@ -1228,7 +1228,7 @@ impl ExpectCertificate {
         Ok(Box::new(AwaitClientIdentityVerification {
             hs: self.hs,
             key_schedule: self.key_schedule,
-            peer_identity: peer_identity.into_owned(),
+            peer_identity: Arc::new(peer_identity.into_owned()),
         })
         .into())
     }
@@ -1254,7 +1254,7 @@ impl From<Box<ExpectCertificate>> for ServerState {
 struct AwaitClientIdentityVerification {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
-    peer_identity: Identity<'static>,
+    peer_identity: Arc<Identity<'static>>,
 }
 
 impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {

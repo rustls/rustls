@@ -64,10 +64,10 @@ fn tls12_client_session_value_roundtrip() {
     .unwrap();
 
     let peer_identity = VerifiedIdentity::assertion(
-        Identity::X509(crate::crypto::CertificateIdentity {
+        Arc::new(Identity::X509(crate::crypto::CertificateIdentity {
             end_entity: CertificateDer::from(&b"test cert"[..]),
             intermediates: vec![],
-        }),
+        })),
         Some(UnixTime::since_unix_epoch(Duration::from_secs(1234570000))),
     );
 
@@ -100,8 +100,8 @@ fn tls12_client_session_value_roundtrip() {
 fn tls13_client_session_value_roundtrip() {
     let age_add = 0x12345678_u32;
     let peer_identity = VerifiedIdentity::assertion(
-        Identity::RawPublicKey(pki_types::SubjectPublicKeyInfoDer::from(
-            &b"raw public key"[..],
+        Arc::new(Identity::RawPublicKey(
+            pki_types::SubjectPublicKeyInfoDer::from(&b"raw public key"[..]),
         )),
         None,
     );
@@ -552,7 +552,9 @@ fn test_client_rejects_tls12_server_hello_echoing_compatibility_session_id() {
             Tls13ClientSessionInput {
                 suite: Tls13ProtocolSuite::Tcp(TEST_PROVIDER.tls13_cipher_suites[0]),
                 peer_identity: VerifiedIdentity::assertion(
-                    Identity::RawPublicKey(pki_types::SubjectPublicKeyInfoDer::from(&b"spki"[..])),
+                    Arc::new(Identity::RawPublicKey(
+                        pki_types::SubjectPublicKeyInfoDer::from(&b"spki"[..]),
+                    )),
                     None,
                 ),
                 quic_params: None,
@@ -1350,7 +1352,9 @@ fn client_receives_ee_accepting_early_data(
             Tls13ClientSessionInput {
                 suite: Tls13ProtocolSuite::Tcp(TLS13_TEST_SUITE),
                 peer_identity: VerifiedIdentity::assertion(
-                    Identity::RawPublicKey(pki_types::SubjectPublicKeyInfoDer::from(&b"spki"[..])),
+                    Arc::new(Identity::RawPublicKey(
+                        pki_types::SubjectPublicKeyInfoDer::from(&b"spki"[..]),
+                    )),
                     None,
                 ),
                 quic_params: None,

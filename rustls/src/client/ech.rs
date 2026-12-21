@@ -1281,7 +1281,9 @@ mod tests {
                 Tls13ClientSessionInput {
                     suite: Tls13ProtocolSuite::Tcp(TEST_PROVIDER.tls13_cipher_suites[0]),
                     peer_identity: VerifiedIdentity::assertion(
-                        Identity::RawPublicKey(SubjectPublicKeyInfoDer::from(&b"spki"[..])),
+                        Arc::new(Identity::RawPublicKey(SubjectPublicKeyInfoDer::from(
+                            &b"spki"[..],
+                        ))),
                         None,
                     ),
                     quic_params: None,

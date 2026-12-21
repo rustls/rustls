@@ -221,10 +221,10 @@ mod tests {
                     Arc::new(SizedPayload::empty()),
                     &[0u8; 48],
                     VerifiedIdentity::assertion(
-                        Identity::X509(CertificateIdentity {
+                        Arc::new(Identity::X509(CertificateIdentity {
                             end_entity: CertificateDer::from(&[][..]),
                             intermediates: Vec::new(),
-                        }),
+                        })),
                         None,
                     ),
                     now,
@@ -300,10 +300,10 @@ mod tests {
             Tls13ClientSessionInput {
                 suite: Tls13ProtocolSuite::Tcp(tls13_suite(CipherSuite(0xff13), &TEST_PROVIDER)),
                 peer_identity: VerifiedIdentity::assertion(
-                    Identity::X509(CertificateIdentity {
+                    Arc::new(Identity::X509(CertificateIdentity {
                         end_entity: CertificateDer::from(&[][..]),
                         intermediates: Vec::new(),
-                    }),
+                    })),
                     None,
                 ),
                 quic_params: None,

@@ -215,7 +215,7 @@ impl ServerVerifier for WebPkiServerVerifier {
         &self,
         identity: &ServerIdentity<'a, '_>,
     ) -> Result<VerifiedIdentity<'a>, Error> {
-        let certificates = match identity.identity {
+        let certificates = match &**identity.identity {
             Identity::X509(certificates) => certificates,
             Identity::RawPublicKey(_) => {
                 return Err(ApiMisuse::UnverifiableCertificateType.into());

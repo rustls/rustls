@@ -143,7 +143,7 @@ fn server_external_verifier_does_not_call_trait() {
 
         let identity = verify.presented_identity().unwrap();
         assert_eq!(
-            identity.identity,
+            &**identity.identity,
             expect
                 .key_type
                 .client_identity()
@@ -287,7 +287,7 @@ fn server_allow_any_anonymous_or_authenticated_client() {
         assert_eq!(
             server
                 .peer_identity()
-                .map(|identity| &identity.identity),
+                .map(|identity| &*identity.identity),
             match expect.client_auth {
                 true => Some(expect.key_type.client_identity()),
                 false => None,

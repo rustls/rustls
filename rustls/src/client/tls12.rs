@@ -739,7 +739,7 @@ impl ExpectServerDone {
             server_kx: self.server_kx,
             client_auth: self.client_auth,
             must_issue_new_ticket: self.must_issue_new_ticket,
-            peer_identity: purported_identity.into_owned(),
+            peer_identity: Arc::new(purported_identity.into_owned()),
             proof,
         })
         .into())
@@ -771,7 +771,7 @@ struct AwaitServerIdentityVerification {
     server_kx: ServerKxDetails,
     client_auth: Option<ClientAuthDetails>,
     must_issue_new_ticket: bool,
-    peer_identity: Identity<'static>,
+    peer_identity: Arc<Identity<'static>>,
     proof: HandshakeAlignedProof,
 }
 
@@ -933,7 +933,7 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
             Ok(Box::new(ExpectNewTicket {
                 hs: self.hs,
                 secrets,
-                peer_identity: peer_identity.into_owned(),
+                peer_identity,
                 resuming: None,
                 pending_decrypter: dec,
                 sig_verified,

@@ -68,10 +68,10 @@ fn serversessionvalue_with_cert() {
                 None,
                 CipherSuite::TLS13_AES_128_GCM_SHA256,
                 Some(VerifiedIdentity::assertion(
-                    Identity::X509(CertificateIdentity {
+                    Arc::new(Identity::X509(CertificateIdentity {
                         end_entity: CertificateDer::from(&[10, 11, 12][..]),
                         intermediates: alloc::vec![],
-                    }),
+                    })),
                     None
                 )),
                 None,

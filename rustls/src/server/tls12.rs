@@ -547,7 +547,7 @@ impl State<ServerSide> for ExpectCertificate {
                 randoms: self.randoms,
                 suite: self.suite,
                 server_kx: self.server_kx,
-                peer_identity: identity.into_owned(),
+                peer_identity: Arc::new(identity.into_owned()),
             })
             .into()),
         }
@@ -566,7 +566,7 @@ struct AwaitClientIdentityVerification {
     randoms: ConnectionRandoms,
     suite: &'static Tls12CipherSuite,
     server_kx: GroupAndKeyExchange,
-    peer_identity: Identity<'static>,
+    peer_identity: Arc<Identity<'static>>,
 }
 
 impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {

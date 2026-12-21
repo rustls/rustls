@@ -106,7 +106,7 @@ pub trait ServerVerifier: Debug + Send + Sync + Any {
 #[derive(Debug)]
 pub struct ServerIdentity<'a, 'b> {
     /// Identity information presented by the server.
-    pub identity: &'b Identity<'a>,
+    pub identity: &'b Arc<Identity<'a>>,
     /// The server name the client specified when connecting to the server.
     pub server_name: &'b ServerName<'a>,
     /// OCSP response stapled to the server's `Certificate` message, if any.
@@ -120,7 +120,11 @@ pub struct ServerIdentity<'a, 'b> {
 
 impl<'a, 'b> ServerIdentity<'a, 'b> {
     /// Create a new `ServerIdentity` instance with empty OCSP response.
-    pub fn new(identity: &'b Identity<'a>, server_name: &'b ServerName<'a>, now: UnixTime) -> Self {
+    pub fn new(
+        identity: &'b Arc<Identity<'a>>,
+        server_name: &'b ServerName<'a>,
+        now: UnixTime,
+    ) -> Self {
         Self {
             identity,
             server_name,
@@ -251,7 +255,7 @@ pub trait ClientVerifier: Debug + Send + Sync {
 #[derive(Debug)]
 pub struct ClientIdentity<'a, 'b> {
     /// Identity information presented by the client.
-    pub identity: &'b Identity<'a>,
+    pub identity: &'b Arc<Identity<'a>>,
     /// Current time against which time-sensitive inputs should be validated.
     pub now: UnixTime,
 }
@@ -447,7 +451,7 @@ pub(crate) struct PeerVerified(());
 #[non_exhaustive]
 pub struct VerifiedIdentity<'a> {
     /// The identity.
-    pub identity: Identity<'a>,
+    pub identity: Arc<Identity<'a>>,
     /// The last moment at which the verification of this identity holds, if known.
     ///
     /// For example, this could be the earliest `notAfter` time of the certificates
@@ -462,16 +466,16 @@ impl<'a> VerifiedIdentity<'a> {
     ///
     /// `expiry` is used to bound the assertion of the identity.  If `None`, it
     /// lasts forever.
-    pub fn assertion(identity: Identity<'a>, expiry: Option<UnixTime>) -> Self {
+    pub fn assertion(identity: Arc<Identity<'a>>, expiry: Option<UnixTime>) -> Self {
         Self { identity, expiry }
     }
 
     /// Convert the value into an owned one.
     ///
-    /// This is a straight move if the value is already owned.
+    /// This copies the identity if it is shared.
     pub fn into_owned(self) -> VerifiedIdentity<'static> {
         VerifiedIdentity {
-            identity: self.identity.into_owned(),
+            identity: Arc::new(Arc::unwrap_or_clone(self.identity).into_owned()),
             expiry: self.expiry,
         }
     }
@@ -481,7 +485,7 @@ impl<'a> VerifiedIdentity<'a> {
     }
 
     pub(crate) fn into_inner(self) -> Identity<'a> {
-        self.identity
+        Arc::unwrap_or_clone(self.identity)
     }
 }
 
@@ -505,7 +509,10 @@ impl<'a> Codec<'a> for VerifiedIdentity<'a> {
             )?))),
             _ => None,
         };
-        Ok(Self { identity, expiry })
+        Ok(Self {
+            identity: Arc::new(identity),
+            expiry,
+        })
     }
 }
 

@@ -161,7 +161,7 @@ fn client_external_verifier_does_not_call_trait() {
             client_external_verifier_test_setup(client_config, server_config);
 
         let identity = verify.presented_identity().unwrap();
-        assert_eq!(identity.identity, expect.key_type.identity().as_ref());
+        assert_eq!(&**identity.identity, expect.key_type.identity().as_ref());
         let verified = VerifiedIdentity::assertion(identity.identity.clone(), None);
 
         let ClientHandshake::NeedsInput(mut client) = verify

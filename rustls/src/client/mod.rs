@@ -361,7 +361,7 @@ pub struct ClientSessionCommon {
     pub(crate) ticket: Arc<SizedPayload<'static, u16>>,
     pub(crate) epoch: u64,
     lifetime: Duration,
-    peer_identity: Arc<VerifiedIdentity<'static>>,
+    peer_identity: VerifiedIdentity<'static>,
 }
 
 impl ClientSessionCommon {
@@ -393,7 +393,7 @@ impl ClientSessionCommon {
             ticket,
             epoch,
             lifetime,
-            peer_identity: Arc::new(peer_identity),
+            peer_identity,
         }
     }
 
@@ -419,7 +419,7 @@ impl<'a> Codec<'a> for ClientSessionCommon {
             ticket: Arc::new(SizedPayload::read(r)?.into_owned()),
             epoch: u64::read(r)?,
             lifetime: Duration::from_secs(u64::read(r)?),
-            peer_identity: Arc::new(VerifiedIdentity::read(r)?.into_owned()),
+            peer_identity: VerifiedIdentity::read(r)?.into_owned(),
         })
     }
 }
@@ -538,7 +538,9 @@ mod tests {
             Arc::new(SizedPayload::empty()),
             &[0xa5; 48],
             VerifiedIdentity::assertion(
-                Identity::RawPublicKey(SubjectPublicKeyInfoDer::from(&b"spki"[..])),
+                Arc::new(Identity::RawPublicKey(SubjectPublicKeyInfoDer::from(
+                    &b"spki"[..],
+                ))),
                 None,
             ),
             UnixTime::since_unix_epoch(Duration::from_secs(1)),
@@ -560,7 +562,9 @@ mod tests {
             Tls13ClientSessionInput {
                 suite: Tls13ProtocolSuite::Tcp(TEST_PROVIDER.tls13_cipher_suites[0]),
                 peer_identity: VerifiedIdentity::assertion(
-                    Identity::RawPublicKey(SubjectPublicKeyInfoDer::from(&b"spki"[..])),
+                    Arc::new(Identity::RawPublicKey(SubjectPublicKeyInfoDer::from(
+                        &b"spki"[..],
+                    ))),
                     None,
                 ),
                 quic_params: None,

@@ -112,7 +112,7 @@ mod client {
             &self,
             identity: &ServerIdentity<'a, '_>,
         ) -> Result<VerifiedIdentity<'a>, Error> {
-            let Identity::RawPublicKey(spki) = identity.identity else {
+            let Identity::RawPublicKey(spki) = &**identity.identity else {
                 return Err(ApiMisuse::UnverifiableCertificateType.into());
             };
 
@@ -282,7 +282,7 @@ mod server {
             &self,
             identity: &ClientIdentity<'a, '_>,
         ) -> Result<VerifiedIdentity<'a>, Error> {
-            let Identity::RawPublicKey(spki) = identity.identity else {
+            let Identity::RawPublicKey(spki) = &**identity.identity else {
                 return Err(ApiMisuse::UnverifiableCertificateType.into());
             };
 
