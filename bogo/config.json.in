@@ -279,7 +279,6 @@
     "Server-VerifyDefault-ML-DSA-65-TLS12": ":WRONG_SIGNATURE_TYPE:",
     "Server-VerifyDefault-ML-DSA-87-TLS12": ":WRONG_SIGNATURE_TYPE:",
     "ServerAuth-NoFallback-TLS13": ":INCOMPATIBLE:",
-    "ServerCertificateType-Client-RequestsRPKOnly-ServerSentEmptyCertificateList-TLS13": ":UNEXPECTED_MESSAGE:",
     "ServerCertificateType-Client-RequestsRPKOnly-ServerSentEmptyRPK-TLS13": ":DECODE_ERROR:",
     "ServerCipherFilter-ECDSA": ":NO_COMMON_SIGNATURE_ALGORITHMS:",
     "ServerCipherFilter-Ed25519": ":NO_COMMON_SIGNATURE_ALGORITHMS:",
