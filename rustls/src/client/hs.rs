@@ -39,6 +39,8 @@ use crate::sync::Arc;
 use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::{KeyScheduleEarlyClient, KeyScheduleTrafficSend};
+use crate::tls13::model::{Client as Model, Msg};
+use crate::tls13::transcript::Model as _;
 use crate::tracing::{debug, trace};
 use crate::{ClientConfig, bs_debug};
 
@@ -121,6 +123,7 @@ pub(crate) struct ExpectServerHello {
     pub(super) ech_state: Option<EchState>,
     pub(super) ech_status: EchStatus,
     pub(super) done_retry: bool,
+    pub(super) model: Model,
 }
 
 impl ExpectServerHello {
@@ -408,6 +411,9 @@ impl ExpectServerHelloOrHelloRetryRequest {
             .transcript_buffer
             .start_hash(cs.hash_provider());
         let mut transcript_buffer = transcript.into_hrr_buffer(&proof);
+        self.next
+            .model
+            .advance(Msg::HelloRetryRequest)?;
         transcript_buffer.add_message(&input.message);
 
         // If we offered ECH and the server accepted, we also need to update the separate
@@ -442,6 +448,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
             output,
             self.next.ech_state,
             self.next.ech_status,
+            self.next.model,
         )
     }
 }
@@ -602,6 +609,7 @@ impl ClientHelloInput {
             output,
             ech_state,
             EchStatus::default(),
+            Model::Start,
         )
     }
 }
@@ -621,6 +629,7 @@ fn emit_client_hello_for_retry(
     output: &mut dyn Output<'_>,
     mut ech_state: Option<EchState>,
     mut ech_status: EchStatus,
+    mut model: Model,
 ) -> Result<ClientState, Error> {
     let config = &input.config;
     // Defense in depth: the ECH state should be None if ECH is disabled based on config
@@ -877,6 +886,13 @@ fn emit_client_hello_for_retry(
         _ => {}
     }
 
+    model.advance(Msg::ClientHello {
+        psk: chp_payload
+            .preshared_key_offer
+            .is_some(),
+        early: chp_payload.early_data_request.is_some(),
+    })?;
+
     // Note what extensions we sent.
     input.hello.sent_extensions = chp_payload.collect_used();
     input.hello.offered_cipher_suites = chp_payload.cipher_suites.clone();
@@ -982,6 +998,7 @@ fn emit_client_hello_for_retry(
         ech_state,
         ech_status,
         done_retry: false,
+        model,
     });
 
     Ok(if supported_versions.tls13 && retryreq.is_none() {

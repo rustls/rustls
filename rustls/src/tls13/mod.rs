@@ -11,6 +11,8 @@ use crate::suites::{CipherSuiteCommon, Suite, SupportedCipherSuite};
 use crate::version::Tls13Version;
 
 pub(crate) mod key_schedule;
+pub(crate) mod model;
+pub(crate) mod transcript;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Tls13ProtocolSuite {
