@@ -121,6 +121,10 @@ mod client_hello {
                 extensions,
                 cert_compressor,
                 psk_modes: input.client_hello.preshared_key_modes,
+                offered_psk: input
+                    .client_hello
+                    .preshared_key_offer
+                    .is_some(),
                 ticket_request: input.client_hello.ticket_request,
                 randoms,
                 session_id: input.client_hello.session_id,
@@ -254,6 +258,12 @@ mod client_hello {
                 return Err(PeerMisbehaved::EarlyDataAttemptedInSecondClientHello.into());
             }
 
+            // RFC 9846 section 4.2.2 allows removing incompatible PSKs but
+            // forbids introducing a PSK offer in the second ClientHello.
+            if !first.offered_psk && retry.preshared_key_offer.is_some() {
+                return Err(PeerMisbehaved::RefusedToFollowHelloRetryRequest.into());
+            }
+
             first.continue_client_hello(retry, transcript, context, true, output)
         }
     }
@@ -275,6 +285,7 @@ mod client_hello {
         extensions: Tls13Extensions,
         cert_compressor: Option<&'static dyn CertCompressor>,
         psk_modes: Option<PskKeyExchangeModes>,
+        offered_psk: bool,
         ticket_request: Option<ClientTicketRequest>,
         randoms: ConnectionRandoms,
         session_id: SessionId,
