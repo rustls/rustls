@@ -68,6 +68,8 @@ fn main() {
 const PROVIDER: CryptoProvider = CryptoProvider {
     tls12_cipher_suites: Cow::Borrowed(&[]),
     tls13_cipher_suites: Cow::Borrowed(&[provider::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256]),
+    // This client does not use QUIC, and the initial suite would link in AES.
+    quic_initial_suite: None,
     kx_groups: Cow::Borrowed(&[provider::kx_group::X25519]),
     ..provider::DEFAULT_PROVIDER
 };

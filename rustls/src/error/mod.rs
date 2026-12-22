@@ -1694,6 +1694,10 @@ pub enum ApiMisuse {
     NoQuicCompatibleCipherSuites,
 
     /// QUIC attempted without a QUIC-compatible `TLS13_AES_128_GCM_SHA256` for initial packets.
+    ///
+    /// This is supplied by [`CryptoProvider::quic_initial_suite`].
+    ///
+    /// [`CryptoProvider::quic_initial_suite`]: crate::crypto::CryptoProvider::quic_initial_suite
     NoQuicInitialCipherSuite,
 
     /// An empty certificate chain was provided.

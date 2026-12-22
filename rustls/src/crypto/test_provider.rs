@@ -33,6 +33,7 @@ use crate::{ConnectionTrafficSecrets, Error, Tls12CipherSuite, Tls13CipherSuite}
 pub const TEST_PROVIDER: crypto::CryptoProvider = crypto::CryptoProvider {
     tls12_cipher_suites: Cow::Borrowed(&[TLS_TEST_SUITE]),
     tls13_cipher_suites: Cow::Borrowed(&[TLS13_TEST_SUITE]),
+    quic_initial_suite: None,
     kx_groups: Cow::Borrowed(&[KEY_EXCHANGE_GROUP]),
     signature_verification_algorithms: VERIFY_ALGORITHMS,
     secure_random: &Provider,
