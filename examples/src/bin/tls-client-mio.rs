@@ -533,7 +533,7 @@ fn make_config(args: &Args) -> Arc<ClientConfig> {
     config.alpn_protocols = args
         .proto
         .iter()
-        .map(|proto| ApplicationProtocol::from(proto.as_bytes()).to_owned())
+        .map(|proto| ApplicationProtocol::from(proto.clone()))
         .collect();
     config.max_fragment_size = args.max_frag_size;
 
