@@ -28,7 +28,7 @@ pub enum ApplicationProtocol<'a> {
 }
 
 impl<'a> ApplicationProtocol<'a> {
-    fn new(data: Cow<'a, [u8]>) -> Self {
+    fn new_unchecked(data: Cow<'a, [u8]>) -> Self {
         match data.as_ref() {
             b"acme-tls/1" => Self::AcmeTls1,
             b"dot" => Self::DoT,
@@ -76,8 +76,8 @@ impl<'a> Codec<'a> for ApplicationProtocol<'a> {
 
     fn read(r: &mut Reader<'a>) -> Result<Self, InvalidMessage> {
         match SizedPayload::<u8, NonEmpty>::read(r)?.inner {
-            Payload::Borrowed(data) => Ok(Self::new(Cow::Borrowed(data))),
-            Payload::Owned(data) => Ok(Self::new(Cow::Owned(data))),
+            Payload::Borrowed(data) => Ok(Self::new_unchecked(Cow::Borrowed(data))),
+            Payload::Owned(data) => Ok(Self::new_unchecked(Cow::Owned(data))),
         }
     }
 }
@@ -91,7 +91,7 @@ impl TlsListElement for ApplicationProtocol<'_> {
 
 impl From<Vec<u8>> for ApplicationProtocol<'static> {
     fn from(data: Vec<u8>) -> Self {
-        Self::new(Cow::Owned(data))
+        Self::new_unchecked(Cow::Owned(data))
     }
 }
 
@@ -103,7 +103,7 @@ impl<'a, const N: usize> From<&'a [u8; N]> for ApplicationProtocol<'a> {
 
 impl<'a> From<&'a [u8]> for ApplicationProtocol<'a> {
     fn from(data: &'a [u8]) -> Self {
-        Self::new(Cow::Borrowed(data))
+        Self::new_unchecked(Cow::Borrowed(data))
     }
 }
 
