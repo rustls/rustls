@@ -1,6 +1,7 @@
 #![expect(missing_docs)]
 
 use alloc::borrow::Cow;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::crypto::cipher::Payload;
@@ -104,6 +105,18 @@ impl<'a, const N: usize> From<&'a [u8; N]> for ApplicationProtocol<'a> {
 impl<'a> From<&'a [u8]> for ApplicationProtocol<'a> {
     fn from(data: &'a [u8]) -> Self {
         Self::new_unchecked(Cow::Borrowed(data))
+    }
+}
+
+impl From<String> for ApplicationProtocol<'static> {
+    fn from(name: String) -> Self {
+        Self::from(name.into_bytes())
+    }
+}
+
+impl<'a> From<&'a str> for ApplicationProtocol<'a> {
+    fn from(name: &'a str) -> Self {
+        Self::from(name.as_bytes())
     }
 }
 
@@ -242,6 +255,22 @@ enum_builder! {
 mod tests {
     use super::*;
     use crate::msgs::{test_enum8, test_enum16};
+
+    #[test]
+    fn application_protocol_from_str() {
+        assert_eq!(ApplicationProtocol::from("h2"), ApplicationProtocol::Http2);
+        assert_eq!(
+            ApplicationProtocol::from(String::from("h2")),
+            ApplicationProtocol::Http2
+        );
+
+        let borrowed = ApplicationProtocol::from("hq-interop");
+        assert_eq!(borrowed.as_ref(), b"hq-interop");
+        assert_eq!(
+            ApplicationProtocol::from(String::from("hq-interop")),
+            borrowed
+        );
+    }
 
     #[test]
     fn test_enums() {

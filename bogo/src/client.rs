@@ -145,7 +145,7 @@ pub(crate) fn config(
         cfg.alpn_protocols = opts
             .protocols
             .iter()
-            .map(|proto| ApplicationProtocol::from(proto.as_bytes()).to_owned())
+            .map(|proto| ApplicationProtocol::from(proto.clone()))
             .collect();
     }
 
