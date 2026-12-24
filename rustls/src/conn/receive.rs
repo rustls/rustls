@@ -929,39 +929,6 @@ pub struct VecInput {
 }
 
 impl VecInput {
-    /// Returns `true` if the buffer holds no received bytes.
-    ///
-    /// This includes bytes of incomplete records and handshake messages that
-    /// have been read but not yet processed.
-    pub fn is_empty(&self) -> bool {
-        self.used == 0
-    }
-
-    /// Returns the number of bytes the buffer can hold without reallocating.
-    ///
-    /// See [`Vec::capacity()`].
-    pub fn capacity(&self) -> usize {
-        self.buf.capacity()
-    }
-
-    /// Shrinks the capacity of the buffer as much as possible.
-    ///
-    /// Received bytes that have not been processed yet are retained. If there
-    /// are none (see [`VecInput::is_empty()`]), this releases the buffer's
-    /// memory until more data is read into it, which is useful for
-    /// connections that may be idle for a long time.
-    ///
-    /// Records are decrypted in place, so the unused part of the buffer may
-    /// contain plaintext from previously received records. It is zeroed
-    /// before it is released.
-    ///
-    /// See [`Vec::shrink_to_fit()`].
-    pub fn shrink_to_fit(&mut self) {
-        self.buf[self.used..].zeroize();
-        self.buf.truncate(self.used);
-        self.buf.shrink_to_fit();
-    }
-
     /// Discard `taken` bytes from the start of our buffer.
     pub(crate) fn discard(&mut self, taken: usize) {
         if taken < self.used {
@@ -1049,6 +1016,39 @@ impl VecInput {
         }
 
         Ok(())
+    }
+
+    /// Shrinks the capacity of the buffer as much as possible.
+    ///
+    /// Received bytes that have not been processed yet are retained. If there
+    /// are none (see [`VecInput::is_empty()`]), this releases the buffer's
+    /// memory until more data is read into it, which is useful for
+    /// connections that may be idle for a long time.
+    ///
+    /// Records are decrypted in place, so the unused part of the buffer may
+    /// contain plaintext from previously received records. It is zeroed
+    /// before it is released.
+    ///
+    /// See [`Vec::shrink_to_fit()`].
+    pub fn shrink_to_fit(&mut self) {
+        self.buf[self.used..].zeroize();
+        self.buf.truncate(self.used);
+        self.buf.shrink_to_fit();
+    }
+
+    /// Returns the number of bytes the buffer can hold without reallocating.
+    ///
+    /// See [`Vec::capacity()`].
+    pub fn capacity(&self) -> usize {
+        self.buf.capacity()
+    }
+
+    /// Returns `true` if the buffer holds no received bytes.
+    ///
+    /// This includes bytes of incomplete records and handshake messages that
+    /// have been read but not yet processed.
+    pub fn is_empty(&self) -> bool {
+        self.used == 0
     }
 }
 
