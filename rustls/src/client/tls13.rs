@@ -291,6 +291,12 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
 
         Ok(Box::new(ExpectEncryptedExtensions {
             hs: HandshakeState {
+                requested_tickets: config
+                    .send_ticket_request
+                    .map_or(0, |request| match resuming_session {
+                        Some(_) => request.resumption_count,
+                        None => request.new_session_count,
+                    }),
                 config,
                 session_key,
                 randoms,
@@ -1642,7 +1648,7 @@ impl State<ClientSide> for ExpectFinished {
             session_input: st.session_input,
             key_schedule_recv,
             resumption,
-            counters: TrafficTemperCounters::default(),
+            counters: TrafficTemperCounters::with_ticket_request(st.hs.requested_tickets),
             _cert_verified,
             _sig_verified: st.sig_verified,
             _fin_verified: fin,
@@ -1662,6 +1668,7 @@ impl From<Box<ExpectFinished>> for ClientState {
 }
 
 struct HandshakeState {
+    requested_tickets: u8,
     config: Arc<ClientConfig>,
     session_key: ClientSessionKey<'static>,
     randoms: ConnectionRandoms,
@@ -1778,8 +1785,7 @@ impl State<ClientSide> for ExpectTraffic {
                 parsed: HandshakeMessagePayload(HandshakePayload::NewSessionTicketTls13(new_ticket)),
                 ..
             } => {
-                self.counters
-                    .received_handshake_message()?;
+                self.counters.received_ticket()?;
                 self.handle_new_ticket_tls13(output, &new_ticket)?
             }
             MessagePayload::Handshake {

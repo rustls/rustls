@@ -358,10 +358,11 @@ mod client_hello {
                 send_tickets = 0;
                 resuming = None;
             } else {
-                send_tickets = cx
-                    .config
-                    .send_tls13_tickets
-                    .resolve(self.ticket_request.as_ref(), resuming.is_some());
+                send_tickets = cx.config.send_tls13_tickets.resolve(
+                    self.ticket_request.as_ref(),
+                    resuming.is_some(),
+                    cx.protocol,
+                );
             }
 
             if let Some(PskAcceptance { session, .. }) = &resuming {

@@ -666,6 +666,9 @@ pub enum Tls12Resumption {
 /// Number of TLS 1.3 session tickets to request via the [RFC 9149]
 /// `ticket_request` extension.
 ///
+/// Over TCP, requesting more than 32 tickets allows the server to send
+/// the additional tickets without intervening application data.
+///
 /// [RFC 9149]: https://www.rfc-editor.org/info/rfc9149
 #[expect(clippy::exhaustive_structs)]
 #[derive(Clone, Copy, Debug, PartialEq)]
