@@ -51,6 +51,7 @@ pub(crate) fn test_cipher_suite(
 
     if let Some(quic) = quic {
         check_quic(*quic, &aead)?;
+        check_quic_initial_suite(*quic)?;
         check_quic_vectors(suite, *quic, &aead)?;
     }
 
@@ -641,23 +642,7 @@ fn check_quic_vectors(
     aead: &BaselineAead,
 ) -> Result<(), Error> {
     match aead {
-        BaselineAead::Aes128Gcm => {
-            for (version, header, protected) in [
-                (
-                    quic::Version::V1,
-                    "c1000000010008f067a5502a4262b50040750001",
-                    QUIC_V1_SERVER_INITIAL,
-                ),
-                (
-                    quic::Version::V2,
-                    "d16b3343cf0008f067a5502a4262b50040750001",
-                    QUIC_V2_SERVER_INITIAL,
-                ),
-            ] {
-                check_quic_initial(quic, version, &unhex(header), &unhex(protected))?;
-            }
-            check_quic_multipath(suite, quic)
-        }
+        BaselineAead::Aes128Gcm => check_quic_multipath(suite, quic),
         BaselineAead::Chacha20Poly1305 => {
             for (version, protected) in [
                 (
@@ -677,6 +662,29 @@ fn check_quic_vectors(
     }
 }
 
+/// Check that `quic` supplies working Initial packet protection, whatever its own AEAD is.
+///
+/// This uses published Initial packets, which exercise rustls's Initial key schedule over the
+/// HKDF, packet protection and header protection in [`quic::Algorithm::initial_suite()`].
+fn check_quic_initial_suite(quic: &dyn quic::Algorithm) -> Result<(), Error> {
+    let initial = quic.initial_suite();
+    for (version, header, protected) in [
+        (
+            quic::Version::V1,
+            "c1000000010008f067a5502a4262b50040750001",
+            QUIC_V1_SERVER_INITIAL,
+        ),
+        (
+            quic::Version::V2,
+            "d16b3343cf0008f067a5502a4262b50040750001",
+            QUIC_V2_SERVER_INITIAL,
+        ),
+    ] {
+        check_quic_initial(initial, version, &unhex(header), &unhex(protected))?;
+    }
+    Ok(())
+}
+
 /// The server's initial packet from RFC 9001 appendix A.3, as protected for QUIC v1.
 ///
 /// This was computed with Python's `cryptography` package, which reproduces both this
@@ -691,18 +699,17 @@ const QUIC_SERVER_INITIAL_PAYLOAD: &str = "02000000000600405a020000560303eefce7f
 
 /// Protect the server's initial packet, and check the client can remove that protection.
 fn check_quic_initial(
-    quic: &dyn quic::Algorithm,
+    initial: quic::InitialSuite,
     version: quic::Version,
     header: &[u8],
     expected: &[u8],
 ) -> Result<(), Error> {
-    let quic_suite = quic.initial_suite();
     let client_dcid = [0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08];
     let packet_number = 1;
     let pn_len = 2;
     let payload = unhex(QUIC_SERVER_INITIAL_PAYLOAD);
 
-    let server = quic::Keys::initial(version, quic_suite, &client_dcid, quic::Side::Server);
+    let server = quic::Keys::initial(version, initial, &client_dcid, quic::Side::Server);
     let mut sealed = payload.clone();
     let tag = server
         .local
@@ -732,7 +739,7 @@ fn check_quic_initial(
         &format!("QUIC {version:?} server initial packet is wrong"),
     )?;
 
-    let client = quic::Keys::initial(version, quic_suite, &client_dcid, quic::Side::Client);
+    let client = quic::Keys::initial(version, initial, &client_dcid, quic::Side::Client);
     let (header_part, body) = packet.split_at(header.len());
     let mut unprotected_header = header_part.to_vec();
     let (first, rest) = unprotected_header.split_at_mut(1);
