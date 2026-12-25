@@ -280,13 +280,12 @@ impl CryptoProvider {
             )
     }
 
-    /// Check that this configuration can be used for QUIC connections.
+    /// Check that this provider can be used for QUIC connections.
+    ///
+    /// The provider has to support TLS1.3 with at least one cipher suite that supports QUIC.
     ///
     /// QUIC requires TLS 1.3 with a QUIC-compatible `TLS13_AES_128_GCM_SHA256` cipher suite to
     /// protect initial packets (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>).
-    /// [`ServerConfig::max_early_data_size`] must be either 0 or 2^32-1.
-    ///
-    /// These are the same checks made when creating a QUIC server connection.
     pub(crate) fn quic_initial(&self) -> Result<quic::Suite, Error> {
         let suites = &self.tls13_cipher_suites;
         if suites.is_empty() {
