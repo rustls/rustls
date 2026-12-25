@@ -907,16 +907,14 @@ fn test_quic_server_config_check() {
         ApiMisuse::NoQuicCompatibleCipherSuites.into()
     );
 
+    // can configure just TLS13_AES_256_GCM_SHA384 and pass `check_quic()`
     let provider = CryptoProvider {
         tls13_cipher_suites: Cow::Owned(vec![provider::cipher_suite::TLS13_AES_256_GCM_SHA384]),
         ..provider::DEFAULT_PROVIDER
     };
-    assert_eq!(
-        make_server_config(kt, &provider)
-            .check_quic()
-            .unwrap_err(),
-        ApiMisuse::NoQuicInitialCipherSuite.into()
-    );
+    make_server_config(kt, &provider)
+        .check_quic()
+        .unwrap();
 
     let mut server_config = make_server_config(kt, &provider::DEFAULT_TLS13_PROVIDER);
     server_config.max_early_data_size = 5;
@@ -1365,7 +1363,10 @@ fn packet_key_api() {
 
     let client_keys = Keys::initial(
         Version::V1,
-        quic::Suite::try_from(TLS13_AES_128_GCM_SHA256).unwrap(),
+        TLS13_AES_128_GCM_SHA256
+            .quic
+            .unwrap()
+            .initial_suite(),
         CONNECTION_ID,
         Side::Client,
     );
@@ -1486,7 +1487,10 @@ fn packet_key_api() {
 
     let server_keys = Keys::initial(
         Version::V1,
-        quic::Suite::try_from(TLS13_AES_128_GCM_SHA256).unwrap(),
+        TLS13_AES_128_GCM_SHA256
+            .quic
+            .unwrap()
+            .initial_suite(),
         CONNECTION_ID,
         Side::Server,
     );

@@ -654,7 +654,7 @@ fn check_quic_vectors(
                     QUIC_V2_SERVER_INITIAL,
                 ),
             ] {
-                check_quic_initial(suite, version, &unhex(header), &unhex(protected))?;
+                check_quic_initial(quic, version, &unhex(header), &unhex(protected))?;
             }
             check_quic_multipath(suite, quic)
         }
@@ -691,13 +691,12 @@ const QUIC_SERVER_INITIAL_PAYLOAD: &str = "02000000000600405a020000560303eefce7f
 
 /// Protect the server's initial packet, and check the client can remove that protection.
 fn check_quic_initial(
-    suite: &'static Tls13CipherSuite,
+    quic: &dyn quic::Algorithm,
     version: quic::Version,
     header: &[u8],
     expected: &[u8],
 ) -> Result<(), Error> {
-    let quic_suite = quic::Suite::try_from(suite)
-        .map_err(|_| Error::from("QUIC suite construction failed".to_owned()))?;
+    let quic_suite = quic.initial_suite();
     let client_dcid = [0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08];
     let packet_number = 1;
     let pn_len = 2;

@@ -84,14 +84,16 @@ pub static TLS13_AES_128_GCM_SHA256: &Tls13CipherSuite = &Tls13CipherSuite {
     protocol_version: TLS13_VERSION,
     hkdf_provider: &AwsLcHkdf(hkdf::HKDF_SHA256, hmac::HMAC_SHA256),
     aead_alg: &Aes128GcmAead(AeadAlgorithm(&aead::AES_128_GCM)),
-    quic: Some(&super::quic::KeyBuilder {
-        packet_alg: &aead::AES_128_GCM,
-        header_alg: &aead::quic::AES_128,
-        // ref: <https://www.rfc-editor.org/info/rfc9001#section-b.1.1>
-        confidentiality_limit: 1 << 23,
-        // ref: <https://www.rfc-editor.org/info/rfc9001#section-b.1.2>
-        integrity_limit: 1 << 52,
-    }),
+    quic: Some(QUIC_AES_128),
+};
+
+pub(crate) static QUIC_AES_128: &'static dyn rustls::quic::Algorithm = &super::quic::KeyBuilder {
+    packet_alg: &aead::AES_128_GCM,
+    header_alg: &aead::quic::AES_128,
+    // ref: <https://www.rfc-editor.org/info/rfc9001#section-b.1.1>
+    confidentiality_limit: 1 << 23,
+    // ref: <https://www.rfc-editor.org/info/rfc9001#section-b.1.2>
+    integrity_limit: 1 << 52,
 };
 
 struct Chacha20Poly1305Aead(AeadAlgorithm);

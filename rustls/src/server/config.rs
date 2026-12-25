@@ -299,12 +299,12 @@ impl ServerConfig {
 
     /// Check that this configuration can be used for QUIC connections.
     ///
-    /// QUIC requires TLS 1.3 with a QUIC-compatible `TLS13_AES_128_GCM_SHA256` cipher suite to
-    /// protect initial packets (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>).
+    /// The provider has to support TLS1.3 with at least one cipher suite that supports QUIC.
+    ///
     /// [`ServerConfig::max_early_data_size`] must be either 0 or 2^32-1.
     ///
     /// These are the same checks made when creating a QUIC server connection.
-    pub fn check_quic(&self) -> Result<quic::Suite, Error> {
+    pub fn check_quic(&self) -> Result<quic::InitialSuite, Error> {
         if self.max_early_data_size != 0 && self.max_early_data_size != 0xffff_ffff {
             return Err(ApiMisuse::QuicRestrictsMaxEarlyDataSize.into());
         }

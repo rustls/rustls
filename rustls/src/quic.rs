@@ -584,6 +584,9 @@ pub trait Algorithm: Send + Sync {
     /// `key` is the key material, which is [`Self::aead_key_len()`] bytes in length.
     fn header_protection_key(&self, key: AeadKey) -> Box<dyn HeaderProtectionKey>;
 
+    /// The Initial algorithms (AES-128-GCM, HKDF-SHA256, AES-128-ECB header protection).
+    fn initial_suite(&self) -> InitialSuite;
+
     /// The length in bytes of keys for this Algorithm.
     ///
     /// This controls the size of [`AeadKey`]s presented to [`Self::packet_key()`] and
@@ -797,6 +800,31 @@ impl<'a> KeyBuilder<'a> {
     }
 }
 
+/// The algorithms needed for Initial packet encryption.
+#[expect(clippy::exhaustive_structs)]
+#[derive(Clone, Copy)]
+pub struct InitialSuite {
+    /// The TLS 1.3 ciphersuite that provides HKDF-SHA256.
+    pub tls13_aes_128_gcm: &'static Tls13CipherSuite,
+    /// The QUIC algorithm used to derive initial keys using AES-128.
+    pub aes_128_algorithm: &'static dyn Algorithm,
+}
+
+impl InitialSuite {
+    /// Produce a set of initial keys given the connection ID, side and version
+    pub fn keys(&self, client_dst_connection_id: &[u8], side: Side, version: Version) -> Keys {
+        Keys::initial(version, *self, client_dst_connection_id, side)
+    }
+}
+
+impl fmt::Debug for InitialSuite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InitialSuite")
+            .field("tls13_aes_128_gcm", &self.tls13_aes_128_gcm)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The negotiated TLS1.3 ciphersuite and its guaranteed QUIC capability.
 #[non_exhaustive]
 #[derive(Clone, Copy)]
@@ -805,13 +833,6 @@ pub struct Suite {
     pub inner: &'static Tls13CipherSuite,
     /// The QUIC key generation algorithm used to derive keys.
     pub quic: &'static dyn Algorithm,
-}
-
-impl Suite {
-    /// Produce a set of initial keys given the connection ID, side and version
-    pub fn keys(&self, client_dst_connection_id: &[u8], side: Side, version: Version) -> Keys {
-        Keys::initial(version, *self, client_dst_connection_id, side)
-    }
 }
 
 impl TryFrom<&'static Tls13CipherSuite> for Suite {
@@ -848,7 +869,7 @@ impl Keys {
     /// Construct keys for use with initial packets
     pub fn initial(
         version: Version,
-        suite: Suite,
+        suite: InitialSuite,
         client_dst_connection_id: &[u8],
         side: Side,
     ) -> Self {
@@ -856,14 +877,17 @@ impl Keys {
         const SERVER_LABEL: Label<'static> = Label::fixed(b"server in");
         let salt = version.initial_salt();
         let hs_secret = suite
-            .inner
+            .tls13_aes_128_gcm
             .hkdf_provider
             .extract_from_secret(Some(salt), client_dst_connection_id);
 
         let secrets = Secrets {
             client: hkdf_expand_label_block(hs_secret.as_ref(), CLIENT_LABEL, &[]),
             server: hkdf_expand_label_block(hs_secret.as_ref(), SERVER_LABEL, &[]),
-            suite,
+            suite: Suite {
+                inner: suite.tls13_aes_128_gcm,
+                quic: suite.aes_128_algorithm,
+            },
             side,
             version,
         };
@@ -1061,6 +1085,10 @@ mod tests {
         }
 
         fn header_protection_key(&self, _key: AeadKey) -> Box<dyn HeaderProtectionKey> {
+            unimplemented!()
+        }
+
+        fn initial_suite(&self) -> InitialSuite {
             unimplemented!()
         }
 
