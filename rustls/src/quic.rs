@@ -833,11 +833,11 @@ impl fmt::Debug for InitialSuite {
 /// The negotiated TLS1.3 ciphersuite and its guaranteed QUIC capability.
 #[non_exhaustive]
 #[derive(Clone, Copy)]
-pub struct Suite {
+pub(crate) struct Suite {
     /// The TLS 1.3 ciphersuite used to derive keys.
-    pub inner: &'static Tls13CipherSuite,
+    pub(crate) inner: &'static Tls13CipherSuite,
     /// The QUIC key generation algorithm used to derive keys.
-    pub quic: &'static dyn Algorithm,
+    quic: &'static dyn Algorithm,
 }
 
 impl TryFrom<&'static Tls13CipherSuite> for Suite {
