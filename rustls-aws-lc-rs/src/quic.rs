@@ -211,8 +211,8 @@ impl quic::Algorithm for KeyBuilder {
 
     fn initial_suite(&self) -> quic::InitialSuite {
         quic::InitialSuite {
-            tls13_aes_128_gcm: super::tls13::TLS13_AES_128_GCM_SHA256,
-            aes_128_algorithm: super::tls13::QUIC_AES_128,
+            hkdf_sha256: super::tls13::HKDF_SHA256,
+            aes_128: super::tls13::QUIC_AES_128,
         }
     }
 
