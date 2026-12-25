@@ -797,7 +797,7 @@ impl<'a> KeyBuilder<'a> {
     }
 }
 
-/// Produces QUIC initial keys from a TLS 1.3 ciphersuite and a QUIC key generation algorithm.
+/// The negotiated TLS1.3 ciphersuite and its guaranteed QUIC capability.
 #[non_exhaustive]
 #[derive(Clone, Copy)]
 pub struct Suite {
