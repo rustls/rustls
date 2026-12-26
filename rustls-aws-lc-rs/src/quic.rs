@@ -209,6 +209,13 @@ impl quic::Algorithm for KeyBuilder {
         Box::new(HeaderProtectionKey::new(key, self.header_alg))
     }
 
+    fn initial_suite(&self) -> quic::InitialSuite {
+        quic::InitialSuite {
+            hkdf_sha256: super::tls13::HKDF_SHA256,
+            aes_128: super::tls13::QUIC_AES_128,
+        }
+    }
+
     fn aead_key_len(&self) -> usize {
         self.packet_alg.key_len()
     }

@@ -399,7 +399,8 @@ impl Quic {
         };
 
         Some(DirectionalKeys::new(
-            suite,
+            suite.quic,
+            suite.inner.hkdf_provider,
             self.early_secret.as_ref()?,
             self.version,
         ))
@@ -543,8 +544,13 @@ pub struct DirectionalKeys {
 }
 
 impl DirectionalKeys {
-    pub(crate) fn new(suite: Suite, secret: &OkmBlock, version: Version) -> Self {
-        let builder = KeyBuilder::new(secret, version, suite.quic, suite.inner.hkdf_provider);
+    pub(crate) fn new(
+        quic: &dyn Algorithm,
+        hkdf: &dyn Hkdf,
+        secret: &OkmBlock,
+        version: Version,
+    ) -> Self {
+        let builder = KeyBuilder::new(secret, version, quic, hkdf);
         Self {
             header: builder.header_protection_key(),
             packet: builder.packet_key(),
@@ -583,6 +589,9 @@ pub trait Algorithm: Send + Sync {
     ///
     /// `key` is the key material, which is [`Self::aead_key_len()`] bytes in length.
     fn header_protection_key(&self, key: AeadKey) -> Box<dyn HeaderProtectionKey>;
+
+    /// The Initial algorithms (AES-128-GCM, HKDF-SHA256, AES-128-ECB header protection).
+    fn initial_suite(&self) -> InitialSuite;
 
     /// The length in bytes of keys for this Algorithm.
     ///
@@ -797,21 +806,38 @@ impl<'a> KeyBuilder<'a> {
     }
 }
 
-/// Produces QUIC initial keys from a TLS 1.3 ciphersuite and a QUIC key generation algorithm.
-#[non_exhaustive]
+/// The algorithms needed for Initial packet encryption.
+#[expect(clippy::exhaustive_structs)]
 #[derive(Clone, Copy)]
-pub struct Suite {
-    /// The TLS 1.3 ciphersuite used to derive keys.
-    pub inner: &'static Tls13CipherSuite,
-    /// The QUIC key generation algorithm used to derive keys.
-    pub quic: &'static dyn Algorithm,
+pub struct InitialSuite {
+    /// HKDF-SHA256, used to derive the initial secrets and keys.
+    pub hkdf_sha256: &'static dyn Hkdf,
+    /// AES-128-GCM packet protection with AES-128-ECB header protection.
+    pub aes_128: &'static dyn Algorithm,
 }
 
-impl Suite {
+impl InitialSuite {
     /// Produce a set of initial keys given the connection ID, side and version
     pub fn keys(&self, client_dst_connection_id: &[u8], side: Side, version: Version) -> Keys {
         Keys::initial(version, *self, client_dst_connection_id, side)
     }
+}
+
+impl fmt::Debug for InitialSuite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InitialSuite")
+            .finish_non_exhaustive()
+    }
+}
+
+/// The negotiated TLS1.3 ciphersuite and its guaranteed QUIC capability.
+#[non_exhaustive]
+#[derive(Clone, Copy)]
+pub(crate) struct Suite {
+    /// The TLS 1.3 ciphersuite used to derive keys.
+    pub(crate) inner: &'static Tls13CipherSuite,
+    /// The QUIC key generation algorithm used to derive keys.
+    quic: &'static dyn Algorithm,
 }
 
 impl TryFrom<&'static Tls13CipherSuite> for Suite {
@@ -848,34 +874,41 @@ impl Keys {
     /// Construct keys for use with initial packets
     pub fn initial(
         version: Version,
-        suite: Suite,
+        suite: InitialSuite,
         client_dst_connection_id: &[u8],
         side: Side,
     ) -> Self {
         const CLIENT_LABEL: Label<'static> = Label::fixed(b"client in");
         const SERVER_LABEL: Label<'static> = Label::fixed(b"server in");
         let salt = version.initial_salt();
-        let hs_secret = suite
-            .inner
-            .hkdf_provider
-            .extract_from_secret(Some(salt), client_dst_connection_id);
-
-        let secrets = Secrets {
-            client: hkdf_expand_label_block(hs_secret.as_ref(), CLIENT_LABEL, &[]),
-            server: hkdf_expand_label_block(hs_secret.as_ref(), SERVER_LABEL, &[]),
-            suite,
-            side,
-            version,
+        let InitialSuite {
+            hkdf_sha256: hkdf,
+            aes_128: quic,
+        } = suite;
+        let hs_secret = hkdf.extract_from_secret(Some(salt), client_dst_connection_id);
+        let client = hkdf_expand_label_block(hs_secret.as_ref(), CLIENT_LABEL, &[]);
+        let server = hkdf_expand_label_block(hs_secret.as_ref(), SERVER_LABEL, &[]);
+        let (local, remote) = match side {
+            Side::Client => (&client, &server),
+            Side::Server => (&server, &client),
         };
 
-        Self::new(&secrets)
+        Self {
+            local: DirectionalKeys::new(quic, hkdf, local, version),
+            remote: DirectionalKeys::new(quic, hkdf, remote, version),
+        }
     }
 
     fn new(secrets: &Secrets) -> Self {
         let (local, remote) = secrets.local_remote();
+        let (quic, hkdf, version) = (
+            secrets.suite.quic,
+            secrets.suite.inner.hkdf_provider,
+            secrets.version,
+        );
         Self {
-            local: DirectionalKeys::new(secrets.suite, local, secrets.version),
-            remote: DirectionalKeys::new(secrets.suite, remote, secrets.version),
+            local: DirectionalKeys::new(quic, hkdf, local, version),
+            remote: DirectionalKeys::new(quic, hkdf, remote, version),
         }
     }
 }
@@ -1061,6 +1094,10 @@ mod tests {
         }
 
         fn header_protection_key(&self, _key: AeadKey) -> Box<dyn HeaderProtectionKey> {
+            unimplemented!()
+        }
+
+        fn initial_suite(&self) -> InitialSuite {
             unimplemented!()
         }
 
