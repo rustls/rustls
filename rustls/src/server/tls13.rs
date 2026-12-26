@@ -59,8 +59,8 @@ mod client_hello {
         CertificatePayloadTls13, CertificateRequestExtensions, CertificateRequestPayloadTls13,
         ChangeCipherSpecPayload, ClientTicketRequest, Compression, EncryptedExtensions,
         HandshakeAlignedProof, HelloRetryRequest, HelloRetryRequestExtensions, KeyShareEntry,
-        PresharedKeyOffer, PskKeyExchangeModes, Random, ServerExtensions, ServerHelloPayload,
-        ServerNamePayload, SessionId, SizedPayload,
+        MAX_FRAGMENT_LEN, MAX_PAYLOAD, PresharedKeyOffer, PskKeyExchangeModes, Random,
+        ServerExtensions, ServerHelloPayload, ServerNamePayload, SessionId, SizedPayload,
     };
     use crate::quic;
     use crate::sealed::Sealed;
@@ -315,7 +315,8 @@ mod client_hello {
                     emit_fake_ccs(output)?;
                 }
 
-                let skip_early_data = max_early_data_size(cx.config.max_early_data_size);
+                let skip_early_data =
+                    rejected_early_data_limit(cx.config.max_early_data_size, None);
 
                 let next = Box::new(ExpectRetriedClientHello {
                     first: self,
@@ -473,12 +474,12 @@ mod client_hello {
                     key_schedule.set_handshake_decrypter(None, output.receive(), &hello.proof);
                     None
                 }
-                EarlyDataDecision::RequestedButRejected => {
+                EarlyDataDecision::RequestedButRejected { skip_limit } => {
                     debug!(
                         "Client requested early_data, but not accepted: switching to handshake keys with trial decryption"
                     );
                     key_schedule.set_handshake_decrypter(
-                        Some(max_early_data_size(cx.config.max_early_data_size)),
+                        Some(skip_limit),
                         output.receive(),
                         &hello.proof,
                     );
@@ -560,25 +561,30 @@ mod client_hello {
 
     pub(super) enum EarlyDataDecision {
         Disabled,
-        RequestedButRejected,
+        RequestedButRejected {
+            skip_limit: usize,
+        },
         Accepted {
             max_length: u32,
             early_exporter: Box<dyn Exporter>,
         },
     }
 
-    fn max_early_data_size(configured: u32) -> usize {
-        if configured != 0 {
-            configured as usize
-        } else {
-            // The relevant max_early_data_size may in fact be unknowable: if
-            // we (the server) have turned off early_data but the client has
-            // a stale ticket from when we allowed early_data: we'll naturally
-            // reject early_data but need an upper bound on the amount of data
-            // to drop.
-            //
-            // Use a single maximum-sized message.
-            16384
+    fn rejected_early_data_limit(configured: u32, issued: Option<u32>) -> usize {
+        let fragment = MAX_FRAGMENT_LEN.get();
+        let plaintext = issued.unwrap_or(configured) as usize;
+
+        // We can only count ciphertext. Allow the record layer's expansion
+        // margin per fragment for tags, inner content types and padding.
+        // Keep a finite bound even for very fragmented or padded inputs.
+        let overhead = usize::from(MAX_PAYLOAD) - fragment;
+        let ciphertext = plaintext.saturating_add(plaintext.div_ceil(fragment) * overhead);
+
+        // Before a retry or without the original allowance, the 16 KiB
+        // fallback already counts ciphertext. Do not expand it again.
+        match issued {
+            Some(_) => ciphertext,
+            None => ciphertext.max(fragment),
         }
     }
 
@@ -824,8 +830,13 @@ mod client_hello {
         suite: &'static Tls13CipherSuite,
         config: &ServerConfig,
     ) -> EarlyDataDecision {
+        let issued_limit = resuming
+            .filter(|accepted| accepted.index == 0)
+            .and_then(|accepted| accepted.session.max_early_data_size);
         let rejected_or_disabled = match early_data_requested {
-            true => EarlyDataDecision::RequestedButRejected,
+            true => EarlyDataDecision::RequestedButRejected {
+                skip_limit: rejected_early_data_limit(config.max_early_data_size, issued_limit),
+            },
             false => EarlyDataDecision::Disabled,
         };
 
@@ -834,9 +845,10 @@ mod client_hello {
             return rejected_or_disabled;
         };
 
-        /* Non-zero max_early_data_size controls whether early_data is allowed at all.
-         * We also require stateful resumption. */
-        let early_data_configured = config.max_early_data_size > 0 && config.ticketer.is_none();
+        // Only a stateful ticket with a known allowance can enable 0-RTT.
+        let allowed = issued_limit.filter(|&limit| {
+            config.ticketer.is_none() && limit > 0 && limit <= config.max_early_data_size
+        });
 
         /* "For PSKs provisioned via NewSessionTicket, a server MUST validate
          *  that the ticket age for the selected PSK identity (computed by
@@ -859,15 +871,14 @@ mod client_hello {
          *
          * (RFC 9846, section 4.3.10) */
         let early_data_possible = early_data_requested
-            && accept.index == 0
             && accept.session.is_fresh()
             && accept.session.common.cipher_suite == suite.common.suite
             && accept.session.common.alpn.as_ref() == chosen_alpn_protocol;
 
-        match early_exporter {
-            Some(early_exporter) if early_data_configured && early_data_possible => {
+        match (early_exporter, allowed) {
+            (Some(early_exporter), Some(max_length)) if early_data_possible => {
                 EarlyDataDecision::Accepted {
-                    max_length: config.max_early_data_size,
+                    max_length,
                     early_exporter,
                 }
             }
@@ -1404,6 +1415,7 @@ pub(crate) struct Tls13ServerSessionValue<'a> {
     common: CommonServerSessionValue<'a>,
     secret: ZeroizingCow<'a>,
     age_obfuscation_offset: u32,
+    max_early_data_size: Option<u32>,
 
     // not encoded vv
     freshness: Option<bool>,
@@ -1438,11 +1450,13 @@ impl<'a> Tls13ServerSessionValue<'a> {
         common: CommonServerSessionValue<'a>,
         secret: &'a [u8],
         age_obfuscation_offset: u32,
+        max_early_data_size: Option<u32>,
     ) -> Self {
         Self {
             common,
             secret: ZeroizingCow::Borrowed(SizedPayload::from(Payload::Borrowed(secret))),
             age_obfuscation_offset,
+            max_early_data_size,
             freshness: None,
         }
     }
@@ -1455,6 +1469,7 @@ impl<'a> Tls13ServerSessionValue<'a> {
                 ZeroizingCow::Owned(o) => o,
             }),
             age_obfuscation_offset: self.age_obfuscation_offset,
+            max_early_data_size: self.max_early_data_size,
             freshness: self.freshness,
         }
     }
@@ -1481,6 +1496,9 @@ impl<'a> Codec<'a> for Tls13ServerSessionValue<'a> {
         self.secret.encode(bytes);
         self.age_obfuscation_offset
             .encode(bytes);
+        if let Some(limit) = self.max_early_data_size {
+            limit.encode(bytes);
+        }
     }
 
     fn read(r: &mut Reader<'a>) -> Result<Self, InvalidMessage> {
@@ -1488,6 +1506,12 @@ impl<'a> Codec<'a> for Tls13ServerSessionValue<'a> {
             common: CommonServerSessionValue::read(r)?,
             secret: ZeroizingCow::read(r)?,
             age_obfuscation_offset: u32::read(r)?,
+            // Older sessions carry no allowance and can resume without 0-RTT.
+            max_early_data_size: if r.any_left() {
+                Some(u32::read(r)?)
+            } else {
+                None
+            },
             freshness: None,
         })
     }
@@ -1559,6 +1583,8 @@ impl ExpectFinished {
             },
         };
         let secret = resumption.derive_ticket_psk(&nonce);
+        let max_early_data_size = (ticketer.is_none() && config.max_early_data_size > 0)
+            .then_some(config.max_early_data_size);
         let plain = ServerSessionValue::from(Tls13ServerSessionValue::new(
             CommonServerSessionValue::new(
                 sni,
@@ -1571,6 +1597,7 @@ impl ExpectFinished {
             ),
             secret.as_ref(),
             age_add,
+            max_early_data_size,
         ))
         .encoding();
 
@@ -1601,14 +1628,9 @@ impl ExpectFinished {
 
         let mut payload = NewSessionTicketPayloadTls13::new(lifetime, age_add, nonce, ticket);
 
-        if config.max_early_data_size > 0 {
-            if ticketer.is_none() {
-                payload.extensions.max_early_data_size = Some(config.max_early_data_size);
-            } else {
-                // We implement RFC 9846 section 8.1: by enforcing that 0-RTT is
-                // only possible if using stateful resumption
-                warn!("early_data with stateless resumption is not allowed");
-            }
+        payload.extensions.max_early_data_size = max_early_data_size;
+        if config.max_early_data_size > 0 && ticketer.is_some() {
+            warn!("early_data with stateless resumption is not allowed");
         }
 
         let t = HandshakeMessagePayload(HandshakePayload::NewSessionTicketTls13(payload));
