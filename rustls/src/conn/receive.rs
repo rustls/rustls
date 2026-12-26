@@ -6,6 +6,8 @@ use core::{fmt, mem};
 #[cfg(feature = "std")]
 use std::io::{self, Read};
 
+use zeroize::Zeroize;
+
 use super::private::SideOutput;
 use super::send::{SendOutput, SendPath};
 #[cfg(feature = "std")]
@@ -1014,6 +1016,39 @@ impl VecInput {
 
         Ok(())
     }
+
+    /// Shrinks the capacity of the buffer as much as possible.
+    ///
+    /// Received bytes that have not been processed yet are retained. If there
+    /// are none (see [`VecInput::is_empty()`]), this releases the buffer's
+    /// memory until more data is read into it, which is useful for
+    /// connections that may be idle for a long time.
+    ///
+    /// Records are decrypted in place, so the unused part of the buffer may
+    /// contain plaintext from previously received records. It is zeroed
+    /// before it is released.
+    ///
+    /// See [`Vec::shrink_to_fit()`].
+    pub fn shrink_to_fit(&mut self) {
+        self.buf[self.used..].zeroize();
+        self.buf.truncate(self.used);
+        self.buf.shrink_to_fit();
+    }
+
+    /// Returns the number of bytes the buffer can hold without reallocating.
+    ///
+    /// See [`Vec::capacity()`].
+    pub fn capacity(&self) -> usize {
+        self.buf.capacity()
+    }
+
+    /// Returns `true` if the buffer holds no received bytes.
+    ///
+    /// This includes bytes of incomplete records and handshake messages that
+    /// have been read but not yet processed.
+    pub fn is_empty(&self) -> bool {
+        self.used == 0
+    }
 }
 
 impl TlsInputBuffer for VecInput {
@@ -1259,6 +1294,38 @@ mod tests {
             record_layer.decrypt_incoming(record(&mut [0x00; 16])),
             Err(Error::DecryptError)
         ));
+    }
+
+    #[test]
+    fn vec_input_shrink_to_fit() {
+        let mut input = VecInput::default();
+        assert!(input.is_empty());
+        assert_eq!(input.capacity(), 0);
+        input.shrink_to_fit();
+        assert_eq!(input.capacity(), 0);
+
+        assert_eq!(input.read(&mut &b"hello"[..]).unwrap(), 5);
+        assert!(!input.is_empty());
+        assert!(input.capacity() >= 4096);
+        assert_eq!(input.filled_mut(), b"hello");
+
+        input.discard(2);
+        input.shrink_to_fit();
+        assert!(!input.is_empty());
+        assert!(input.capacity() >= 3);
+        assert!(input.capacity() < 4096);
+        assert_eq!(input.filled_mut(), b"llo");
+
+        assert_eq!(input.read(&mut &b"!"[..]).unwrap(), 1);
+        assert_eq!(input.filled_mut(), b"llo!");
+
+        input.discard(4);
+        assert!(input.is_empty());
+        input.shrink_to_fit();
+        assert_eq!(input.capacity(), 0);
+
+        assert_eq!(input.read(&mut &b"world"[..]).unwrap(), 5);
+        assert_eq!(input.filled_mut(), b"world");
     }
 
     #[test]
