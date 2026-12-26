@@ -1,0 +1,50 @@
+name: verification
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ['main', 'rel-*', 'ci/*']
+    paths: &paths
+      - '.github/workflows/verification.yml'
+      - 'rustls/lean/**'
+      - 'rustls/src/tls13/model.rs'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prove:
+    name: Check proofs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install nix
+        uses: cachix/install-nix-action@v32
+
+      # The aeneas flake also provides the charon it is pinned to.
+      - name: Build aeneas and charon
+        run: |
+          rev=$(sed -n 's/^rev = "\(.*\)"$/\1/p' rustls/lean/lakefile.toml)
+          nix build --out-link "$RUNNER_TEMP/aeneas" "github:AeneasVerif/aeneas/$rev"
+          echo "$RUNNER_TEMP/aeneas/bin" >> "$GITHUB_PATH"
+
+      # Model.lean isn't checked in.
+      - name: Translate model.rs to Lean
+        run: ./rustls/lean/extract.sh
+
+      # Installs the toolchain named in rustls/lean/lean-toolchain, fetches
+      # prebuilt Mathlib, then runs `lake build`.
+      - name: Build
+        uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: rustls/lean

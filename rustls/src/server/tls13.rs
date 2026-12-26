@@ -37,6 +37,8 @@ use crate::tls13::key_schedule::{
     KeyScheduleResumption, KeyScheduleTrafficReceive, KeyScheduleTrafficSend,
     KeyScheduleTrafficWithClientFinishedPending,
 };
+use crate::tls13::model::{Msg, Server as Model};
+use crate::tls13::transcript::{Flight, Transcript};
 use crate::tls13::{
     Tls13CipherSuite, construct_client_verify_message, construct_server_verify_message,
 };
@@ -121,14 +123,20 @@ mod client_hello {
                 extensions,
                 cert_compressor,
                 psk_modes: input.client_hello.preshared_key_modes,
+                offered_psk: input
+                    .client_hello
+                    .preshared_key_offer
+                    .is_some(),
                 ticket_request: input.client_hello.ticket_request,
                 randoms,
                 session_id: input.client_hello.session_id,
             };
 
-            let transcript = st
-                .transcript
-                .start_hash(suite.common.hash_provider);
+            let transcript = Transcript::new(
+                st.transcript
+                    .start_hash(suite.common.hash_provider),
+                Model::Start,
+            );
             let context = ServerContext {
                 config: st.config,
                 protocol: st.protocol,
@@ -195,6 +203,18 @@ mod client_hello {
                 proof: input.proof,
             })
         }
+
+        /// This hello, as the handshake model sees it.
+        ///
+        /// A client must not offer early data without a PSK.  We tolerate one
+        /// that does, by ignoring the offer as RFC 9846 section 4.3.10 allows.
+        fn model_msg(&self) -> Msg {
+            let psk = self.preshared_key_offer.is_some();
+            Msg::ClientHello {
+                psk,
+                early: psk && self.early_data_requested,
+            }
+        }
     }
 
     /// Awaiting the `ClientHello` sent in response to our HelloRetryRequest.
@@ -204,7 +224,7 @@ mod client_hello {
     pub(super) struct ExpectRetriedClientHello {
         first: FirstClientHello,
         context: ServerContext,
-        transcript: HandshakeHash,
+        transcript: Transcript<Model>,
     }
 
     impl State<ServerSide> for ExpectRetriedClientHello {
@@ -254,6 +274,12 @@ mod client_hello {
                 return Err(PeerMisbehaved::EarlyDataAttemptedInSecondClientHello.into());
             }
 
+            // RFC 9846 section 4.2.2 allows removing incompatible PSKs but
+            // forbids introducing a PSK offer in the second ClientHello.
+            if !first.offered_psk && retry.preshared_key_offer.is_some() {
+                return Err(PeerMisbehaved::RefusedToFollowHelloRetryRequest.into());
+            }
+
             first.continue_client_hello(retry, transcript, context, true, output)
         }
     }
@@ -275,6 +301,7 @@ mod client_hello {
         extensions: Tls13Extensions,
         cert_compressor: Option<&'static dyn CertCompressor>,
         psk_modes: Option<PskKeyExchangeModes>,
+        offered_psk: bool,
         ticket_request: Option<ClientTicketRequest>,
         randoms: ConnectionRandoms,
         session_id: SessionId,
@@ -284,7 +311,7 @@ mod client_hello {
         fn continue_client_hello(
             self,
             hello: RetryableClientHello<'_>,
-            mut transcript: HandshakeHash,
+            mut transcript: Transcript<Model>,
             cx: ServerContext,
             retried: bool,
             output: &mut dyn Output<'_>,
@@ -298,7 +325,7 @@ mod client_hello {
             let Some(chosen_share) = chosen_share else {
                 // We don't have a suitable key share.  Send a HelloRetryRequest
                 // for the mutually_preferred_group.
-                transcript.add_message(hello.message);
+                transcript.add_message(hello.model_msg(), hello.message)?;
 
                 if retried {
                     return Err(PeerMisbehaved::RefusedToFollowHelloRetryRequest.into());
@@ -375,7 +402,7 @@ mod client_hello {
             }
 
             let full_handshake = resuming.is_none();
-            transcript.add_message(hello.message);
+            transcript.add_message(hello.model_msg(), hello.message)?;
             let (key_schedule, early_exporter) = emit_server_hello(
                 &mut transcript,
                 &self.randoms,
@@ -433,12 +460,12 @@ mod client_hello {
                 .as_deref()
                 .filter(|_| self.extensions.common.ocsp_requested);
 
-            let mut flight = HandshakeFlightTls13::new(&mut transcript);
+            let mut flight = transcript.flight();
             emit_encrypted_extensions(
                 &mut flight,
                 self.extensions
                     .into_response(retryable, output),
-            );
+            )?;
 
             let doing_client_auth = if full_handshake {
                 let client_auth = emit_certificate_req_tls13(&mut flight, &cx.config)?;
@@ -450,7 +477,7 @@ mod client_hello {
                         &credential,
                         ocsp_response,
                         compressor,
-                    );
+                    )?;
                 } else {
                     emit_certificate_tls13(
                         &mut flight,
@@ -458,7 +485,7 @@ mod client_hello {
                             credential.identity.as_certificates(),
                             ocsp_response,
                         ),
-                    );
+                    )?;
                 }
                 emit_certificate_verify_tls13(&mut flight, credential.signer)?;
                 client_auth
@@ -548,6 +575,11 @@ mod client_hello {
                 })
                 .into())
             } else {
+                let mut hs = hs;
+                if early_data_max_length.is_some() {
+                    hs.transcript
+                        .implicit_end_of_early_data()?;
+                }
                 Ok(Box::new(ExpectFinished {
                     hs,
                     key_schedule: key_schedule_traffic,
@@ -677,7 +709,7 @@ mod client_hello {
     }
 
     fn emit_server_hello(
-        transcript: &mut HandshakeHash,
+        transcript: &mut Transcript<Model>,
         randoms: &ConnectionRandoms,
         suite: Tls13ProtocolSuite,
         output: &mut dyn Output<'_>,
@@ -719,7 +751,12 @@ mod client_hello {
         let client_hello_hash = transcript.hash_given(&[]);
 
         trace!("sending server hello {sh:?}");
-        transcript.add_message(&sh);
+        transcript.add_message(
+            Msg::ServerHello {
+                psk: resuming.is_some(),
+            },
+            &sh,
+        )?;
         output.send_msg(sh, false)?;
 
         // Start key schedule
@@ -785,7 +822,7 @@ mod client_hello {
     }
 
     fn emit_hello_retry_request(
-        transcript: &mut HandshakeHash,
+        transcript: &mut Transcript<Model>,
         suite: &'static Tls13CipherSuite,
         session_id: SessionId,
         output: &mut dyn Output<'_>,
@@ -811,7 +848,7 @@ mod client_hello {
 
         trace!("Requesting retry {m:?}");
         transcript.rollup_for_hrr();
-        transcript.add_message(&m);
+        transcript.add_message(Msg::HelloRetryRequest, &m)?;
         output.send_msg(m, false)
     }
 
@@ -882,17 +919,18 @@ mod client_hello {
     }
 
     fn emit_encrypted_extensions(
-        flight: &mut HandshakeFlightTls13<'_>,
+        flight: &mut Flight<'_, Model>,
         extensions: Box<EncryptedExtensions<'static>>,
-    ) {
+    ) -> Result<(), Error> {
+        let early = extensions.early_data_ack.is_some();
         let ee = HandshakeMessagePayload(HandshakePayload::EncryptedExtensions(extensions));
 
         trace!("sending encrypted extensions {ee:?}");
-        flight.add(ee);
+        flight.add(Msg::EncryptedExtensions { early }, ee)
     }
 
     fn emit_certificate_req_tls13(
-        flight: &mut HandshakeFlightTls13<'_>,
+        flight: &mut Flight<'_, Model>,
         config: &ServerConfig,
     ) -> Result<bool, Error> {
         if !config.verifier.offer_client_auth() {
@@ -930,28 +968,30 @@ mod client_hello {
         let creq = HandshakeMessagePayload(HandshakePayload::CertificateRequestTls13(cr));
 
         trace!("Sending CertificateRequest {creq:?}");
-        flight.add(creq);
+        flight.add(Msg::CertificateRequest, creq)?;
         Ok(true)
     }
 
     fn emit_certificate_tls13(
-        flight: &mut HandshakeFlightTls13<'_>,
+        flight: &mut Flight<'_, Model>,
         payload: CertificatePayloadTls13<'_>,
-    ) {
+    ) -> Result<(), Error> {
+        let empty = payload.entries.is_empty();
         let cert = HandshakeMessagePayload(HandshakePayload::CertificateTls13(payload));
         trace!("sending certificate {cert:?}");
-        flight.add(cert);
+        flight.add(Msg::Certificate { empty }, cert)
     }
 
     fn emit_compressed_certificate_tls13(
-        flight: &mut HandshakeFlightTls13<'_>,
+        flight: &mut Flight<'_, Model>,
         config: &ServerConfig,
         signer: &SelectedCredential,
         ocsp_response: Option<&[u8]>,
         cert_compressor: &'static dyn CertCompressor,
-    ) {
+    ) -> Result<(), Error> {
         let payload =
             CertificatePayloadTls13::new(signer.identity.as_certificates(), ocsp_response);
+        let empty = payload.entries.is_empty();
         let Ok(entry) = config
             .cert_compression_cache
             .compression_for(cert_compressor, &payload)
@@ -964,14 +1004,14 @@ mod client_hello {
         ));
 
         trace!("sending compressed certificate {c:?}");
-        flight.add(c);
+        flight.add(Msg::Certificate { empty }, c)
     }
 
     fn emit_certificate_verify_tls13(
-        flight: &mut HandshakeFlightTls13<'_>,
+        flight: &mut Flight<'_, Model>,
         signer: Box<dyn Signer>,
     ) -> Result<(), Error> {
-        let message = construct_server_verify_message(&flight.transcript.current_hash());
+        let message = construct_server_verify_message(&flight.current_hash());
         let scheme = signer.scheme();
         let sig = signer.sign(message.as_ref())?;
 
@@ -980,27 +1020,26 @@ mod client_hello {
         let cv = HandshakeMessagePayload(HandshakePayload::CertificateVerify(cv));
 
         trace!("sending certificate-verify {cv:?}");
-        flight.add(cv);
-        Ok(())
+        flight.add(Msg::CertificateVerify, cv)
     }
 
     fn emit_finished_tls13(
-        mut flight: HandshakeFlightTls13<'_>,
+        mut flight: Flight<'_, Model>,
         randoms: &ConnectionRandoms,
         output: &mut dyn Output<'_>,
         key_schedule: KeyScheduleHandshake,
         config: &ServerConfig,
         proof: &HandshakeAlignedProof,
     ) -> Result<KeyScheduleTrafficWithClientFinishedPending, Error> {
-        let handshake_hash = flight.transcript.current_hash();
+        let handshake_hash = flight.current_hash();
         let verify_data = key_schedule.sign_server_finish(&handshake_hash, proof);
         let verify_data_payload = Payload::new(verify_data.as_ref());
 
         let fin = HandshakeMessagePayload(HandshakePayload::Finished(verify_data_payload));
 
         trace!("sending finished {fin:?}");
-        flight.add(fin);
-        let hash_at_server_fin = flight.transcript.current_hash();
+        flight.add(Msg::Finished, fin)?;
+        let hash_at_server_fin = flight.current_hash();
         flight.finish(output)?;
 
         // Now move to application data keys.  Read key change is deferred until
@@ -1116,8 +1155,7 @@ struct ExpectCompressedCertificate {
 
 impl ExpectCompressedCertificate {
     fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<ServerState, Error> {
-        self.hs.transcript.add_message(&message);
-        let compressed_cert = require_handshake_msg_move!(
+        let compressed_cert = require_handshake_msg!(
             message,
             HandshakeType::CompressedCertificate,
             HandshakePayload::CompressedCertificate
@@ -1152,6 +1190,12 @@ impl ExpectCompressedCertificate {
             compressed_cert.compressed.bytes().len(),
             compressed_cert.uncompressed_len,
         );
+        self.hs.transcript.add_message(
+            Msg::Certificate {
+                empty: cert_payload.entries.is_empty(),
+            },
+            &message,
+        )?;
 
         ExpectCertificate {
             hs: self.hs,
@@ -1170,7 +1214,16 @@ struct ExpectCertificate {
 
 impl ExpectCertificate {
     fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<ServerState, Error> {
-        self.hs.transcript.add_message(&message);
+        let empty = require_handshake_msg!(
+            message,
+            HandshakeType::Certificate,
+            HandshakePayload::CertificateTls13
+        )?
+        .entries
+        .is_empty();
+        self.hs
+            .transcript
+            .add_message(Msg::Certificate { empty }, &message)?;
         self.handle_certificate(require_handshake_msg_move!(
             message,
             HandshakeType::Certificate,
@@ -1323,7 +1376,9 @@ impl State<ServerSide> for ExpectCertificateVerify {
 
         trace!("client CertificateVerify OK");
 
-        self.hs.transcript.add_message(&message);
+        self.hs
+            .transcript
+            .add_message(Msg::CertificateVerify, &message)?;
         Ok(Box::new(ExpectFinished {
             hs: self.hs,
             key_schedule: self.key_schedule,
@@ -1377,7 +1432,7 @@ impl State<ServerSide> for ExpectEarlyData {
                     .update_decrypter(output.receive(), &proof);
                 self.hs
                     .transcript
-                    .add_message(&input.message);
+                    .add_message(Msg::EndOfEarlyData, &input.message)?;
                 Ok(Box::new(ExpectFinished {
                     hs: self.hs,
                     key_schedule: self.key_schedule,
@@ -1650,12 +1705,13 @@ impl State<ServerSide> for ExpectFinished {
         // main application data keying.
         self.hs
             .transcript
-            .add_message(&input.message);
+            .add_message(Msg::Finished, &input.message)?;
+        let mut transcript = self.hs.transcript.into_connected()?;
 
         let (key_schedule_traffic, exporter, resumption) =
-            key_schedule_before_finished.into_traffic(self.hs.transcript.current_hash());
+            key_schedule_before_finished.into_traffic(transcript.current_hash());
 
-        let mut flight = HandshakeFlightTls13::new(&mut self.hs.transcript);
+        let mut flight = HandshakeFlightTls13::new(&mut transcript);
         for _ in 0..self.hs.send_tickets {
             Self::emit_ticket(
                 &mut flight,
@@ -1703,7 +1759,7 @@ impl From<Box<ExpectFinished>> for ServerState {
 
 struct HandshakeState {
     config: Arc<ServerConfig>,
-    transcript: HandshakeHash,
+    transcript: Transcript<Model>,
     suite: &'static Tls13CipherSuite,
     alpn_protocol: Option<ApplicationProtocol<'static>>,
     sni: Option<DnsName<'static>>,

@@ -390,6 +390,25 @@ fn server_chooses_ffdhe_group_for_client_hello(
 /// tolerate the "pre_shared_key" extension being withdrawn.
 #[test]
 fn second_client_hello_can_withdraw_psk_offer() {
+    retry_with_psk_offers(Some(test_psk_offer()), None).unwrap();
+}
+
+#[test]
+fn second_client_hello_cannot_add_psk_offer() {
+    assert_eq!(
+        retry_with_psk_offers(None, Some(test_psk_offer())).unwrap_err(),
+        PeerMisbehaved::RefusedToFollowHelloRetryRequest.into(),
+    );
+}
+
+fn test_psk_offer() -> PresharedKeyOffer {
+    PresharedKeyOffer::new(PresharedKeyIdentity::new(vec![0u8; 16], 0), vec![0u8; 32])
+}
+
+fn retry_with_psk_offers(
+    first_offer: Option<PresharedKeyOffer>,
+    second_offer: Option<PresharedKeyOffer>,
+) -> Result<(), Error> {
     let config = ServerConfig::builder(TEST_PROVIDER.clone().into())
         .with_no_client_auth()
         .with_single_cert(server_identity(), server_key())
@@ -413,10 +432,7 @@ fn second_client_hello_can_withdraw_psk_offer() {
         psk_dhe: true,
         psk: false,
     });
-    first.extensions.preshared_key_offer = Some(PresharedKeyOffer::new(
-        PresharedKeyIdentity::new(vec![0u8; 16], 0),
-        vec![0u8; 32],
-    ));
+    first.extensions.preshared_key_offer = first_offer;
     input
         .read(&mut encode(first).as_slice())
         .unwrap();
@@ -427,10 +443,11 @@ fn second_client_hello_can_withdraw_psk_offer() {
         psk_dhe: true,
         psk: false,
     });
+    second.extensions.preshared_key_offer = second_offer;
     input
         .read(&mut encode(second).as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    process(&mut input, &mut conn)
 }
 
 #[test]

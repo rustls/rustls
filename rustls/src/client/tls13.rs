@@ -12,13 +12,13 @@ use super::hs::{
     process_alpn_protocol,
 };
 use super::{
-    ClientAuthDetails, ClientHelloDetails, ClientSide, Retrieved, ServerCertDetails,
-    Tls13ClientSessionInput, Tls13Session,
+    ClientAuthDetails, ClientHelloDetails, ClientSide, Retrieved, Tls13ClientSessionInput,
+    Tls13Session,
 };
 use crate::check::inappropriate_handshake_message;
 use crate::client::AlpnPolicy;
 use crate::common_state::{
-    EarlyDataEvent, Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Protocol, Side,
+    EarlyDataEvent, Event, HandshakeKind, Output, OutputEvent, Protocol, Side,
 };
 use crate::conn::kernel::KernelState;
 use crate::conn::{
@@ -37,7 +37,7 @@ use crate::enums::{
 use crate::error::{
     ApiMisuse, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved, RejectedEch,
 };
-use crate::hash_hs::{HandshakeHash, HandshakeHashBuffer};
+use crate::hash_hs::HandshakeHashBuffer;
 use crate::key_log::KeyLog;
 use crate::msgs::{
     CERTIFICATE_MAX_SIZE_LIMIT, CertificatePayloadTls13, ChangeCipherSpecPayload, ClientExtensions,
@@ -54,6 +54,8 @@ use crate::tls13::key_schedule::{
     KeyScheduleHandshake, KeySchedulePreHandshake, KeyScheduleResumption,
     KeyScheduleTrafficReceive, KeyScheduleTrafficSend,
 };
+use crate::tls13::model::{Client as Model, Msg};
+use crate::tls13::transcript::{Flight, Model as _, Transcript};
 use crate::tls13::{
     Tls13CipherSuite, Tls13ProtocolSuite, construct_client_verify_message,
     construct_server_verify_message,
@@ -244,6 +246,12 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
             };
             output.emit(Event::EchStatus(st.ech_status));
         }
+
+        let mut model = st.model;
+        model.advance(Msg::ServerHello {
+            psk: server_hello.preshared_key.is_some(),
+        })?;
+        let transcript = Transcript::new(transcript, model);
 
         // If we change keying when a subsequent handshake message is being joined,
         // the two halves will have different record layer protections.  Disallow this.
@@ -613,7 +621,6 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
             HandshakePayload::EncryptedExtensions
         )?;
         debug!("TLS1.3 encrypted extensions: {exts:?}");
-        self.hs.transcript.add_message(&message);
 
         validate_encrypted_extensions(&self.hello, exts)?;
 
@@ -689,6 +696,17 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
             None
         };
 
+        if self.resuming_session.is_none() && exts.early_data_ack.is_some() {
+            return Err(PeerMisbehaved::EarlyDataExtensionWithoutResumption.into());
+        }
+
+        self.hs.transcript.add_message(
+            Msg::EncryptedExtensions {
+                early: exts.early_data_ack.is_some(),
+            },
+            &message,
+        )?;
+
         match self.resuming_session {
             Some(resuming_session) => {
                 if self.in_early_traffic {
@@ -737,10 +755,6 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
                 .into())
             }
             _ => {
-                if exts.early_data_ack.is_some() {
-                    return Err(PeerMisbehaved::EarlyDataExtensionWithoutResumption.into());
-                }
-
                 let expected_certificate_type = exts
                     .server_certificate_type
                     .unwrap_or_default();
@@ -1009,7 +1023,9 @@ impl ExpectCertificateRequest {
             HandshakeType::CertificateRequest,
             HandshakePayload::CertificateRequestTls13
         )?;
-        self.hs.transcript.add_message(&message);
+        self.hs
+            .transcript
+            .add_message(Msg::CertificateRequest, &message)?;
         debug!("Got CertificateRequest {certreq:?}");
 
         // Fortunately the problems here in TLS1.2 and prior are corrected in
@@ -1108,9 +1124,8 @@ struct ExpectCompressedCertificate {
 }
 
 impl ExpectCompressedCertificate {
-    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<ClientState, Error> {
-        self.hs.transcript.add_message(&message);
-        let compressed_cert = require_handshake_msg_move!(
+    fn handle_input(self, Input { message, .. }: Input<'_>) -> Result<ClientState, Error> {
+        let compressed_cert = require_handshake_msg!(
             message,
             HandshakeType::CompressedCertificate,
             HandshakePayload::CompressedCertificate
@@ -1154,7 +1169,7 @@ impl ExpectCompressedCertificate {
             ech: self.ech,
             expected_certificate_type: self.expected_certificate_type,
         }
-        .handle_cert_payload(cert_payload)
+        .handle_cert_payload(&cert_payload, &message)
     }
 }
 
@@ -1168,19 +1183,19 @@ struct ExpectCertificate {
 }
 
 impl ExpectCertificate {
-    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<ClientState, Error> {
-        self.hs.transcript.add_message(&message);
-
-        self.handle_cert_payload(require_handshake_msg_move!(
+    fn handle_input(self, Input { message, .. }: Input<'_>) -> Result<ClientState, Error> {
+        let cert_chain = require_handshake_msg!(
             message,
             HandshakeType::Certificate,
             HandshakePayload::CertificateTls13
-        )?)
+        )?;
+        self.handle_cert_payload(cert_chain, &message)
     }
 
     fn handle_cert_payload(
-        self,
-        cert_chain: CertificatePayloadTls13<'_>,
+        mut self,
+        cert_chain: &CertificatePayloadTls13<'_>,
+        message: &Message<'_>,
     ) -> Result<ClientState, Error> {
         // This is only non-empty for client auth.
         if !cert_chain.context.is_empty() {
@@ -1201,22 +1216,34 @@ impl ExpectCertificate {
             return Err(PeerMisbehaved::UnsolicitedCertExtension.into());
         }
 
-        let end_entity_ocsp = cert_chain.end_entity_ocsp().to_vec();
-        let server_cert = ServerCertDetails::new(
+        let ocsp_response = cert_chain.end_entity_ocsp().to_vec();
+
+        // "The server's certificate_list MUST always be non-empty"
+        let presented_identity = Identity::from_peer(
             cert_chain
-                .into_certificate_chain()
-                .into_owned(),
-            end_entity_ocsp,
-        );
+                .entries
+                .iter()
+                .map(|e| e.cert.clone())
+                .collect(),
+            self.expected_certificate_type,
+        )?
+        .ok_or(PeerMisbehaved::NoCertificatesPresented)?
+        .into_owned();
+
+        trace!("Server identity is {presented_identity:?}");
+
+        self.hs
+            .transcript
+            .add_message(Msg::Certificate { empty: false }, message)?;
 
         Ok(Box::new(ExpectCertificateVerify {
             hs: self.hs,
             suite: self.suite,
             quic_params: self.quic_params,
-            server_cert,
+            presented_identity,
+            ocsp_response,
             client_auth: self.client_auth,
             ech: self.ech,
-            expected_certificate_type: self.expected_certificate_type,
         })
         .into())
     }
@@ -1243,10 +1270,10 @@ struct ExpectCertificateVerify {
     hs: HandshakeState,
     suite: Tls13ProtocolSuite,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
-    server_cert: ServerCertDetails,
+    presented_identity: Identity<'static>,
+    ocsp_response: Vec<u8>,
     client_auth: Option<ClientAuthDetails>,
     ech: Ech,
-    expected_certificate_type: CertificateType,
 }
 
 impl State<ClientSide> for ExpectCertificateVerify {
@@ -1262,27 +1289,20 @@ impl State<ClientSide> for ExpectCertificateVerify {
         )?
         .clone();
 
-        trace!("Server cert is {:?}", self.server_cert.cert_chain);
-
-        // 1. Verify the certificate chain.
-        let presented_identity = Identity::from_peer(
-            self.server_cert.cert_chain.0,
-            self.expected_certificate_type,
-        )?
-        .ok_or(PeerMisbehaved::NoCertificatesPresented)?;
-
         // the signature covers the transcript up to (but excluding) this message.
         let handshake_hash = self.hs.transcript.current_hash();
-        self.hs.transcript.add_message(&message);
+        self.hs
+            .transcript
+            .add_message(Msg::CertificateVerify, &message)?;
 
         Ok(Box::new(AwaitServerIdentityVerification {
             hs: self.hs,
             suite: self.suite,
             quic_params: self.quic_params,
-            ocsp_response: self.server_cert.ocsp_response,
+            ocsp_response: self.ocsp_response,
             client_auth: self.client_auth,
             ech: self.ech,
-            peer_identity: presented_identity.into_owned(),
+            peer_identity: self.presented_identity,
             cert_verify,
             handshake_hash,
         })
@@ -1367,12 +1387,12 @@ impl From<Box<AwaitServerIdentityVerification>> for ClientState {
 }
 
 fn emit_compressed_certificate_tls13(
-    flight: &mut HandshakeFlightTls13<'_>,
+    flight: &mut Flight<'_, Model>,
     credentials: &SelectedCredential,
     auth_context: Option<Vec<u8>>,
     compressor: &dyn compress::CertCompressor,
     config: &ClientConfig,
-) {
+) -> Result<(), Error> {
     let mut cert_payload =
         CertificatePayloadTls13::new(credentials.identity.as_certificates(), None);
     cert_payload.context = auth_context
@@ -1387,16 +1407,21 @@ fn emit_compressed_certificate_tls13(
         return emit_certificate_tls13(flight, Some(credentials), auth_context);
     };
 
-    flight.add(HandshakeMessagePayload(
-        HandshakePayload::CompressedCertificate(compressed.compressed_cert_payload()),
-    ));
+    flight.add(
+        Msg::Certificate {
+            empty: cert_payload.entries.is_empty(),
+        },
+        HandshakeMessagePayload(HandshakePayload::CompressedCertificate(
+            compressed.compressed_cert_payload(),
+        )),
+    )
 }
 
 fn emit_certificate_tls13(
-    flight: &mut HandshakeFlightTls13<'_>,
+    flight: &mut Flight<'_, Model>,
     credentials: Option<&SelectedCredential>,
     auth_context: Option<Vec<u8>>,
-) {
+) -> Result<(), Error> {
     let mut cert_payload = match credentials {
         Some(credentials) => {
             CertificatePayloadTls13::new(credentials.identity.as_certificates(), None)
@@ -1405,44 +1430,48 @@ fn emit_certificate_tls13(
     };
 
     cert_payload.context = auth_context.unwrap_or_default().into();
-    flight.add(HandshakeMessagePayload(HandshakePayload::CertificateTls13(
-        cert_payload,
-    )));
+    flight.add(
+        Msg::Certificate {
+            empty: cert_payload.entries.is_empty(),
+        },
+        HandshakeMessagePayload(HandshakePayload::CertificateTls13(cert_payload)),
+    )
 }
 
 fn emit_certverify_tls13(
-    flight: &mut HandshakeFlightTls13<'_>,
+    flight: &mut Flight<'_, Model>,
     signer: Box<dyn Signer>,
 ) -> Result<(), Error> {
-    let message = construct_client_verify_message(&flight.transcript.current_hash());
+    let message = construct_client_verify_message(&flight.current_hash());
 
     let scheme = signer.scheme();
     let sig = signer.sign(message.as_ref())?;
     let dss = DigitallySignedStruct::new(scheme, sig);
 
-    flight.add(HandshakeMessagePayload(
-        HandshakePayload::CertificateVerify(dss),
-    ));
-    Ok(())
+    flight.add(
+        Msg::CertificateVerify,
+        HandshakeMessagePayload(HandshakePayload::CertificateVerify(dss)),
+    )
 }
 
 fn emit_finished_tls13(
-    flight: &mut HandshakeFlightTls13<'_>,
+    flight: &mut Flight<'_, Model>,
     verify_data: &crypto::hmac::PublicTag,
-) {
+) -> Result<(), Error> {
     let verify_data_payload = Payload::new(verify_data.as_ref());
 
-    flight.add(HandshakeMessagePayload(HandshakePayload::Finished(
-        verify_data_payload,
-    )));
+    flight.add(
+        Msg::Finished,
+        HandshakeMessagePayload(HandshakePayload::Finished(verify_data_payload)),
+    )
 }
 
 fn emit_end_of_early_data_tls13(
-    transcript: &mut HandshakeHash,
+    transcript: &mut Transcript<Model>,
     output: &mut dyn Output<'_>,
 ) -> Result<(), Error> {
     if output.quic().is_some() {
-        return Ok(());
+        return transcript.implicit_end_of_early_data();
     }
 
     let m = Message {
@@ -1452,7 +1481,7 @@ fn emit_end_of_early_data_tls13(
         )),
     };
 
-    transcript.add_message(&m);
+    transcript.add_message(Msg::EndOfEarlyData, &m)?;
     output.send_msg(m, true)
 }
 
@@ -1495,7 +1524,7 @@ impl State<ClientSide> for ExpectFinished {
 
         st.hs
             .transcript
-            .add_message(&input.message);
+            .add_message(Msg::Finished, &input.message)?;
 
         let hash_after_handshake = st.hs.transcript.current_hash();
         /* The EndOfEarlyData message to server is still encrypted with early data keys,
@@ -1508,7 +1537,7 @@ impl State<ClientSide> for ExpectFinished {
                 .set_encrypter(st.hs.key_schedule.handshake_encrypter());
         }
 
-        let mut flight = HandshakeFlightTls13::new(&mut st.hs.transcript);
+        let mut flight = st.hs.transcript.flight();
 
         /* Send our authentication/finished messages.  These are still encrypted
          * with our handshake keys. */
@@ -1517,7 +1546,7 @@ impl State<ClientSide> for ExpectFinished {
                 ClientAuthDetails::Empty {
                     auth_context_tls13: auth_context,
                 } => {
-                    emit_certificate_tls13(&mut flight, None, auth_context);
+                    emit_certificate_tls13(&mut flight, None, auth_context)?;
                 }
                 ClientAuthDetails::Verify {
                     auth_context_tls13: auth_context,
@@ -1525,7 +1554,7 @@ impl State<ClientSide> for ExpectFinished {
                 } if st.ech.status == EchStatus::Rejected => {
                     // If ECH was offered, and rejected, we MUST respond with
                     // an empty certificate message.
-                    emit_certificate_tls13(&mut flight, None, auth_context);
+                    emit_certificate_tls13(&mut flight, None, auth_context)?;
                 }
                 ClientAuthDetails::Verify {
                     credentials,
@@ -1539,9 +1568,9 @@ impl State<ClientSide> for ExpectFinished {
                             auth_context,
                             compressor,
                             &st.hs.config,
-                        );
+                        )?;
                     } else {
-                        emit_certificate_tls13(&mut flight, Some(&credentials), auth_context);
+                        emit_certificate_tls13(&mut flight, Some(&credentials), auth_context)?;
                     }
                     emit_certverify_tls13(&mut flight, credentials.signer)?;
                 }
@@ -1553,13 +1582,14 @@ impl State<ClientSide> for ExpectFinished {
             .key_schedule
             .into_pre_finished_client_traffic(
                 hash_after_handshake,
-                flight.transcript.current_hash(),
+                flight.current_hash(),
                 &*st.hs.config.key_log,
                 &st.hs.randoms.client,
             );
 
-        emit_finished_tls13(&mut flight, &verify_data);
+        emit_finished_tls13(&mut flight, &verify_data)?;
         flight.finish(output)?;
+        let transcript = st.hs.transcript.into_connected()?;
 
         // Remember what KX group the server liked for next time.
         st.hs
@@ -1584,7 +1614,7 @@ impl State<ClientSide> for ExpectFinished {
             decrypter,
             encrypter,
             quic: quic_secrets,
-        } = key_schedule_pre_finished.into_traffic(st.hs.transcript.current_hash());
+        } = key_schedule_pre_finished.into_traffic(transcript.current_hash());
 
         output
             .receive()
@@ -1654,7 +1684,7 @@ struct HandshakeState {
     config: Arc<ClientConfig>,
     session_key: ClientSessionKey<'static>,
     randoms: ConnectionRandoms,
-    transcript: HandshakeHash,
+    transcript: Transcript<Model>,
     key_schedule: KeyScheduleHandshake,
     kx_group: NamedGroup,
     sent_status_request: bool,
