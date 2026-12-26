@@ -547,7 +547,7 @@ impl State<ServerSide> for ExpectCertificate {
                 randoms: self.randoms,
                 suite: self.suite,
                 server_kx: self.server_kx,
-                peer_identity: identity.into_owned(),
+                peer_identity: Arc::new(identity.into_owned()),
             })
             .into()),
         }
@@ -566,18 +566,18 @@ struct AwaitClientIdentityVerification {
     randoms: ConnectionRandoms,
     suite: &'static Tls12CipherSuite,
     server_kx: GroupAndKeyExchange,
-    peer_identity: Identity<'static>,
+    peer_identity: Arc<Identity<'static>>,
 }
 
 impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
-    fn presented_identity(&self) -> Result<ClientIdentity<'static, '_>, Error> {
+    fn presented_identity(&self) -> Result<ClientIdentity<'_>, Error> {
         Ok(ClientIdentity {
             identity: &self.peer_identity,
             now: self.hs.config.current_time()?,
         })
     }
 
-    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error> {
+    fn verify_with_config(&self) -> Result<VerifiedIdentity, Error> {
         self.hs
             .config
             .verifier
@@ -586,7 +586,7 @@ impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
 
     fn continue_with(
         self: Box<Self>,
-        peer_identity: VerifiedIdentity<'static>,
+        peer_identity: VerifiedIdentity,
         _output: &mut dyn Output<'_>,
     ) -> Result<ServerState, Error> {
         Ok(Box::new(ExpectClientKx {
@@ -612,7 +612,7 @@ struct ExpectClientKx {
     randoms: ConnectionRandoms,
     suite: &'static Tls12CipherSuite,
     server_kx: GroupAndKeyExchange,
-    peer_identity: Option<VerifiedIdentity<'static>>,
+    peer_identity: Option<VerifiedIdentity>,
 }
 
 impl State<ServerSide> for ExpectClientKx {
@@ -680,7 +680,7 @@ impl From<Box<ExpectClientKx>> for ServerState {
 struct ExpectCertificateVerify {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
-    peer_identity: VerifiedIdentity<'static>,
+    peer_identity: VerifiedIdentity,
 }
 
 impl State<ServerSide> for ExpectCertificateVerify {
@@ -736,7 +736,7 @@ impl From<Box<ExpectCertificateVerify>> for ServerState {
 struct ExpectCcs {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
-    peer_identity: Option<VerifiedIdentity<'static>>,
+    peer_identity: Option<VerifiedIdentity>,
     resuming_decrypter: Option<Box<dyn RecordDecrypter>>,
 }
 
@@ -872,7 +872,7 @@ fn emit_ticket(
     secrets: &ConnectionSecrets,
     transcript: &mut HandshakeHash,
     using_ems: bool,
-    peer_identity: Option<&VerifiedIdentity<'static>>,
+    peer_identity: Option<&VerifiedIdentity>,
     alpn_protocol: Option<&ApplicationProtocol<'_>>,
     sni: Option<&DnsName<'static>>,
     resumption_data: Vec<u8>,
@@ -960,7 +960,7 @@ fn emit_finished(
 pub(super) struct ExpectFinished {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
-    peer_identity: Option<VerifiedIdentity<'static>>,
+    peer_identity: Option<VerifiedIdentity>,
     resuming: bool,
     pending_encrypter: Option<Box<dyn RecordEncrypter>>,
 }

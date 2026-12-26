@@ -108,11 +108,11 @@ mod client {
     }
 
     impl ServerVerifier for SimpleRpkServerVerifier {
-        fn verify_identity<'a>(
+        fn verify_identity(
             &self,
-            identity: &ServerIdentity<'a, '_>,
-        ) -> Result<VerifiedIdentity<'a>, Error> {
-            let Identity::RawPublicKey(spki) = identity.identity else {
+            identity: &ServerIdentity<'_>,
+        ) -> Result<VerifiedIdentity, Error> {
+            let Identity::RawPublicKey(spki) = &**identity.identity else {
                 return Err(ApiMisuse::UnverifiableCertificateType.into());
             };
 
@@ -278,11 +278,11 @@ mod server {
     }
 
     impl ClientVerifier for SimpleRpkClientVerifier {
-        fn verify_identity<'a>(
+        fn verify_identity(
             &self,
-            identity: &ClientIdentity<'a, '_>,
-        ) -> Result<VerifiedIdentity<'a>, Error> {
-            let Identity::RawPublicKey(spki) = identity.identity else {
+            identity: &ClientIdentity<'_>,
+        ) -> Result<VerifiedIdentity, Error> {
+            let Identity::RawPublicKey(spki) = &**identity.identity else {
                 return Err(ApiMisuse::UnverifiableCertificateType.into());
             };
 

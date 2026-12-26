@@ -156,10 +156,7 @@ impl DummyClientAuth {
 }
 
 impl ClientVerifier for DummyClientAuth {
-    fn verify_identity<'a>(
-        &self,
-        identity: &ClientIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, identity: &ClientIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         check_raw_public_key(identity.identity)?;
         if self.fail {
             return Err(CertificateError::ApplicationVerificationFailure.into());

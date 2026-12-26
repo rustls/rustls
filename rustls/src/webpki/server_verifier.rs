@@ -211,11 +211,8 @@ impl ServerVerifier for WebPkiServerVerifier {
     /// each certificate in the chain to a root CA (excluding the root itself), or only the
     /// end entity certificate. Similarly, unknown revocation status may be treated as an error
     /// or allowed based on configuration.
-    fn verify_identity<'a>(
-        &self,
-        identity: &ServerIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
-        let certificates = match identity.identity {
+    fn verify_identity(&self, identity: &ServerIdentity<'_>) -> Result<VerifiedIdentity, Error> {
+        let certificates = match &**identity.identity {
             Identity::X509(certificates) => certificates,
             Identity::RawPublicKey(_) => {
                 return Err(ApiMisuse::UnverifiableCertificateType.into());

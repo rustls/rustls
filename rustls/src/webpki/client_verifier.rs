@@ -325,11 +325,8 @@ impl WebPkiClientVerifier {
 }
 
 impl ClientVerifier for WebPkiClientVerifier {
-    fn verify_identity<'a>(
-        &self,
-        identity: &ClientIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
-        let certificates = match identity.identity {
+    fn verify_identity(&self, identity: &ClientIdentity<'_>) -> Result<VerifiedIdentity, Error> {
+        let certificates = match &**identity.identity {
             Identity::X509(certificates) => certificates,
             Identity::RawPublicKey(_) => {
                 return Err(ApiMisuse::UnverifiableCertificateType.into());

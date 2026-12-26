@@ -584,7 +584,7 @@ fn client_can_get_server_cert() {
             make_pair_for_arc_configs(&client_config, &server_config);
         buf.handshake(&mut client, &mut server);
         assert_eq!(
-            &client.peer_identity().unwrap().identity,
+            &*client.peer_identity().unwrap().identity,
             &*expect.key_type.identity()
         );
     }

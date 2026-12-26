@@ -68,10 +68,10 @@ fn serversessionvalue_with_cert() {
                 None,
                 CipherSuite::TLS13_AES_128_GCM_SHA256,
                 Some(VerifiedIdentity::assertion(
-                    Identity::X509(CertificateIdentity {
+                    Arc::new(Identity::X509(CertificateIdentity {
                         end_entity: CertificateDer::from(&[10, 11, 12][..]),
                         intermediates: alloc::vec![],
-                    }),
+                    })),
                     None
                 )),
                 None,
@@ -760,10 +760,7 @@ fn first_encrypted_extensions(flight: &mut [u8]) -> EncryptedExtensions<'static>
 struct RpkClientVerifier;
 
 impl ClientVerifier for RpkClientVerifier {
-    fn verify_identity<'a>(
-        &self,
-        _: &ClientIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, _: &ClientIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         unreachable!()
     }
 
@@ -1066,10 +1063,7 @@ struct ChoosingClientVerifier {
 }
 
 impl ClientVerifier for ChoosingClientVerifier {
-    fn verify_identity<'a>(
-        &self,
-        _: &ClientIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, _: &ClientIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         unreachable!()
     }
 

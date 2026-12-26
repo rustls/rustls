@@ -437,10 +437,10 @@ mod danger {
     }
 
     impl ServerVerifier for NoCertificateVerification {
-        fn verify_identity<'a>(
+        fn verify_identity(
             &self,
-            identity: &ServerIdentity<'a, '_>,
-        ) -> Result<VerifiedIdentity<'a>, Error> {
+            identity: &ServerIdentity<'_>,
+        ) -> Result<VerifiedIdentity, Error> {
             Ok(VerifiedIdentity::assertion(identity.identity.clone(), None))
         }
 

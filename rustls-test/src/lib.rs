@@ -1209,10 +1209,7 @@ pub struct MockServerVerifier {
 }
 
 impl ServerVerifier for MockServerVerifier {
-    fn verify_identity<'a>(
-        &self,
-        identity: &ServerIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, identity: &ServerIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         println!("verify_identity({identity:?})");
         if let Some(expected_ocsp) = &self.expected_ocsp_response {
             assert_eq!(expected_ocsp, identity.ocsp_response);
@@ -1385,10 +1382,7 @@ impl MockClientVerifier {
 }
 
 impl ClientVerifier for MockClientVerifier {
-    fn verify_identity<'a>(
-        &self,
-        identity: &ClientIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, identity: &ClientIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         (self.verified)()?;
         Ok(VerifiedIdentity::assertion(identity.identity.clone(), None))
     }

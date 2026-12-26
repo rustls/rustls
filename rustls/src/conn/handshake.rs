@@ -264,7 +264,7 @@ impl<Side: SideData> VerifyPeerIdentity<Side, Tcp> {
     /// An alert may be appended to `tls` for sending to the peer.
     pub fn continue_with(
         self,
-        verification_result: Result<VerifiedIdentity<'static>, Error>,
+        verification_result: Result<VerifiedIdentity, Error>,
         tls: &mut Vec<u8>,
     ) -> Result<Side::Handshake, Error> {
         self.partial_continue_with(verification_result, tls)?
@@ -290,7 +290,7 @@ impl<Side: SideData> VerifyPeerIdentity<Side, Quic> {
     /// Events are appended to `output`.
     pub fn continue_with(
         self,
-        verification_result: Result<VerifiedIdentity<'static>, Error>,
+        verification_result: Result<VerifiedIdentity, Error>,
         output: &mut Vec<QuicEvent>,
     ) -> Result<Side::QuicHandshake, Error> {
         Side::QuicHandshake::from_conn(
@@ -303,7 +303,7 @@ impl<Side: SideData> VerifyPeerIdentity<Side, Quic> {
 impl<Side: SideData, T: Transport> VerifyPeerIdentity<Side, T> {
     fn partial_continue_with(
         self,
-        verification_result: Result<VerifiedIdentity<'static>, Error>,
+        verification_result: Result<VerifiedIdentity, Error>,
         tls: &mut Vec<u8>,
     ) -> Result<Connection<Side, T>, Error> {
         let Self {

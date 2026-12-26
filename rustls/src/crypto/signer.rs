@@ -247,10 +247,10 @@ impl<'a> Identity<'a> {
     }
 
     pub(crate) fn from_peer(
-        mut cert_chain: Vec<CertificateDer<'a>>,
+        cert_chain: Vec<CertificateDer<'a>>,
         expected: CertificateType,
     ) -> Result<Option<Self>, Error> {
-        let mut iter = cert_chain.drain(..);
+        let mut iter = cert_chain.into_iter();
         let Some(first) = iter.next() else {
             return Ok(None);
         };
@@ -339,12 +339,6 @@ impl<'a> Codec<'a> for Identity<'a> {
                 "invalid PeerIdentity discriminant",
             )),
         }
-    }
-}
-
-impl<'a> From<VerifiedIdentity<'a>> for Identity<'a> {
-    fn from(val: VerifiedIdentity<'a>) -> Self {
-        val.into_inner()
     }
 }
 

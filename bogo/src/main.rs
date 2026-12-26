@@ -392,7 +392,7 @@ fn exec(
             }
 
             if let Some(expected) = opts.expect_peer_cert_type {
-                let identity = &sess
+                let identity = &*sess
                     .peer_identity()
                     .expect("no peer identity with -expect-peer-certificate-type")
                     .identity;
@@ -405,7 +405,7 @@ fn exec(
             }
 
             if let Some(expected) = &opts.expect_peer_rpk_sha256 {
-                let identity = &sess
+                let identity = &*sess
                     .peer_identity()
                     .expect("no peer identity with -expect-peer-rpk-sha256")
                     .identity;

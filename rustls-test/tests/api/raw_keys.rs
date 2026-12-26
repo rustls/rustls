@@ -29,7 +29,7 @@ fn successful_raw_key_connection_and_correct_peer_certificates() {
         // Test that the client peer certificate is the server's public key
         match client
             .peer_identity()
-            .map(|identity| &identity.identity)
+            .map(|identity| &*identity.identity)
         {
             Some(Identity::X509(certificates)) => {
                 assert!(certificates.intermediates.is_empty());
@@ -46,7 +46,7 @@ fn successful_raw_key_connection_and_correct_peer_certificates() {
         // Test that the server peer certificate is the client's public key
         match server
             .peer_identity()
-            .map(|identity| &identity.identity)
+            .map(|identity| &*identity.identity)
         {
             Some(Identity::X509(certificates)) => {
                 assert!(certificates.intermediates.is_empty());

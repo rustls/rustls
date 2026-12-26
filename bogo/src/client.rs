@@ -208,10 +208,7 @@ impl DummyServerAuth {
 }
 
 impl ServerVerifier for DummyServerAuth {
-    fn verify_identity<'a>(
-        &self,
-        identity: &ServerIdentity<'a, '_>,
-    ) -> Result<VerifiedIdentity<'a>, Error> {
+    fn verify_identity(&self, identity: &ServerIdentity<'_>) -> Result<VerifiedIdentity, Error> {
         check_raw_public_key(identity.identity)?;
         if !self.expect_server_names.is_empty() {
             let expect_server_name = &self.expect_server_names[self

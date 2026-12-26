@@ -90,7 +90,7 @@ pub(crate) struct CommonServerSessionValue<'a> {
     expiry_sec: u64,
     pub(crate) sni: Option<DnsName<'a>>,
     pub(crate) cipher_suite: CipherSuite,
-    pub(crate) peer_identity: Option<VerifiedIdentity<'a>>,
+    pub(crate) peer_identity: Option<VerifiedIdentity>,
     pub(crate) alpn: Option<ApplicationProtocol<'a>>,
     pub(crate) application_data: SizedPayload<'a, u16, MaybeEmpty>,
 }
@@ -99,7 +99,7 @@ impl<'a> CommonServerSessionValue<'a> {
     pub(crate) fn new(
         sni: Option<&DnsName<'a>>,
         cipher_suite: CipherSuite,
-        peer_identity: Option<VerifiedIdentity<'a>>,
+        peer_identity: Option<VerifiedIdentity>,
         alpn: Option<ApplicationProtocol<'a>>,
         application_data: Vec<u8>,
         creation_time: UnixTime,
@@ -131,9 +131,7 @@ impl<'a> CommonServerSessionValue<'a> {
             expiry_sec: self.expiry_sec,
             sni: self.sni.map(|s| s.into_owned()),
             cipher_suite: self.cipher_suite,
-            peer_identity: self
-                .peer_identity
-                .map(|i| i.into_owned()),
+            peer_identity: self.peer_identity,
             alpn: self.alpn.map(|a| a.to_owned()),
             application_data: self.application_data.into_owned(),
         }
@@ -217,7 +215,7 @@ impl Codec<'_> for CommonServerSessionValue<'_> {
             sni,
             cipher_suite: CipherSuite::read(r)?,
             peer_identity: match u8::read(r)? {
-                1 => Some(VerifiedIdentity::read(r)?.into_owned()),
+                1 => Some(VerifiedIdentity::read(r)?),
                 _ => None,
             },
             alpn: match u8::read(r)? {

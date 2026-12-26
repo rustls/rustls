@@ -173,7 +173,7 @@ impl SideData for ServerSide {
     type Handshake = ServerHandshake;
     type QuicHandshake = QuicServerHandshake;
 
-    type PeerIdentity<'a> = ClientIdentity<'static, 'a>;
+    type PeerIdentity<'a> = ClientIdentity<'a>;
 }
 
 impl SideOutput for ServerSide {
