@@ -907,16 +907,28 @@ fn test_quic_server_config_check() {
         ApiMisuse::NoQuicCompatibleCipherSuites.into()
     );
 
-    let provider = CryptoProvider {
-        tls13_cipher_suites: Cow::Owned(vec![provider::cipher_suite::TLS13_AES_256_GCM_SHA384]),
-        ..provider::DEFAULT_PROVIDER
-    };
-    assert_eq!(
-        make_server_config(kt, &provider)
-            .check_quic()
-            .unwrap_err(),
-        ApiMisuse::NoQuicInitialCipherSuite.into()
-    );
+    for quic_initial_suite in [
+        None,
+        Some(provider::cipher_suite::TLS13_AES_256_GCM_SHA384),
+        Some(TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC),
+    ] {
+        let provider = CryptoProvider {
+            quic_initial_suite,
+            ..provider::DEFAULT_TLS13_PROVIDER
+        };
+        assert_eq!(
+            make_server_config(kt, &provider)
+                .check_quic()
+                .unwrap_err(),
+            ApiMisuse::NoQuicInitialCipherSuite.into()
+        );
+        assert_eq!(
+            make_client_config(kt, &provider)
+                .check_quic()
+                .unwrap_err(),
+            ApiMisuse::NoQuicInitialCipherSuite.into()
+        );
+    }
 
     let mut server_config = make_server_config(kt, &provider::DEFAULT_TLS13_PROVIDER);
     server_config.max_early_data_size = 5;
@@ -925,6 +937,84 @@ fn test_quic_server_config_check() {
         ApiMisuse::QuicRestrictsMaxEarlyDataSize.into()
     );
 }
+
+/// The initial cipher suite comes from `CryptoProvider::quic_initial_suite`, and need not
+/// be one of the cipher suites offered in the handshake.
+#[test]
+fn test_quic_initial_suite_is_not_negotiable() {
+    let kt = KeyType::default();
+    let client_config = Arc::new(make_client_config(kt, &AES_256_ONLY_PROVIDER));
+    let server_config = Arc::new(make_server_config(kt, &AES_256_ONLY_PROVIDER));
+
+    for initial in [
+        client_config.check_quic().unwrap(),
+        server_config.check_quic().unwrap(),
+    ] {
+        assert_eq!(
+            initial.inner.common.suite,
+            CipherSuite::TLS13_AES_128_GCM_SHA256
+        );
+    }
+
+    let mut client = client_config
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, b"client params".to_vec())
+        .unwrap();
+    let mut server = Connection::new_quic(
+        server_config.clone(),
+        quic::Version::V1,
+        b"server params".to_vec(),
+    )
+    .unwrap();
+    do_quic_handshake(&mut client, &mut server);
+    for suite in [
+        client.negotiated_cipher_suite(),
+        server.negotiated_cipher_suite(),
+    ] {
+        assert_eq!(
+            suite.map(|suite| suite.suite()),
+            Some(CipherSuite::TLS13_AES_256_GCM_SHA384)
+        );
+    }
+
+    let aes_128_only = CryptoProvider {
+        tls13_cipher_suites: Cow::Owned(vec![provider::cipher_suite::TLS13_AES_128_GCM_SHA256]),
+        ..provider::DEFAULT_TLS13_PROVIDER
+    };
+
+    // The client does not offer its initial suite.
+    let mut client = client_config
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, b"client params".to_vec())
+        .unwrap();
+    let mut server = Connection::new_quic(
+        Arc::new(make_server_config(kt, &aes_128_only)),
+        quic::Version::V1,
+        b"server params".to_vec(),
+    )
+    .unwrap();
+    assert_eq!(
+        quic_transfer(&mut client, &mut server).err(),
+        Some(PeerIncompatible::NoCipherSuitesInCommon.into())
+    );
+
+    // The server does not select its initial suite.
+    let mut client = Arc::new(make_client_config(kt, &aes_128_only))
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, b"client params".to_vec())
+        .unwrap();
+    let mut server =
+        Connection::new_quic(server_config, quic::Version::V1, b"server params".to_vec()).unwrap();
+    assert_eq!(
+        quic_transfer(&mut client, &mut server).err(),
+        Some(PeerIncompatible::NoCipherSuitesInCommon.into())
+    );
+}
+
+const AES_256_ONLY_PROVIDER: CryptoProvider = CryptoProvider {
+    tls13_cipher_suites: Cow::Borrowed(&[provider::cipher_suite::TLS13_AES_256_GCM_SHA384]),
+    ..provider::DEFAULT_TLS13_PROVIDER
+};
 
 #[test]
 fn test_quic_read_deframer_failure() {

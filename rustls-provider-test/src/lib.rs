@@ -38,6 +38,7 @@ pub fn test(under_test: &CryptoProvider, reference: &CryptoProvider) -> Result<R
     let CryptoProvider {
         tls12_cipher_suites,
         tls13_cipher_suites,
+        quic_initial_suite,
         kx_groups,
         signature_verification_algorithms,
         secure_random,
@@ -62,6 +63,16 @@ pub fn test(under_test: &CryptoProvider, reference: &CryptoProvider) -> Result<R
     }
 
     for cs in tls13_cipher_suites.as_ref() {
+        tls13::test_cipher_suite(&mut r, cs)?;
+    }
+
+    // The initial suite need not be negotiable, so it may not have been
+    // covered by the loop above.
+    if let Some(cs) = quic_initial_suite
+        && !tls13_cipher_suites
+            .iter()
+            .any(|other| core::ptr::eq(*other, *cs))
+    {
         tls13::test_cipher_suite(&mut r, cs)?;
     }
 

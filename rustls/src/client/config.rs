@@ -261,8 +261,10 @@ impl ClientConfig {
 
     /// Check that this configuration can be used for QUIC connections.
     ///
-    /// QUIC requires TLS 1.3 with a QUIC-compatible `TLS13_AES_128_GCM_SHA256` cipher suite to
+    /// QUIC requires TLS 1.3 with at least one QUIC-compatible cipher suite, and a
+    /// QUIC-compatible `TLS13_AES_128_GCM_SHA256` in [`CryptoProvider::quic_initial_suite`] to
     /// protect initial packets (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>).
+    /// The latter is returned on success.
     ///
     /// These are the same checks made when creating a QUIC client connection.
     pub fn check_quic(&self) -> Result<quic::Suite, Error> {

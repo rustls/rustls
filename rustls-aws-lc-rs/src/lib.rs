@@ -104,6 +104,7 @@ pub const DEFAULT_FIPS_PROVIDER: CryptoProvider = DEFAULT_PROVIDER;
 pub const DEFAULT_PROVIDER: CryptoProvider = CryptoProvider {
     tls12_cipher_suites: Cow::Borrowed(DEFAULT_TLS12_CIPHER_SUITES),
     tls13_cipher_suites: Cow::Borrowed(DEFAULT_TLS13_CIPHER_SUITES),
+    quic_initial_suite: Some(cipher_suite::TLS13_AES_128_GCM_SHA256),
     kx_groups: Cow::Borrowed(DEFAULT_KX_GROUPS),
     signature_verification_algorithms: SUPPORTED_SIG_ALGS,
     secure_random: &AwsLcRs,
