@@ -67,6 +67,10 @@ use crate::{DistinguishedName, DynHasher, KeyLog, compress, quic};
 pub struct ClientConfig {
     /// Which ALPN protocols we include in our client hello.
     /// If empty, no ALPN extension is sent.
+    ///
+    /// Each protocol name must be between 1 and 255 bytes, and the encoded list
+    /// must not exceed 4096 bytes. Violations are reported as errors when
+    /// initializing a connection.
     pub alpn_protocols: Vec<ApplicationProtocol<'static>>,
 
     /// What requirements to place on the server's ALPN choice.

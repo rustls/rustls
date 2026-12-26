@@ -27,7 +27,7 @@ use crate::crypto::{
 use crate::enums::{
     ApplicationProtocol, CertificateType, ContentType, HandshakeType, ProtocolVersion,
 };
-use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
+use crate::error::{ApiMisuse, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::msgs::{
     CertificateChain, CertificateRequestExtensions, CertificateRequestPayloadTls13,
     ChangeCipherSpecPayload, ClientHelloPayload, Codec, Compression, ECCurveType, EcParameters,
@@ -1906,4 +1906,80 @@ fn process(input: &mut VecInput, conn: &mut Connection<ClientSide, Tcp>) -> Resu
     conn.read_tls(input, &mut Vec::new())
         .handle_all(&mut Vec::new())?;
     Ok(())
+}
+
+fn base_client_config() -> ClientConfig {
+    ClientConfig::builder(Arc::new(TEST_PROVIDER.clone()))
+        .with_root_certificates(roots())
+        .with_no_client_auth()
+        .unwrap()
+}
+
+fn make_alpn_list_of_encoded_len(mut target_list_len: usize) -> Vec<ApplicationProtocol<'static>> {
+    let mut protos = Vec::new();
+    while target_list_len > 256 {
+        let name_len = (target_list_len - 3).min(255);
+        protos.push(ApplicationProtocol::from(vec![b'p'; name_len]));
+        target_list_len -= name_len + 1;
+    }
+    assert!(target_list_len >= 2);
+    protos.push(ApplicationProtocol::from(vec![b'q'; target_list_len - 1]));
+    protos
+}
+
+#[test]
+fn rejects_invalid_alpn_protocol_lengths() {
+    let mut config = base_client_config();
+    config.alpn_protocols = vec![ApplicationProtocol::from(Vec::new())];
+    assert_eq!(
+        client_hello_sent_for_config(config).unwrap_err(),
+        Error::ApiMisuse(ApiMisuse::InvalidAlpnProtocol)
+    );
+
+    let mut config = base_client_config();
+    config.alpn_protocols = vec![ApplicationProtocol::from(vec![b'a'; 256])];
+    assert_eq!(
+        client_hello_sent_for_config(config).unwrap_err(),
+        Error::ApiMisuse(ApiMisuse::InvalidAlpnProtocol)
+    );
+
+    let mut config = base_client_config();
+    config.alpn_protocols = vec![ApplicationProtocol::from(vec![b'a'; 255])];
+    assert!(client_hello_sent_for_config(config).is_ok());
+}
+
+#[test]
+fn alpn_list_boundary_at_max_len() {
+    let mut exact_config = base_client_config();
+    exact_config.alpn_protocols = make_alpn_list_of_encoded_len(super::hs::ALPN_LIST_MAX_LEN);
+    assert!(client_hello_sent_for_config(exact_config).is_ok());
+
+    let mut over_config = base_client_config();
+    over_config.alpn_protocols = make_alpn_list_of_encoded_len(super::hs::ALPN_LIST_MAX_LEN + 1);
+    assert_eq!(
+        client_hello_sent_for_config(over_config).unwrap_err(),
+        Error::ApiMisuse(ApiMisuse::AlpnProtocolListTooLong)
+    );
+}
+
+#[test]
+fn rejects_many_alpn_protocols_from_issue_3544() {
+    let mut protocols = vec![ApplicationProtocol::from(b"h3".to_vec())];
+    protocols.extend(
+        core::iter::repeat_with(|| ApplicationProtocol::from(b"fake_protocol".to_vec())).take(4579),
+    );
+
+    let mut config = base_client_config();
+    config.alpn_protocols = protocols.clone();
+    assert_eq!(
+        client_hello_sent_for_config(config).unwrap_err(),
+        Error::ApiMisuse(ApiMisuse::AlpnProtocolListTooLong)
+    );
+
+    let err = Arc::new(base_client_config())
+        .connect(ServerName::try_from("localhost").unwrap())
+        .with_alpn(protocols)
+        .build(&mut Vec::new())
+        .unwrap_err();
+    assert_eq!(err, Error::ApiMisuse(ApiMisuse::AlpnProtocolListTooLong));
 }

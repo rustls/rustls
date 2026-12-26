@@ -1828,6 +1828,12 @@ pub enum ApiMisuse {
 
     /// Secret extraction attempted while send data was pending.
     KernelConnectionWithPendingSendData,
+
+    /// An ALPN protocol name was empty or exceeded the 255 byte RFC 7301 limit.
+    InvalidAlpnProtocol,
+
+    /// The encoded ALPN protocol list exceeded the maximum allowed length (4096 bytes).
+    AlpnProtocolListTooLong,
 }
 
 impl fmt::Display for ApiMisuse {
