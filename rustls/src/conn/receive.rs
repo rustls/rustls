@@ -835,6 +835,7 @@ impl Default for TemperCounters {
 
 pub(crate) struct TrafficTemperCounters {
     allowed_consecutive_handshake_messages: u8,
+    extra_tickets: u8,
 }
 
 impl TrafficTemperCounters {
@@ -852,15 +853,33 @@ impl TrafficTemperCounters {
         self.allowed_consecutive_handshake_messages = Self::MAX_CONSECUTIVE_HANDSHAKE_MESSAGES;
     }
 
+    pub(crate) fn with_ticket_request(requested: u8) -> Self {
+        Self {
+            extra_tickets: requested.saturating_sub(Self::MAX_CONSECUTIVE_HANDSHAKE_MESSAGES),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn received_ticket(&mut self) -> Result<(), Error> {
+        // Only tickets can use the additional allowance. The request is
+        // made once per handshake, so application data never replenishes it.
+        if self.extra_tickets > 0 {
+            self.extra_tickets -= 1;
+            return Ok(());
+        }
+        self.received_handshake_message()
+    }
+
     // cf. BoringSSL `kMaxKeyUpdates`
     // <https://github.com/google/boringssl/blob/dec5989b793c56ad4dd32173bd2d8595ca78b398/ssl/tls13_both.cc#L35-L38>
-    const MAX_CONSECUTIVE_HANDSHAKE_MESSAGES: u8 = 32;
+    pub(crate) const MAX_CONSECUTIVE_HANDSHAKE_MESSAGES: u8 = 32;
 }
 
 impl Default for TrafficTemperCounters {
     fn default() -> Self {
         Self {
             allowed_consecutive_handshake_messages: Self::MAX_CONSECUTIVE_HANDSHAKE_MESSAGES,
+            extra_tickets: 0,
         }
     }
 }
@@ -1162,6 +1181,31 @@ mod tests {
     use alloc::format;
 
     use super::*;
+
+    #[test]
+    fn ticket_request_only_extends_the_ticket_allowance_once() {
+        let mut counters = TrafficTemperCounters::with_ticket_request(40);
+        for _ in 0..32 {
+            counters
+                .received_handshake_message()
+                .unwrap();
+        }
+        assert!(
+            counters
+                .received_handshake_message()
+                .is_err()
+        );
+        for _ in 0..8 {
+            counters.received_ticket().unwrap();
+        }
+        assert!(counters.received_ticket().is_err());
+
+        counters.received_app_data();
+        for _ in 0..32 {
+            counters.received_ticket().unwrap();
+        }
+        assert!(counters.received_ticket().is_err());
+    }
 
     #[test]
     fn test_has_decrypted() {

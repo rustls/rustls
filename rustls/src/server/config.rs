@@ -11,6 +11,7 @@ use pki_types::{DnsName, FipsStatus, UnixTime};
 use super::{STATEFUL_SESSION_LIFETIME, ServerSessionKey, handy};
 use crate::builder::{ConfigBuilder, WantsVerifier};
 use crate::common_state::Protocol;
+use crate::conn::TrafficTemperCounters;
 #[cfg(doc)]
 use crate::crypto;
 use crate::crypto::kx::{NamedGroup, SupportedKxGroup};
@@ -345,6 +346,7 @@ impl ServerConfig {
 #[derive(Clone, Copy, Debug)]
 pub struct Tls13Tickets {
     /// Tickets sent when the client does not request a specific number.
+    /// Over TCP, rustls sends at most 32 unsolicited tickets.
     pub default: usize,
 
     /// Upper bound on the number of tickets sent.
@@ -352,9 +354,19 @@ pub struct Tls13Tickets {
 }
 
 impl Tls13Tickets {
-    pub(super) fn resolve(&self, requested: Option<&ClientTicketRequest>, resuming: bool) -> usize {
+    pub(super) fn resolve(
+        &self,
+        requested: Option<&ClientTicketRequest>,
+        resuming: bool,
+        protocol: Protocol,
+    ) -> usize {
         let Some(req) = requested else {
-            return self.default;
+            // Stay within a rustls TCP client's unsolicited message limit.
+            let limit = TrafficTemperCounters::MAX_CONSECUTIVE_HANDSHAKE_MESSAGES;
+            return match protocol {
+                Protocol::Tcp => self.default.min(usize::from(limit)),
+                Protocol::Quic(_) => self.default,
+            };
         };
 
         Ord::min(

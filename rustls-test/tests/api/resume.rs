@@ -1215,6 +1215,43 @@ fn tls13_ticket_request_new_vs_resumed() {
 }
 
 #[test]
+fn tls13_ticket_request_above_handshake_flood_limit() {
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let mut server_config = make_server_config(KeyType::default(), &provider);
+    server_config.send_tls13_tickets = Tls13Tickets {
+        default: 33,
+        max: 255,
+    };
+    let server_config = Arc::new(server_config);
+
+    for (request, full, resumed) in [
+        (None, 32, 32),
+        (
+            Some(TicketRequest {
+                new_session_count: 40,
+                resumption_count: 255,
+            }),
+            40,
+            255,
+        ),
+    ] {
+        let mut client_config = make_client_config(KeyType::default(), &provider);
+        client_config.send_ticket_request = request;
+        let client_config = Arc::new(client_config);
+        for (kind, count) in [
+            (HandshakeKind::Full, full),
+            (HandshakeKind::Resumed, resumed),
+        ] {
+            let (mut client, mut server, mut buf) =
+                make_pair_for_arc_configs(&client_config, &server_config);
+            buf.handshake(&mut client, &mut server);
+            assert_eq!(client.handshake_kind(), Some(kind));
+            assert_eq!(client.tls13_tickets_received(), count);
+        }
+    }
+}
+
+#[test]
 fn tls13_ticket_request_zero_means_no_tickets() {
     let provider = provider::DEFAULT_TLS13_PROVIDER;
     let shared_storage = Arc::new(ClientStorage::new());
