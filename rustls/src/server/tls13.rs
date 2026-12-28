@@ -13,9 +13,7 @@ use super::{CommonServerSessionValue, ServerSessionKey, ServerSessionValue};
 use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
-use crate::conn::{
-    ConnectionRandoms, DataKind, Input, State, TrafficTemperCounters, VerifySidePeerIdentity,
-};
+use crate::conn::{ConnectionRandoms, DataKind, Input, State, VerifySidePeerIdentity};
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::NamedGroup;
 use crate::crypto::{Identity, rand};
@@ -1686,7 +1684,6 @@ impl State<ServerSide> for ExpectFinished {
             true => Box::new(ExpectQuicTraffic { _fin_verified: fin }).into(),
             false => Box::new(ExpectTraffic {
                 config: self.hs.config,
-                counters: TrafficTemperCounters::default(),
                 key_schedule_recv,
                 _fin_verified: fin,
             })
@@ -1715,7 +1712,6 @@ struct HandshakeState {
 pub(super) struct ExpectTraffic {
     config: Arc<ServerConfig>,
     key_schedule_recv: KeyScheduleTrafficReceive,
-    counters: TrafficTemperCounters,
     _fin_verified: FinishedMessageVerified,
 }
 
@@ -1755,14 +1751,19 @@ impl State<ServerSide> for ExpectTraffic {
     ) -> Result<ServerState, Error> {
         match input.message.payload {
             MessagePayload::ApplicationData(payload) => {
-                self.counters.received_app_data();
+                output
+                    .receive()
+                    .traffic_temper_counters
+                    .received_app_data();
                 output.received_plaintext(DataKind::Traffic(payload));
             }
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::KeyUpdate(key_update)),
                 ..
             } => {
-                self.counters
+                output
+                    .receive()
+                    .traffic_temper_counters
                     .received_handshake_message()?;
                 self.handle_key_update(input, output, &key_update)?
             }

@@ -28,9 +28,7 @@ pub use handshake::{Accepted, Tcp, Transport, VerifyPeerIdentity};
 pub(crate) use handshake::{ClientNext, Processed, ServerNext, sealed};
 
 mod receive;
-pub(crate) use receive::{
-    DataKind, Input, MessageIter, MessageIterMode, ReceivePath, TrafficTemperCounters,
-};
+pub(crate) use receive::{DataKind, Input, MessageIter, MessageIterMode, ReceivePath};
 pub use receive::{SliceInput, TlsInputBuffer, VecInput};
 
 mod send;

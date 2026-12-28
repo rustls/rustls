@@ -21,9 +21,7 @@ use crate::common_state::{
     EarlyDataEvent, Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Protocol, Side,
 };
 use crate::conn::kernel::KernelState;
-use crate::conn::{
-    ConnectionRandoms, DataKind, Input, State, TrafficTemperCounters, VerifySidePeerIdentity,
-};
+use crate::conn::{ConnectionRandoms, DataKind, Input, State, VerifySidePeerIdentity};
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::hash::Hash;
 use crate::crypto::kx::{
@@ -1631,7 +1629,6 @@ impl State<ClientSide> for ExpectFinished {
             session_input: st.session_input,
             key_schedule_recv,
             resumption,
-            counters: TrafficTemperCounters::default(),
             _cert_verified,
             _sig_verified: st.sig_verified,
             _fin_verified: fin,
@@ -1671,7 +1668,6 @@ pub(super) struct ExpectTraffic {
     session_input: Tls13ClientSessionInput,
     key_schedule_recv: KeyScheduleTrafficReceive,
     resumption: KeyScheduleResumption,
-    counters: TrafficTemperCounters,
     _cert_verified: PeerVerified,
     _sig_verified: HandshakeSignatureValid,
     _fin_verified: FinishedMessageVerified,
@@ -1760,14 +1756,19 @@ impl State<ClientSide> for ExpectTraffic {
     ) -> Result<ClientState, Error> {
         match input.message.payload {
             MessagePayload::ApplicationData(payload) => {
-                self.counters.received_app_data();
+                output
+                    .receive()
+                    .traffic_temper_counters
+                    .received_app_data();
                 output.received_plaintext(DataKind::Traffic(payload));
             }
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::NewSessionTicketTls13(new_ticket)),
                 ..
             } => {
-                self.counters
+                output
+                    .receive()
+                    .traffic_temper_counters
                     .received_handshake_message()?;
                 self.handle_new_ticket_tls13(output, &new_ticket)?
             }
@@ -1775,7 +1776,9 @@ impl State<ClientSide> for ExpectTraffic {
                 parsed: HandshakeMessagePayload(HandshakePayload::KeyUpdate(key_update)),
                 ..
             } => {
-                self.counters
+                output
+                    .receive()
+                    .traffic_temper_counters
                     .received_handshake_message()?;
                 self.handle_key_update(input, output, &key_update)?
             }

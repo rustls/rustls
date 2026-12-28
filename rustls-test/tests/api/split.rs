@@ -14,7 +14,7 @@ use rustls::server::ServerSide;
 use rustls::split::{ReceiveTraffic, ReceiveTrafficState, SplitConnection};
 use rustls::{Error, SideData, SliceInput};
 use rustls_test::{
-    KeyType, make_client_config, make_pair, make_pair_for_configs, make_server_config,
+    KeyType, make_client_config, make_pair, make_pair_for_configs, make_server_config, transfer,
 };
 
 #[test]
@@ -467,6 +467,78 @@ fn split_server_with_queued_key_update() -> SplitConnection<ServerSide> {
         outputs: server_outputs,
         side_outputs,
     }
+}
+
+#[test]
+fn split_fragmented_post_handshake_message() {
+    let provider = &super::provider::DEFAULT_PROVIDER;
+    let client_config = make_client_config(KeyType::default(), provider);
+    let mut server_config = make_server_config(KeyType::default(), provider);
+    server_config.max_fragment_size = Some(32);
+
+    let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
+    while client.is_handshaking() {
+        transfer(&mut buf.client_output, &mut buf.server_input);
+        server
+            .read_tls(&mut buf.server_input, &mut buf.server_output)
+            .handle_all(&mut Vec::new())
+            .unwrap();
+        transfer(&mut buf.server_output, &mut buf.client_input);
+        client
+            .read_tls(&mut buf.client_input, &mut buf.client_output)
+            .handle_all(&mut Vec::new())
+            .unwrap();
+    }
+    // Deliver client Finished to server so it emits fragmented NewSessionTickets
+    // into `buf.server_output` without feeding them to `client` yet.
+    transfer(&mut buf.client_output, &mut buf.server_input);
+    server
+        .read_tls(&mut buf.server_input, &mut buf.server_output)
+        .handle_all(&mut Vec::new())
+        .unwrap();
+    let tickets = buf.server_output;
+    assert!(tickets.len() > 64);
+
+    let SplitConnection {
+        receive: mut client_recv,
+        ..
+    } = client.split().unwrap();
+    let SplitConnection {
+        send: mut server_send,
+        ..
+    } = server.split().unwrap();
+
+    // Feed the fragmented NewSessionTicket records one TLS record at a time into
+    // a single growing buffer so the second read enters ReceiveTraffic::read with
+    // an active deframer.
+    let mut pending = Vec::new();
+    let mut offset = 0;
+    while offset < tickets.len() {
+        let record_len = 5 + usize::from(u16::from_be_bytes([
+            tickets[offset + 3],
+            tickets[offset + 4],
+        ]));
+        pending.extend_from_slice(&tickets[offset..offset + record_len]);
+        offset += record_len;
+        let (rest, next_recv) = check_receive(client_recv, pending, ExpectReadMore);
+        pending = rest;
+        client_recv = next_recv.unwrap();
+    }
+    assert!(pending.is_empty());
+
+    let mut flight = Vec::new();
+    server_send
+        .write(b"ok".as_slice().into(), &mut flight)
+        .unwrap();
+    check_receive_all(
+        client_recv,
+        flight,
+        ExpectData {
+            expected: b"ok",
+            then: ExpectReadMore,
+        },
+    )
+    .unwrap();
 }
 
 #[track_caller]
