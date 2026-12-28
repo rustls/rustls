@@ -6335,6 +6335,102 @@ mod test_quic {
     }
 
     #[test]
+    fn test_quic_server_requires_params_for_negotiated_version() {
+        let provider = provider::default_provider();
+        let server_config = Arc::new(make_server_config_with_versions(
+            KeyType::Ed25519,
+            &[&rustls::version::TLS13],
+            &provider,
+        ));
+
+        for (version, extension) in [
+            (
+                quic::Version::V1,
+                encoding::Extension::new_quic_transport_params_draft(b"client params"),
+            ),
+            (
+                quic::Version::V2,
+                encoding::Extension::new_quic_transport_params_draft(b"client params"),
+            ),
+            (
+                quic::Version::V1Draft,
+                encoding::Extension::new_quic_transport_params(b"client params"),
+            ),
+        ] {
+            let mut server = quic::ServerConnection::new(
+                server_config.clone(),
+                version,
+                b"server params".to_vec(),
+            )
+            .unwrap();
+            let buf = encoding::basic_client_hello(vec![extension]);
+            assert_eq!(
+                server
+                    .read_hs_in_space(buf.as_slice(), Space::Initial)
+                    .err(),
+                Some(Error::PeerMisbehaved(
+                    PeerMisbehaved::MissingQuicTransportParameters
+                )),
+                "{version:?}"
+            );
+            assert_eq!(server.alert(), Some(AlertDescription::MissingExtension));
+        }
+    }
+
+    #[test]
+    fn test_quic_handshake_uses_params_for_negotiated_version() {
+        for version in [quic::Version::V1Draft, quic::Version::V1, quic::Version::V2] {
+            let provider = provider::default_provider();
+            let client_config = Arc::new(make_client_config_with_versions(
+                KeyType::Ed25519,
+                &[&rustls::version::TLS13],
+                &provider,
+            ));
+            let server_config = Arc::new(make_server_config_with_versions(
+                KeyType::Ed25519,
+                &[&rustls::version::TLS13],
+                &provider,
+            ));
+            let mut client = quic::ClientConnection::new(
+                client_config,
+                version,
+                server_name("localhost"),
+                b"client params".to_vec(),
+            )
+            .unwrap();
+            let mut server =
+                quic::ServerConnection::new(server_config, version, b"server params".to_vec())
+                    .unwrap();
+
+            step(&mut client, &mut server).unwrap();
+            step(&mut server, &mut client)
+                .unwrap()
+                .unwrap();
+            step(&mut client, &mut server)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                server.quic_transport_parameters(),
+                Some(&b"client params"[..]),
+                "{version:?}"
+            );
+            step(&mut server, &mut client)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                client.quic_transport_parameters(),
+                Some(&b"server params"[..]),
+                "{version:?}"
+            );
+            step(&mut client, &mut server)
+                .unwrap()
+                .unwrap();
+            assert!(!client.is_handshaking(), "{version:?}");
+            assert!(!server.is_handshaking(), "{version:?}");
+        }
+    }
+
+    #[test]
     fn test_quic_server_no_tls12() {
         let provider = provider::default_provider();
         let mut server_config = make_server_config_with_versions(

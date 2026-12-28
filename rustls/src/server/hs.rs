@@ -136,12 +136,14 @@ impl ExtensionProcessing {
                 ));
             }
 
-            let transport_params = hello
-                .transport_parameters
-                .as_ref()
-                .or(hello
+            let transport_params = match cx.common.quic.version {
+                crate::quic::Version::V1Draft => hello
                     .transport_parameters_draft
-                    .as_ref());
+                    .as_ref(),
+                crate::quic::Version::V1 | crate::quic::Version::V2 => {
+                    hello.transport_parameters.as_ref()
+                }
+            };
             match transport_params {
                 Some(params) => cx.common.quic.params = Some(params.to_owned().into_vec()),
                 None => {

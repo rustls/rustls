@@ -615,11 +615,13 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
 
         // QUIC transport parameters
         if cx.common.is_quic() {
-            match exts
-                .transport_parameters
-                .as_ref()
-                .or(exts.transport_parameters_draft.as_ref())
-            {
+            let transport_params = match cx.common.quic.version {
+                crate::quic::Version::V1Draft => exts.transport_parameters_draft.as_ref(),
+                crate::quic::Version::V1 | crate::quic::Version::V2 => {
+                    exts.transport_parameters.as_ref()
+                }
+            };
+            match transport_params {
                 Some(params) => cx.common.quic.params = Some(params.clone().into_vec()),
                 None => {
                     return Err(cx
