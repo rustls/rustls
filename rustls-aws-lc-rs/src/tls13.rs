@@ -5,7 +5,7 @@ use aws_lc_rs::hkdf::KeyType;
 use aws_lc_rs::{aead, hkdf, hmac};
 use pki_types::FipsStatus;
 use rustls::crypto::cipher::{
-    AeadKey, InboundOpaque, Iv, Nonce, OutboundPlain, Record, RecordDecrypter, RecordEncrypter,
+    AeadKey, InboundOpaque, Iv, NONCE_LEN, OutboundPlain, Record, RecordDecrypter, RecordEncrypter,
     Tls13AeadAlgorithm, UnsupportedOperationError, encode_record_header, make_tls13_aad,
 };
 use rustls::crypto::tls13::{Hkdf, HkdfExpander, OkmBlock, OutputLengthError};
@@ -14,6 +14,8 @@ use rustls::enums::ContentType;
 use rustls::error::Error;
 use rustls::version::TLS13_VERSION;
 use rustls::{CipherSuiteCommon, ConnectionTrafficSecrets, Tls13CipherSuite};
+
+use super::{make_nonce, single_chunk};
 
 /// The TLS1.3 cipher suite configuration that an application should use by default.
 ///
@@ -98,18 +100,20 @@ struct Chacha20Poly1305Aead(AeadAlgorithm);
 
 impl Tls13AeadAlgorithm for Chacha20Poly1305Aead {
     fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn RecordEncrypter> {
-        // safety: the caller arranges that `key` is `key_len()` in bytes, so this unwrap is safe.
+        // safety: the caller arranges that `key` is `key_len()` in bytes and `iv` is
+        // `iv_len()` (`NONCE_LEN`) in bytes, so these unwraps are safe.
         Box::new(AeadRecordEncrypter {
             enc_key: aead::LessSafeKey::new(aead::UnboundKey::new(self.0.0, key.as_ref()).unwrap()),
-            iv,
+            iv: fixed_iv(iv),
         })
     }
 
     fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn RecordDecrypter> {
-        // safety: the caller arranges that `key` is `key_len()` in bytes, so this unwrap is safe.
+        // safety: the caller arranges that `key` is `key_len()` in bytes and `iv` is
+        // `iv_len()` (`NONCE_LEN`) in bytes, so these unwraps are safe.
         Box::new(AeadRecordDecrypter {
             dec_key: aead::LessSafeKey::new(aead::UnboundKey::new(self.0.0, key.as_ref()).unwrap()),
-            iv,
+            iv: fixed_iv(iv),
         })
     }
 
@@ -193,7 +197,8 @@ impl AeadAlgorithm {
     // using aead::TlsRecordSealingKey
     fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn RecordEncrypter> {
         // safety:
-        // - the caller arranges that `key` is `key_len()` in bytes, so this unwrap is safe.
+        // - the caller arranges that `key` is `key_len()` in bytes and `iv` is
+        //   `iv_len()` (`NONCE_LEN`) in bytes, so these unwraps are safe.
         // - this function should only be used for `Algorithm::AES_128_GCM` or `Algorithm::AES_256_GCM`
         Box::new(GcmRecordEncrypter {
             enc_key: aead::TlsRecordSealingKey::new(
@@ -202,14 +207,15 @@ impl AeadAlgorithm {
                 key.as_ref(),
             )
             .unwrap(),
-            iv,
+            iv: fixed_iv(iv),
         })
     }
 
     // using aead::TlsRecordOpeningKey
     fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn RecordDecrypter> {
         // safety:
-        // - the caller arranges that `key` is `key_len()` in bytes, so this unwrap is safe.
+        // - the caller arranges that `key` is `key_len()` in bytes and `iv` is
+        //   `iv_len()` (`NONCE_LEN`) in bytes, so these unwraps are safe.
         // - this function should only be used for `Algorithm::AES_128_GCM` or `Algorithm::AES_256_GCM`
         Box::new(GcmRecordDecrypter {
             dec_key: aead::TlsRecordOpeningKey::new(
@@ -218,7 +224,7 @@ impl AeadAlgorithm {
                 key.as_ref(),
             )
             .unwrap(),
-            iv,
+            iv: fixed_iv(iv),
         })
     }
 
@@ -227,14 +233,20 @@ impl AeadAlgorithm {
     }
 }
 
+fn fixed_iv(iv: Iv) -> [u8; NONCE_LEN] {
+    iv.as_ref()
+        .try_into()
+        .expect("IV length validated by iv_len")
+}
+
 struct AeadRecordEncrypter {
     enc_key: aead::LessSafeKey,
-    iv: Iv,
+    iv: [u8; NONCE_LEN],
 }
 
 struct AeadRecordDecrypter {
     dec_key: aead::LessSafeKey,
-    iv: Iv,
+    iv: [u8; NONCE_LEN],
 }
 
 impl RecordEncrypter for AeadRecordEncrypter {
@@ -244,10 +256,15 @@ impl RecordEncrypter for AeadRecordEncrypter {
         seq: u64,
         out: &mut Vec<u8>,
     ) -> Result<(), Error> {
-        let total_len = self.encrypted_payload_len(msg.payload.len());
+        let single_chunk = single_chunk(&msg.payload);
+        let payload_len = match single_chunk {
+            Some(plain) => plain.len(),
+            None => msg.payload.len(),
+        };
+        let total_len = self.encrypted_payload_len(payload_len);
 
         let typ = ContentType::ApplicationData;
-        let nonce = aead::Nonce::assume_unique_for_key(Nonce::new(&self.iv, seq).to_array()?);
+        let nonce = make_nonce(&self.iv, seq);
         let aad = aead::Aad::from(make_tls13_aad(typ, msg.version.encode(), total_len));
 
         let header = encode_record_header(typ, msg.version, total_len as u16);
@@ -255,7 +272,7 @@ impl RecordEncrypter for AeadRecordEncrypter {
         out.extend_from_slice(&header);
         let start = out.len();
 
-        match msg.payload.single_chunk() {
+        match single_chunk {
             // Contiguous plaintext is sealed out-of-place, straight from the borrowed
             // input, appending onto `out`, and the inner content type byte is specified
             // as `extra_in`.
@@ -297,7 +314,7 @@ impl RecordDecrypter for AeadRecordDecrypter {
             return Err(Error::DecryptError);
         }
 
-        let nonce = aead::Nonce::assume_unique_for_key(Nonce::new(&self.iv, seq).to_array()?);
+        let nonce = make_nonce(&self.iv, seq);
         let aad = aead::Aad::from(make_tls13_aad(
             record.typ,
             record.version.version(),
@@ -316,7 +333,7 @@ impl RecordDecrypter for AeadRecordDecrypter {
 
 struct GcmRecordEncrypter {
     enc_key: aead::TlsRecordSealingKey,
-    iv: Iv,
+    iv: [u8; NONCE_LEN],
 }
 
 impl RecordEncrypter for GcmRecordEncrypter {
@@ -326,10 +343,15 @@ impl RecordEncrypter for GcmRecordEncrypter {
         seq: u64,
         out: &mut Vec<u8>,
     ) -> Result<(), Error> {
-        let total_len = self.encrypted_payload_len(msg.payload.len());
+        let single_chunk = single_chunk(&msg.payload);
+        let payload_len = match single_chunk {
+            Some(plain) => plain.len(),
+            None => msg.payload.len(),
+        };
+        let total_len = self.encrypted_payload_len(payload_len);
 
         let typ = ContentType::ApplicationData;
-        let nonce = aead::Nonce::assume_unique_for_key(Nonce::new(&self.iv, seq).to_array()?);
+        let nonce = make_nonce(&self.iv, seq);
         let aad = aead::Aad::from(make_tls13_aad(typ, msg.version.encode(), total_len));
 
         let header = encode_record_header(typ, msg.version, total_len as u16);
@@ -337,7 +359,7 @@ impl RecordEncrypter for GcmRecordEncrypter {
         out.extend_from_slice(&header);
         let start = out.len();
 
-        match msg.payload.single_chunk() {
+        match single_chunk {
             // Contiguous plaintext is sealed out-of-place, straight from the borrowed
             // input, appending onto `out`, and the inner content type byte is specified
             // as `extra_in`.
@@ -370,7 +392,7 @@ impl RecordEncrypter for GcmRecordEncrypter {
 
 struct GcmRecordDecrypter {
     dec_key: aead::TlsRecordOpeningKey,
-    iv: Iv,
+    iv: [u8; NONCE_LEN],
 }
 
 impl RecordDecrypter for GcmRecordDecrypter {
@@ -384,7 +406,7 @@ impl RecordDecrypter for GcmRecordDecrypter {
             return Err(Error::DecryptError);
         }
 
-        let nonce = aead::Nonce::assume_unique_for_key(Nonce::new(&self.iv, seq).to_array()?);
+        let nonce = make_nonce(&self.iv, seq);
         let aad = aead::Aad::from(make_tls13_aad(
             record.typ,
             record.version.version(),
