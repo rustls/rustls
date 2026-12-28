@@ -79,6 +79,47 @@ impl<'a, 'm, 's, Side: SideData> MessageIter<'a, 'm, Side, SendAdapter<'s>> {
 
 impl<'a, 'm, Side: SideData, Send: SendOutput + 'a> MessageIter<'a, 'm, Side, Send> {
     pub(crate) fn next(&mut self, early_only: bool) -> Option<Result<UnborrowedPayload, Error>> {
+        // Post-handshake fast path for decrypted ApplicationData: avoids moving
+        // `self.state` out and back, constructing `Message`/`Input`, and dynamic
+        // dispatch through `State::handle`.
+        if !early_only
+            && matches!(self.mode, MessageIterMode::All)
+            && self.output.quic.is_none()
+            && self.state.is_ok()
+            && self.recv.can_fast_path_app_data()
+        {
+            let buffer = self.input.slice_mut();
+            let locator = Locator::new(buffer);
+            match self.recv.deframe(buffer) {
+                Ok(Some(Decrypted {
+                    plaintext,
+                    want_close_before_decrypt: false,
+                })) if plaintext.typ == ContentType::ApplicationData => {
+                    self.recv
+                        .traffic_temper_counters
+                        .received_app_data();
+                    return Some(Ok(UnborrowedPayload::Unborrowed(
+                        locator.locate(plaintext.payload),
+                    )));
+                }
+                Ok(None) => return None,
+                Ok(Some(decrypted)) => {
+                    let prefetched = UnborrowedDecrypted::unborrow(&locator, decrypted);
+                    return self.next_slow(early_only, Some(Ok(prefetched)));
+                }
+                Err(error) => return self.next_slow(early_only, Some(Err(error))),
+            }
+        }
+
+        self.next_slow(early_only, None)
+    }
+
+    #[cold]
+    pub(super) fn next_slow(
+        &mut self,
+        early_only: bool,
+        mut prefetched: Option<Result<UnborrowedDecrypted, Error>>,
+    ) -> Option<Result<UnborrowedPayload, Error>> {
         let mut st = match mem::replace(self.state, Err(Error::HandshakeNotComplete)) {
             Ok(state) => state,
             Err(e) => {
@@ -91,7 +132,16 @@ impl<'a, 'm, Side: SideData, Send: SendOutput + 'a> MessageIter<'a, 'm, Side, Se
         while st.wants_input() {
             let buffer = self.input.slice_mut();
             let locator = Locator::new(buffer);
-            let res = self.recv.deframe(buffer);
+            let res = match prefetched.take() {
+                Some(Ok(unborrowed)) => Ok(Some(Decrypted {
+                    plaintext: unborrowed
+                        .plaintext
+                        .reborrow(&Delocator::new(buffer)),
+                    want_close_before_decrypt: unborrowed.want_close_before_decrypt,
+                })),
+                Some(Err(e)) => Err(e),
+                None => self.recv.deframe(buffer),
+            };
 
             let mut output = CaptureAppData {
                 recv: self.recv,
@@ -230,6 +280,7 @@ pub(crate) struct ReceivePath {
     /// If the peer has signaled end of stream.
     pub(crate) has_received_close_notify: bool,
     temper_counters: TemperCounters,
+    pub(crate) traffic_temper_counters: TrafficTemperCounters,
     pub(crate) negotiated_version: Option<ProtocolVersion>,
     pub(crate) deframer: Deframer,
 
@@ -248,6 +299,7 @@ impl ReceivePath {
             may_receive_application_data: false,
             has_received_close_notify: false,
             temper_counters: TemperCounters::default(),
+            traffic_temper_counters: TrafficTemperCounters::default(),
             negotiated_version: None,
             deframer: Deframer::default(),
             seen_consecutive_empty_fragments: 0,
@@ -255,8 +307,19 @@ impl ReceivePath {
         }
     }
 
+    /// Whether incoming records can take the post-handshake `ApplicationData` fast path.
+    #[inline]
+    pub(super) fn can_fast_path_app_data(&self) -> bool {
+        self.may_receive_application_data
+            && !self.has_received_close_notify
+            && !self.deframer.is_active()
+    }
+
     /// Pull a potentially coalesced record out of the deframer.
-    fn deframe<'b>(&mut self, buffer: &'b mut [u8]) -> Result<Option<Decrypted<'b>>, Error> {
+    pub(super) fn deframe<'b>(
+        &mut self,
+        buffer: &'b mut [u8],
+    ) -> Result<Option<Decrypted<'b>>, Error> {
         let locator = Locator::new(buffer);
 
         let mut want_close_before_decrypt = false;
@@ -878,6 +941,21 @@ impl Input<'_> {
     pub(crate) fn check_aligned_handshake(&self) -> Result<HandshakeAlignedProof, Error> {
         self.aligned_handshake
             .ok_or_else(|| PeerMisbehaved::KeyEpochWithPendingFragment.into())
+    }
+}
+
+pub(super) struct UnborrowedDecrypted {
+    plaintext: InboundUnborrowedRecord,
+    want_close_before_decrypt: bool,
+}
+
+impl UnborrowedDecrypted {
+    #[cold]
+    pub(super) fn unborrow(locator: &Locator, decrypted: Decrypted<'_>) -> Self {
+        Self {
+            plaintext: InboundUnborrowedRecord::unborrow(locator, decrypted.plaintext),
+            want_close_before_decrypt: decrypted.want_close_before_decrypt,
+        }
     }
 }
 

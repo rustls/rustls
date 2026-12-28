@@ -5,7 +5,7 @@ use core::ops::Range;
 use std::sync::MutexGuard;
 
 use super::kernel::KernelConnection;
-use super::receive::JoinOutput;
+use super::receive::{Decrypted, JoinOutput, UnborrowedDecrypted};
 use super::{
     Connection, ConnectionOutputs, DataKind, Encrypter, MessageIter, MessageIterMode, ReceivePath,
     SendOutput, SendPath, SideData, Tcp, TlsInputBuffer,
@@ -14,9 +14,10 @@ use crate::client::ClientSide;
 use crate::common_state::{ConnectionOutput, Event, OutputEvent, UnborrowedPayload};
 use crate::conn::private::SideOutput;
 use crate::crypto::cipher::OutboundPlain;
+use crate::enums::ContentType;
 use crate::error::{AlertDescription, ApiMisuse, Error};
 use crate::lock::Mutex;
-use crate::msgs::{AlertLevel, Delocator, Message};
+use crate::msgs::{AlertLevel, Delocator, Locator, Message};
 use crate::suites::ExtractedSecrets;
 use crate::sync::Arc;
 use crate::tls13::key_schedule::KeyScheduleTrafficSend;
@@ -256,8 +257,50 @@ impl<Side: SideData> ReceiveTraffic<Side> {
     /// treat errors received from this function in the same way as
     /// [`ReceiveTrafficState::FlushSender`] for this reason.
     pub fn read<'a>(
-        self,
+        mut self,
         input: &'a mut impl TlsInputBuffer,
+    ) -> Result<ReceiveTrafficState<'a, Side>, Error> {
+        if self.recv.can_fast_path_app_data() {
+            let buffer = input.slice_mut();
+            let locator = Locator::new(buffer);
+            match self.recv.deframe(buffer) {
+                Ok(Some(Decrypted {
+                    plaintext,
+                    want_close_before_decrypt: false,
+                })) if plaintext.typ == ContentType::ApplicationData => {
+                    self.recv
+                        .traffic_temper_counters
+                        .received_app_data();
+                    let range = locator.locate(plaintext.payload);
+                    let pending_discard = self.recv.deframer.take_discard();
+                    return Ok(ReceiveTrafficState::Available(ReceivedApplicationData {
+                        range,
+                        input,
+                        pending_discard,
+                        rt: self,
+                    }));
+                }
+                Ok(None) => {
+                    input.discard(self.recv.deframer.take_discard());
+                    debug_assert!(!self.pending_flush_sender);
+                    return Ok(ReceiveTrafficState::ReadMore(self));
+                }
+                Ok(Some(decrypted)) => {
+                    let prefetched = UnborrowedDecrypted::unborrow(&locator, decrypted);
+                    return self.read_slow(input, Some(Ok(prefetched)));
+                }
+                Err(error) => return self.read_slow(input, Some(Err(error))),
+            }
+        }
+
+        self.read_slow(input, None)
+    }
+
+    #[cold]
+    fn read_slow<'a>(
+        self,
+        input: &'a mut dyn TlsInputBuffer,
+        prefetched: Option<Result<UnborrowedDecrypted, Error>>,
     ) -> Result<ReceiveTrafficState<'a, Side>, Error> {
         let Self {
             state,
@@ -284,7 +327,7 @@ impl<Side: SideData> ReceiveTraffic<Side> {
             output,
             MessageIterMode::All,
         );
-        let received_plain = match iter.next(false) {
+        let received_plain = match iter.next_slow(false, prefetched) {
             Some(Ok(payload)) => Some(payload),
             Some(Err(error)) => return Err(error),
             None => None,
