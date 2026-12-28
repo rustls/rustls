@@ -4,9 +4,9 @@ use alloc::vec::Vec;
 use aws_lc_rs::{aead, tls_prf};
 use pki_types::FipsStatus;
 use rustls::crypto::cipher::{
-    AeadKey, InboundOpaque, Iv, KeyBlockShape, NONCE_LEN, Nonce, OutboundPlain, Record,
-    RecordDecrypter, RecordEncrypter, Tls12AeadAlgorithm, UnsupportedOperationError,
-    encode_record_header, make_tls12_aad,
+    AeadKey, InboundOpaque, Iv, KeyBlockShape, NONCE_LEN, OutboundPlain, Record, RecordDecrypter,
+    RecordEncrypter, Tls12AeadAlgorithm, UnsupportedOperationError, encode_record_header,
+    make_tls12_aad,
 };
 use rustls::crypto::kx::{ActiveKeyExchange, KeyExchangeAlgorithm, SharedSecret};
 use rustls::crypto::tls12::{Prf, PrfSecret};
@@ -16,6 +16,8 @@ use rustls::error::Error;
 use rustls::version::TLS12_VERSION;
 use rustls::{CipherSuiteCommon, ConnectionTrafficSecrets, Tls12CipherSuite};
 use zeroize::Zeroizing;
+
+use super::{make_nonce, single_chunk};
 
 /// The TLS1.2 cipher suite configuration that an application should use by default.
 ///
@@ -203,7 +205,7 @@ impl Tls12AeadAlgorithm for GcmAlgorithm {
         write_iv: &[u8],
         explicit: &[u8],
     ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
-        let iv = gcm_iv(write_iv, explicit);
+        let iv = gcm_iv(write_iv, explicit).into();
         Ok(match self.0.key_len() {
             16 => ConnectionTrafficSecrets::Aes128Gcm { key, iv },
             32 => ConnectionTrafficSecrets::Aes256Gcm { key, iv },
@@ -225,7 +227,9 @@ impl Tls12AeadAlgorithm for ChaCha20Poly1305 {
         );
         Box::new(ChaCha20Poly1305RecordDecrypter {
             dec_key,
-            dec_offset: Iv::new(iv).expect("IV length validated by key_block_shape"),
+            dec_offset: iv
+                .try_into()
+                .expect("IV length validated by key_block_shape"),
         })
     }
 
@@ -235,7 +239,9 @@ impl Tls12AeadAlgorithm for ChaCha20Poly1305 {
         );
         Box::new(ChaCha20Poly1305RecordEncrypter {
             enc_key,
-            enc_offset: Iv::new(enc_iv).expect("IV length validated by key_block_shape"),
+            enc_offset: enc_iv
+                .try_into()
+                .expect("IV length validated by key_block_shape"),
         })
     }
 
@@ -269,7 +275,7 @@ impl Tls12AeadAlgorithm for ChaCha20Poly1305 {
 /// A `RecordEncrypter` for AES-GCM AEAD ciphersuites. TLS 1.2 only.
 struct GcmRecordEncrypter {
     enc_key: aead::TlsRecordSealingKey,
-    iv: Iv,
+    iv: [u8; NONCE_LEN],
 }
 
 /// A `RecordDecrypter` for AES-GCM AEAD ciphersuites.  TLS1.2 only.
@@ -325,14 +331,19 @@ impl RecordEncrypter for GcmRecordEncrypter {
         seq: u64,
         out: &mut Vec<u8>,
     ) -> Result<(), Error> {
-        let total_len = self.encrypted_payload_len(msg.payload.len());
+        let single_chunk = single_chunk(&msg.payload);
+        let payload_len = match single_chunk {
+            Some(plain) => plain.len(),
+            None => msg.payload.len(),
+        };
+        let total_len = self.encrypted_payload_len(payload_len);
 
-        let nonce = aead::Nonce::assume_unique_for_key(Nonce::new(&self.iv, seq).to_array()?);
+        let nonce = make_nonce(&self.iv, seq);
         let aad = aead::Aad::from(make_tls12_aad(
             seq,
             msg.typ,
             msg.version.encode(),
-            msg.payload.len(),
+            payload_len,
         ));
 
         let header = encode_record_header(msg.typ, msg.version, total_len as u16);
@@ -341,7 +352,7 @@ impl RecordEncrypter for GcmRecordEncrypter {
         out.extend_from_slice(&nonce.as_ref()[4..]);
         let start = out.len();
 
-        match msg.payload.single_chunk() {
+        match single_chunk {
             // Contiguous plaintext is sealed out-of-place, straight from the
             // borrowed input, appending onto `out`.
             Some(plain) => {
@@ -375,7 +386,7 @@ impl RecordEncrypter for GcmRecordEncrypter {
 /// TLS1.3 uses `Tls13RecordEncrypter`.
 struct ChaCha20Poly1305RecordEncrypter {
     enc_key: aead::LessSafeKey,
-    enc_offset: Iv,
+    enc_offset: [u8; NONCE_LEN],
 }
 
 /// The RFC 7905/RFC 7539 ChaCha20Poly1305 construction.
@@ -383,7 +394,7 @@ struct ChaCha20Poly1305RecordEncrypter {
 /// TLS1.3 uses `Tls13RecordDecrypter`.
 struct ChaCha20Poly1305RecordDecrypter {
     dec_key: aead::LessSafeKey,
-    dec_offset: Iv,
+    dec_offset: [u8; NONCE_LEN],
 }
 
 const CHACHAPOLY1305_OVERHEAD: usize = 16;
@@ -400,8 +411,7 @@ impl RecordDecrypter for ChaCha20Poly1305RecordDecrypter {
             return Err(Error::DecryptError);
         }
 
-        let nonce =
-            aead::Nonce::assume_unique_for_key(Nonce::new(&self.dec_offset, seq).to_array()?);
+        let nonce = make_nonce(&self.dec_offset, seq);
 
         let aad = aead::Aad::from(make_tls12_aad(
             seq,
@@ -429,15 +439,19 @@ impl RecordEncrypter for ChaCha20Poly1305RecordEncrypter {
         seq: u64,
         out: &mut Vec<u8>,
     ) -> Result<(), Error> {
-        let total_len = self.encrypted_payload_len(msg.payload.len());
+        let single_chunk = single_chunk(&msg.payload);
+        let payload_len = match single_chunk {
+            Some(plain) => plain.len(),
+            None => msg.payload.len(),
+        };
+        let total_len = self.encrypted_payload_len(payload_len);
 
-        let nonce =
-            aead::Nonce::assume_unique_for_key(Nonce::new(&self.enc_offset, seq).to_array()?);
+        let nonce = make_nonce(&self.enc_offset, seq);
         let aad = aead::Aad::from(make_tls12_aad(
             seq,
             msg.typ,
             msg.version.encode(),
-            msg.payload.len(),
+            payload_len,
         ));
 
         let header = encode_record_header(msg.typ, msg.version, total_len as u16);
@@ -445,7 +459,7 @@ impl RecordEncrypter for ChaCha20Poly1305RecordEncrypter {
         out.extend_from_slice(&header);
         let start = out.len();
 
-        match msg.payload.single_chunk() {
+        match single_chunk {
             // Contiguous plaintext is sealed out-of-place, straight from the
             // borrowed input, appending onto `out`.
             Some(plain) => {
@@ -474,7 +488,7 @@ impl RecordEncrypter for ChaCha20Poly1305RecordEncrypter {
     }
 }
 
-fn gcm_iv(write_iv: &[u8], explicit: &[u8]) -> Iv {
+fn gcm_iv(write_iv: &[u8], explicit: &[u8]) -> [u8; NONCE_LEN] {
     debug_assert_eq!(write_iv.len(), 4);
     debug_assert_eq!(explicit.len(), 8);
 
@@ -488,8 +502,7 @@ fn gcm_iv(write_iv: &[u8], explicit: &[u8]) -> Iv {
     let mut iv = [0; NONCE_LEN];
     iv[..4].copy_from_slice(write_iv);
     iv[4..].copy_from_slice(explicit);
-
-    Iv::new(&iv).expect("IV length is NONCE_LEN, which is within MAX_LEN")
+    iv
 }
 
 struct Tls12Prf(&'static tls_prf::Algorithm);

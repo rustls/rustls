@@ -40,7 +40,9 @@ use alloc::sync::Arc;
 #[cfg(feature = "std")]
 use core::time::Duration;
 
+use aws_lc_rs::aead;
 use pki_types::{FipsStatus, PrivateKeyDer};
+use rustls::crypto::cipher::{NONCE_LEN, OutboundPlain};
 use rustls::crypto::{
     CryptoProvider, GetRandomFailed, KeyProvider, SecureRandom, SigningKey, TicketProducer,
     TicketerFactory,
@@ -267,15 +269,58 @@ fn fips() -> FipsStatus {
     }
 }
 
+#[inline]
+fn make_nonce(iv: &[u8; NONCE_LEN], seq: u64) -> aead::Nonce {
+    let mut nonce = *iv;
+    let tail = u64::from_be_bytes([
+        nonce[4], nonce[5], nonce[6], nonce[7], nonce[8], nonce[9], nonce[10], nonce[11],
+    ]) ^ seq;
+    nonce[4..].copy_from_slice(&tail.to_be_bytes());
+    aead::Nonce::assume_unique_for_key(nonce)
+}
+
+#[inline]
+fn single_chunk<'a>(payload: &OutboundPlain<'a>) -> Option<&'a [u8]> {
+    match payload {
+        OutboundPlain::Single(plain) => Some(plain),
+        _ => payload.single_chunk(),
+    }
+}
+
 fn unspecified_err(e: aws_lc_rs::error::Unspecified) -> Error {
     Error::Other(OtherError::new(e))
 }
 
 #[cfg(test)]
 mod tests {
-
     #[cfg(feature = "fips")]
     use pki_types::FipsStatus;
+    use rustls::crypto::cipher::{Iv, NONCE_LEN, Nonce};
+
+    #[test]
+    fn make_nonce_matches_rustls_nonce() {
+        let iv: [u8; NONCE_LEN] = [
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98,
+        ];
+        let rustls_iv = Iv::from(iv);
+
+        for seq in [
+            0,
+            1,
+            0xff,
+            0x100,
+            0xffff,
+            u64::from(u32::MAX),
+            1 << 32,
+            0x0123_4567_89ab_cdef,
+            u64::MAX,
+        ] {
+            let expected: [u8; NONCE_LEN] = Nonce::new(&rustls_iv, seq)
+                .to_array()
+                .unwrap();
+            assert_eq!(super::make_nonce(&iv, seq).as_ref(), &expected);
+        }
+    }
 
     #[cfg(feature = "fips")]
     #[test]
