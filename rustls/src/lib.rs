@@ -172,17 +172,21 @@
 //!
 //! let example_com = "example.com".try_into().unwrap();
 //! let mut output = Vec::new();
-//! let mut client = client_config.connect(example_com)
-//!     .build(&mut output)
+//! let handshake = client_config.connect(example_com)
+//!     .start_handshake(&mut output)
 //!     .unwrap();
 //! ```
 //!
-//! Now you should do appropriate IO for the `client` object.  Operations that produce TLS
-//! data to send to the peer -- such as `build()` above and `client.read_tls()` --
-//! append it to the `Vec<u8>` you pass; write those bytes to the underlying connection
-//! whenever it is able to send data. If no error has been received and no received plaintext is
-//! buffered, you should call `client.read_tls()` with the data from the underlying connection.
-//! You should continue doing this as long as the connection is valid.
+//! Now you should do appropriate IO to complete the handshake.  Operations that produce TLS
+//! data to send to the peer -- such as `start_handshake()` above -- append it to the `Vec<u8>`
+//! you pass; write those bytes to the underlying connection whenever it is able to send data.
+//! Each step yields a [`ClientHandshake`], which specifies what is needed to make progress.
+//!
+//! [`ClientHandshake`]: client::ClientHandshake
+//!
+//! Once the handshake is complete, you obtain a [`Connection`].  If no error has been received and
+//! no received plaintext is buffered, you should call `client.read_tls()` with the data from the
+//! underlying connection. You should continue doing this as long as the connection is valid.
 //!
 //! [`read_tls()`] will yield a [`MessageHandler`], which can be used to read all
 //! buffered messages at once (via [`MessageHandler::handle_all()`]) or one at a time (via
@@ -194,13 +198,13 @@
 //! Newly received data is available by copying from the `Payload` data returned by
 //! `next_payload()` or written into the given buffer by `handle_all()`.  You can send data
 //! to the peer by calling `client.write()`, which encrypts it into TLS records appended
-//! to your output buffer.  Note that this is only possible once the handshake has completed.
+//! to your output buffer.
 //!
 //! The following code uses a fictional socket IO API for illustration, and does not handle
 //! errors.
 //!
 //! ```rust,no_run
-//! # let mut client: rustls::Connection<rustls::ClientSide, rustls::Tcp> = panic!();
+//! # let handshake: rustls::NeedsInput<rustls::ClientSide, rustls::Tcp> = panic!();
 //! # let mut output: Vec<u8> = Vec::new();
 //! # struct Socket { }
 //! # impl Socket {
@@ -223,10 +227,30 @@
 //! # }
 //! use std::io;
 //! use rustls::VecInput;
+//! use rustls::client::ClientHandshake;
 //!
 //! let mut socket = connect("example.com", 443);
 //! let mut input = VecInput::default();
-//! let mut sent_request = false;
+//!
+//! let mut next = ClientHandshake::NeedsInput(handshake);
+//! let mut client = loop {
+//!   next = match next {
+//!     ClientHandshake::NeedsInput(handshake) => {
+//!       let next = handshake.process(&mut input, &mut output).unwrap();
+//!       if let ClientHandshake::NeedsInput(_) = &next {
+//!         socket.write_all(&output).unwrap();
+//!         output.clear();
+//!         input.read(&mut socket).unwrap();
+//!       }
+//!       next
+//!     }
+//!     ClientHandshake::VerifyServerIdentity(verify) => verify.with_config(&mut output).unwrap(),
+//!     ClientHandshake::Complete(done) => break done.conn,
+//!     _ => unreachable!(),
+//!   };
+//! };
+//!
+//! client.write(b"GET / HTTP/1.0\r\n\r\n".into(), &mut output).unwrap();
 //! let mut plaintext = Vec::new();
 //! loop {
 //!   if plaintext.is_empty() && socket.ready_for_read() {
@@ -237,11 +261,6 @@
 //!       .unwrap();
 //!     io::stdout().write(&plaintext).unwrap();
 //!     plaintext.clear();
-//!   }
-//!
-//!   if !sent_request && !client.is_handshaking() {
-//!     client.write(b"GET / HTTP/1.0\r\n\r\n".into(), &mut output).unwrap();
-//!     sent_request = true;
 //!   }
 //!
 //!   if !output.is_empty() && socket.ready_for_write() {

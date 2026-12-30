@@ -62,7 +62,11 @@ so you can choose a configuration or verify the peer outside the library.
 - [`ChooseConfig`] needs a [`ServerConfig`], chosen using the received `ClientHello`.
 - [`VerifyPeerIdentity`] needs the peer's identity to be verified, which can happen asynchronously.
 - [`ReceivedEarlyData`] contains early data from the client.
-- [`Connection`] is the result of a completed handshake.
+- [`CompletedHandshake`] is the result of a completed handshake. It contains a [`Connection`] and what was
+  learned during the handshake.
+
+A [`Connection`] can no longer be used to complete the handshake. The [`rustls-util`] crate has a
+`complete_handshake()` function that does this for blocking and non-blocking IO.
 
 ### Split connections
 
@@ -123,8 +127,8 @@ a type name are methods on 0.23 connections or configuration builders.
 
 | 0.23 | 0.24 | Notes |
 | -- | -- | -- |
-| `ServerConnection::new()` | [`Connection<ServerSide, Tcp>::new()`] | |
-| `ClientConnection::new()` | [`ClientConfig::connect()`] | Then call [`ClientConnectionBuilder::build()`]. |
+| `ServerConnection::new()` | [`ServerHandshake::start()`] | Then provide the [`ServerConfig`] with [`Handshaking::choose_config()`]. |
+| `ClientConnection::new()` | [`ClientConfig::connect()`] | Then call [`ClientConnectionBuilder::start_handshake()`]. |
 | `ClientConnection::new_with_alpn()` | [`ClientConnectionBuilder::with_alpn()`] | |
 | `read_tls()` | [`VecInput::read()`] | Then call [`Connection::read_tls()`]. |
 | `process_new_packets()` | [`Connection::read_tls()`] | Then call [`MessageHandler::handle_all()`] or [`MessageHandler::next_payload()`]. |
@@ -137,10 +141,10 @@ a type name are methods on 0.23 connections or configuration builders.
 | `set_buffer_limit()` | None | Limit the size of your own buffers. |
 | `send_close_notify()` | [`Connection::send_close_notify()`] | Appends to your output `Vec<u8>`. |
 | `refresh_traffic_keys()` | [`Connection::refresh_traffic_keys()`] | Appends to your output `Vec<u8>`. |
-| `export_keying_material()` | [`Connection::exporter()`] | Then call [`KeyingMaterialExporter::derive()`]. |
+| `export_keying_material()` | [`ConnectionOutputs::exporter()`] | Then call [`KeyingMaterialExporter::derive()`]. |
 | `peer_certificates()` | [`ConnectionOutputs::peer_identity()`] | |
-| `ServerConnection::server_name()` | [`ServerSide::server_name()`] | Call [`Connection::side()`] first. |
-| `ClientConnection::is_early_data_accepted()` | [`ClientSide::is_early_data_accepted()`] | Call [`Connection::side()`] first. |
+| `ServerConnection::server_name()` | [`ServerSide::server_name()`] | See [`CompletedHandshake::side_outputs`]. |
+| `ClientConnection::is_early_data_accepted()` | [`ClientSide::is_early_data_accepted()`] | See [`CompletedHandshake::side_outputs`]. |
 | `ServerConfig::builder()` | [`ServerConfig::builder()`] | Takes a [`CryptoProvider`]. |
 | `ClientConfig::builder()` | [`ClientConfig::builder()`] | Takes a [`CryptoProvider`]. |
 | `builder_with_provider()` | [`ClientConfig::builder()`], [`ServerConfig::builder()`] | |
@@ -154,30 +158,31 @@ a type name are methods on 0.23 connections or configuration builders.
 [`CipherSuite`]: crate::crypto::CipherSuite
 [`ClientConfig::builder()`]: crate::ClientConfig::builder
 [`ClientConfig::connect()`]: crate::ClientConfig::connect
-[`ClientConnectionBuilder::build()`]: crate::client::ClientConnectionBuilder::build
+[`ClientConnectionBuilder::start_handshake()`]: crate::client::ClientConnectionBuilder::start_handshake
 [`ClientConnectionBuilder::with_alpn()`]: crate::client::ClientConnectionBuilder::with_alpn
 [`ClientCredentialResolver`]: crate::client::ClientCredentialResolver
 [`ClientHandshake`]: crate::client::ClientHandshake
 [`ClientSide::is_early_data_accepted()`]: crate::ClientSide::is_early_data_accepted
 [`ClientVerifier`]: crate::server::danger::ClientVerifier
+[`CompletedHandshake`]: crate::CompletedHandshake
+[`CompletedHandshake::side_outputs`]: crate::CompletedHandshake::side_outputs
 [`Connection`]: crate::Connection
-[`Connection::exporter()`]: crate::Connection::exporter
 [`Connection::read_tls()`]: crate::Connection::read_tls
 [`Connection::refresh_traffic_keys()`]: crate::Connection::refresh_traffic_keys
 [`Connection::send_close_notify()`]: crate::Connection::send_close_notify
-[`Connection::side()`]: crate::Connection::side
 [`Connection::write()`]: crate::Connection::write
 [`Connection<ClientSide, Quic>`]: crate::Connection
 [`Connection<ClientSide, Tcp>`]: crate::Connection
 [`Connection<ServerSide, Quic>`]: crate::Connection
 [`Connection<ServerSide, Tcp>`]: crate::Connection
-[`Connection<ServerSide, Tcp>::new()`]: crate::Connection::new
+[`ConnectionOutputs::exporter()`]: crate::ConnectionOutputs::exporter
 [`ConnectionOutputs::peer_identity()`]: crate::ConnectionOutputs::peer_identity
 [`Credentials`]: crate::crypto::Credentials
 [`crypto`]: mod@crate::crypto
 [`crypto::kx`]: mod@crate::crypto::kx
 [`CryptoProvider`]: crate::crypto::CryptoProvider
 [`enums`]: mod@crate::enums
+[`Handshaking::choose_config()`]: crate::Handshaking::choose_config
 [`Identity`]: crate::crypto::Identity
 [`IoState::peer_has_closed()`]: crate::IoState::peer_has_closed
 [`KeyingMaterialExporter::derive()`]: crate::KeyingMaterialExporter::derive

@@ -1,11 +1,8 @@
 //! Transport-generic handshake machinery.
 //!
-//! [`Handshaking`] and [`VerifyPeerIdentity`] are public and generic over [`Transport`].
-//!
-//! The remaining public handshake types (`rustls::{NeedsInput, ClientHandshake,
-//! ServerHandshake}` and their `rustls::quic` counterparts) are thin shims over the types
-//! in this module.  The shims own the public signatures and documentation; the shared
-//! underlying logic lives here, parameterised by [`Transport`].
+//! A handshake is a [`Handshaking`], whose type depends on what state it is in.  The public
+//! `ClientHandshake` and `ServerHandshake` types (for both TCP and QUIC) are enums that specify what
+//! is needed to progress.  They contain types from this module, parametrized by [`Transport`].
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -724,6 +721,9 @@ pub struct CompletedHandshake<Side: SideData, T: Transport> {
     /// Role-specific facts about the connection established during the handshake.
     ///
     /// This is [`ClientSide`] for clients and [`ServerSide`] for servers.
+    ///
+    /// [`ClientSide`]: crate::client::ClientSide
+    /// [`ServerSide`]: crate::server::ServerSide
     pub side_outputs: Side,
 }
 

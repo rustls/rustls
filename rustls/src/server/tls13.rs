@@ -222,7 +222,7 @@ mod client_hello {
 
     /// Awaiting the `ClientHello` sent in response to our HelloRetryRequest.
     ///
-    /// Only the fields in [`RetryableClientHello`] are taken from it; everything
+    /// Only the fields that a client is allowed to change are taken from it; everything
     /// else was decided from the first `ClientHello`.
     pub struct ExpectRetriedClientHello {
         pub(super) first: FirstClientHello,
