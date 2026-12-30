@@ -32,9 +32,10 @@ use rustls::crypto::{CryptoProvider, Identity};
 use rustls::enums::{ApplicationProtocol, ProtocolVersion};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer};
-use rustls::server::{NoServerSessionStorage, WebPkiClientVerifier};
-use rustls::{Connection, RootCertStore, ServerConfig, ServerSide, Tcp, VecInput};
+use rustls::server::{NoServerSessionStorage, ServerHandshake, WebPkiClientVerifier};
+use rustls::{Connection, NeedsInput, RootCertStore, ServerConfig, ServerSide, Tcp, VecInput};
 use rustls_aws_lc_rs as provider;
+use rustls_util::{HandshakeError, complete_handshake};
 use tracing::{Level, debug, error};
 
 // Token for our listening socket.
@@ -81,13 +82,13 @@ impl TlsServer {
                 Ok((socket, addr)) => {
                     debug!("Accepting new connection from {addr:?}");
 
-                    let tls_conn = Connection::new(self.tls_config.clone()).unwrap();
+                    let tls_config = self.tls_config.clone();
                     let mode = self.mode.clone();
 
                     let token = mio::Token(self.next_id);
                     self.next_id += 1;
 
-                    let mut connection = OpenConnection::new(socket, token, mode, tls_conn);
+                    let mut connection = OpenConnection::new(socket, token, mode, tls_config);
                     connection.register(registry);
                     self.connections
                         .insert(token, connection);
@@ -128,12 +129,22 @@ struct OpenConnection {
     closing: bool,
     closed: bool,
     mode: ServerMode,
-    tls_conn: Connection<ServerSide, Tcp>,
+    tls_config: Arc<ServerConfig>,
+    tls_state: TlsState,
     back: Option<TcpStream>,
     input: VecInput,
     output: Vec<u8>,
     pending: Vec<u8>,
     sent_http_response: bool,
+}
+
+/// The state of the TLS-level connection.
+#[derive(Default)]
+enum TlsState {
+    Handshaking(NeedsInput<ServerSide>),
+    Connected(Connection<ServerSide, Tcp>),
+    #[default]
+    Failed,
 }
 
 /// Open a plaintext TCP-level connection for forwarded connections.
@@ -168,7 +179,7 @@ impl OpenConnection {
         socket: TcpStream,
         token: mio::Token,
         mode: ServerMode,
-        tls_conn: Connection<ServerSide, Tcp>,
+        tls_config: Arc<ServerConfig>,
     ) -> Self {
         let back = open_back(&mode);
         Self {
@@ -177,7 +188,8 @@ impl OpenConnection {
             closing: false,
             closed: false,
             mode,
-            tls_conn,
+            tls_config,
+            tls_state: TlsState::Handshaking(ServerHandshake::start()),
             back,
             input: VecInput::default(),
             output: Vec::new(),
@@ -221,6 +233,11 @@ impl OpenConnection {
     }
 
     fn do_tls_read(&mut self) {
+        if let TlsState::Handshaking(_) = self.tls_state {
+            self.do_handshake();
+            return;
+        }
+
         // Read some TLS data.
         match self.input.read(&mut self.socket) {
             Err(err) => {
@@ -240,32 +257,74 @@ impl OpenConnection {
             Ok(_) => {}
         };
 
-        // Read and process all available plaintext.
+        self.process_input();
+    }
+
+    /// Progress the handshake as far as the socket allows.
+    fn do_handshake(&mut self) {
+        while let TlsState::Handshaking(handshake) = mem::take(&mut self.tls_state) {
+            let result = complete_handshake(
+                handshake,
+                &mut self.socket,
+                &mut self.input,
+                &mut self.output,
+            );
+
+            let next = match result {
+                Ok(ServerHandshake::Accepted(accepted)) => accepted
+                    .choose_config(self.tls_config.clone(), &mut self.output)
+                    .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
+                Ok(next) => Ok(next),
+                Err(HandshakeError::WouldBlock(handshake)) => {
+                    self.tls_state = TlsState::Handshaking(*handshake);
+                    return;
+                }
+                Err(err) => Err(io::Error::from(err)),
+            };
+
+            match next {
+                Ok(ServerHandshake::NeedsInput(handshake)) => {
+                    self.tls_state = TlsState::Handshaking(handshake)
+                }
+                Ok(ServerHandshake::EarlyData(early_data)) => {
+                    let (data, handshake) = early_data.into_next();
+                    self.tls_state = TlsState::Handshaking(handshake);
+                    debug!("early data read {:?}", data.len());
+                    self.incoming_plaintext(&data);
+                }
+                Ok(ServerHandshake::Complete(conn)) => {
+                    self.tls_state = TlsState::Connected(conn);
+                    break;
+                }
+                result => {
+                    error!("handshake failed: {result:?}");
+                    self.closing = true;
+                    // An alert for the peer may be waiting to be sent.
+                    let _ = self.tls_write();
+                    return;
+                }
+            }
+        }
+
+        // Application data may have arrived along with the end of the handshake.
+        self.process_input();
+    }
+
+    /// Process all complete TLS messages in our input buffer.
+    fn process_input(&mut self) {
+        let TlsState::Connected(conn) = &mut self.tls_state else {
+            return;
+        };
+
         let mut received_plaintext = Vec::new();
-        let mut iter = self
-            .tls_conn
-            .read_tls(&mut self.input, &mut self.output);
+        let result = conn
+            .read_tls(&mut self.input, &mut self.output)
+            .handle_all(&mut received_plaintext);
 
-        let mut early_data = Vec::new();
-        while let Some(result) = iter.next_early_data() {
-            match result {
-                Ok(payload) => early_data.extend_from_slice(payload.bytes()),
-                Err(_) => break,
-            }
-        }
-
-        match iter.handle_all(&mut received_plaintext) {
-            Ok(_) => {}
-            Err(error) => {
-                error!("cannot read plaintext: {error:?}");
-                self.closing = true;
-                return;
-            }
-        }
-
-        if !early_data.is_empty() {
-            debug!("early data read {:?}", early_data.len());
-            self.incoming_plaintext(&early_data);
+        if let Err(error) = result {
+            error!("cannot read plaintext: {error:?}");
+            self.closing = true;
+            return;
         }
 
         if !received_plaintext.is_empty() {
@@ -306,32 +365,26 @@ impl OpenConnection {
     /// Encrypt `plaintext` into `output`, or queue it if the handshake is
     /// still in progress (which can happen if plaintext arrives as early data).
     fn send_plaintext(&mut self, plaintext: &[u8]) {
-        match self.tls_conn.is_handshaking() {
-            true => self
-                .pending
-                .extend_from_slice(plaintext),
-            false => {
-                self.flush_pending();
-                self.tls_conn
-                    .write(plaintext.into(), &mut self.output)
-                    .unwrap();
-            }
-        }
+        self.pending
+            .extend_from_slice(plaintext);
+        self.flush_pending();
     }
 
-    /// Encrypt plaintext that was queued while the handshake was in progress.
+    /// Encrypt queued plaintext, unless the handshake is still in progress.
     fn flush_pending(&mut self) {
-        if self.tls_conn.is_handshaking() || self.pending.is_empty() {
+        let TlsState::Connected(conn) = &mut self.tls_state else {
+            return;
+        };
+
+        if self.pending.is_empty() {
             return;
         }
 
         let pending = mem::take(&mut self.pending);
-        self.tls_conn
-            .write((&pending).into(), &mut self.output)
+        conn.write((&pending).into(), &mut self.output)
             .unwrap();
-        if self.sent_http_response {
-            self.tls_conn
-                .send_close_notify(&mut self.output)
+        if let ServerMode::Http = self.mode {
+            conn.send_close_notify(&mut self.output)
                 .unwrap();
         }
     }
@@ -359,13 +412,6 @@ impl OpenConnection {
         if !self.sent_http_response {
             self.send_plaintext(response);
             self.sent_http_response = true;
-            // If the response was queued until the handshake completes,
-            // flush_pending() sends the close_notify instead.
-            if !self.tls_conn.is_handshaking() {
-                self.tls_conn
-                    .send_close_notify(&mut self.output)
-                    .unwrap();
-            }
         }
     }
 
