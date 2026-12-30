@@ -264,7 +264,7 @@ impl TlsClient {
 /// The state of the TLS-level connection.
 #[derive(Default)]
 enum TlsState {
-    Handshaking(NeedsInput<ClientSide>),
+    Handshaking(NeedsInput<ClientSide, Tcp>),
     Connected(Connection<ClientSide, Tcp>),
     #[default]
     Failed,

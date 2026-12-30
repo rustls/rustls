@@ -923,7 +923,7 @@ mod tests {
     use crate::sync::Arc;
     use crate::tls13::Tls13ProtocolSuite;
     use crate::tls13::key_schedule::KeySchedulePreHandshake;
-    use crate::{ClientSide, NeedsInput, RootCertStore, VecInput};
+    use crate::{ClientSide, NeedsInput, RootCertStore, Tcp, VecInput};
 
     #[test]
     fn server_hello_conf_alters_server_hello_random() {
@@ -1235,7 +1235,9 @@ mod tests {
 
     /// A client offering ECH for `inner.example.com` with a ticket cached for that name,
     /// and the first flight it wrote.
-    fn ech_client_with_inner_ticket(provider: CryptoProvider) -> (NeedsInput<ClientSide>, Vec<u8>) {
+    fn ech_client_with_inner_ticket(
+        provider: CryptoProvider,
+    ) -> (NeedsInput<ClientSide, Tcp>, Vec<u8>) {
         let mut roots = RootCertStore::empty();
         roots
             .add(CertificateDer::from_slice(include_bytes!(

@@ -23,7 +23,7 @@ use rustls_util::{HandshakeError, complete_handshake};
 
 /// A TCP connection which completes its handshake while processing input.
 pub struct LazyConnection<S: LazySide> {
-    state: State<NeedsInput<S>, CompletedHandshake<S, Tcp>>,
+    state: State<NeedsInput<S, Tcp>, CompletedHandshake<S, Tcp>>,
     context: S::Context,
 }
 
@@ -113,7 +113,7 @@ impl<S: LazySide> LazyConnection<S> {
         !matches!(self.state, State::Connected(_))
     }
 
-    fn take_handshake(&mut self) -> NeedsInput<S> {
+    fn take_handshake(&mut self) -> NeedsInput<S, Tcp> {
         match mem::replace(&mut self.state, State::Failed(Error::HandshakeNotComplete)) {
             State::Handshaking(handshake) => *handshake,
             _ => panic!("not handshaking"),
@@ -359,7 +359,7 @@ impl LazyIoState {
 
 /// A QUIC connection which completes its handshake while processing input.
 pub struct LazyQuicConnection<S: LazySide> {
-    state: State<quic::NeedsInput<S>, CompletedHandshake<S, Quic>>,
+    state: State<NeedsInput<S, Quic>, CompletedHandshake<S, Quic>>,
     context: S::QuicContext,
     events: Vec<QuicEvent>,
 }
@@ -567,23 +567,23 @@ pub trait LazySide: SideData {
     type QuicContext: Default;
 
     fn step(
-        handshake: NeedsInput<Self>,
+        handshake: NeedsInput<Self, Tcp>,
         context: &mut Self::Context,
         input: &mut dyn TlsInputBuffer,
         tls: &mut Vec<u8>,
-    ) -> Result<Step<NeedsInput<Self>, CompletedHandshake<Self, Tcp>>, Error>;
+    ) -> Result<Step<NeedsInput<Self, Tcp>, CompletedHandshake<Self, Tcp>>, Error>;
 
     fn quic_step(
-        handshake: quic::NeedsInput<Self>,
+        handshake: NeedsInput<Self, Quic>,
         context: &mut Self::QuicContext,
         input: &mut dyn TlsInputBuffer,
         output: &mut Vec<QuicEvent>,
         space: Space,
-    ) -> Result<Step<quic::NeedsInput<Self>, CompletedHandshake<Self, Quic>>, Error>;
+    ) -> Result<Step<NeedsInput<Self, Quic>, CompletedHandshake<Self, Quic>>, Error>;
 
     /// Send application data during the handshake.
     fn write(
-        _handshake: &mut NeedsInput<Self>,
+        _handshake: &mut NeedsInput<Self, Tcp>,
         _plaintext: OutboundPlain<'_>,
         _tls: &mut Vec<u8>,
     ) -> Result<(), Error> {
@@ -596,11 +596,11 @@ impl LazySide for ClientSide {
     type QuicContext = ();
 
     fn step(
-        handshake: NeedsInput<Self>,
+        handshake: NeedsInput<Self, Tcp>,
         _context: &mut Self::Context,
         input: &mut dyn TlsInputBuffer,
         tls: &mut Vec<u8>,
-    ) -> Result<Step<NeedsInput<Self>, CompletedHandshake<Self, Tcp>>, Error> {
+    ) -> Result<Step<NeedsInput<Self, Tcp>, CompletedHandshake<Self, Tcp>>, Error> {
         let next = match handshake.process(input, tls)? {
             ClientHandshake::NeedsInput(next) => return Ok(Step::Blocked(next)),
             ClientHandshake::VerifyServerIdentity(verify) => verify.with_config(tls)?,
@@ -615,12 +615,12 @@ impl LazySide for ClientSide {
     }
 
     fn quic_step(
-        handshake: quic::NeedsInput<Self>,
+        handshake: NeedsInput<Self, Quic>,
         _context: &mut Self::QuicContext,
         input: &mut dyn TlsInputBuffer,
         output: &mut Vec<QuicEvent>,
         space: Space,
-    ) -> Result<Step<quic::NeedsInput<Self>, CompletedHandshake<Self, Quic>>, Error> {
+    ) -> Result<Step<NeedsInput<Self, Quic>, CompletedHandshake<Self, Quic>>, Error> {
         let next = match handshake.process(input, output, space)? {
             quic::ClientHandshake::NeedsInput(next) => return Ok(Step::Blocked(next)),
             quic::ClientHandshake::VerifyServerIdentity(verify) => verify.with_config(output)?,
@@ -640,11 +640,11 @@ impl LazySide for ServerSide {
     type QuicContext = Option<QuicServerContext>;
 
     fn step(
-        handshake: NeedsInput<Self>,
+        handshake: NeedsInput<Self, Tcp>,
         context: &mut Self::Context,
         input: &mut dyn TlsInputBuffer,
         tls: &mut Vec<u8>,
-    ) -> Result<Step<NeedsInput<Self>, CompletedHandshake<Self, Tcp>>, Error> {
+    ) -> Result<Step<NeedsInput<Self, Tcp>, CompletedHandshake<Self, Tcp>>, Error> {
         let next = match handshake.process(input, tls)? {
             ServerHandshake::NeedsInput(next) => return Ok(Step::Blocked(next)),
             ServerHandshake::Accepted(accepted) => context.choose_config(accepted, tls)?,
@@ -664,12 +664,12 @@ impl LazySide for ServerSide {
     }
 
     fn quic_step(
-        handshake: quic::NeedsInput<Self>,
+        handshake: NeedsInput<Self, Quic>,
         context: &mut Self::QuicContext,
         input: &mut dyn TlsInputBuffer,
         output: &mut Vec<QuicEvent>,
         space: Space,
-    ) -> Result<Step<quic::NeedsInput<Self>, CompletedHandshake<Self, Quic>>, Error> {
+    ) -> Result<Step<NeedsInput<Self, Quic>, CompletedHandshake<Self, Quic>>, Error> {
         let next = match handshake.process(input, output, space)? {
             quic::ServerHandshake::NeedsInput(next) => return Ok(Step::Blocked(next)),
             quic::ServerHandshake::Accepted(mut accepted) => {
@@ -693,7 +693,7 @@ impl LazySide for ServerSide {
     }
 
     fn write(
-        handshake: &mut NeedsInput<Self>,
+        handshake: &mut NeedsInput<Self, Tcp>,
         plaintext: OutboundPlain<'_>,
         tls: &mut Vec<u8>,
     ) -> Result<(), Error> {

@@ -40,7 +40,7 @@ use crate::write_and_drain;
 /// All other errors are fatal to the handshake. Errors from TLS processing are wrapped in an
 /// [`io::ErrorKind::InvalidData`]-kind error.
 pub fn complete_handshake<Side: HandshakeSide>(
-    mut handshake: NeedsInput<Side>,
+    mut handshake: NeedsInput<Side, Tcp>,
     io: &mut (impl io::Read + io::Write),
     input: &mut VecInput,
     output: &mut Vec<u8>,
@@ -89,20 +89,20 @@ pub trait HandshakeSide: SideData {
     ///
     /// Yields [`ControlFlow::Continue`] if more input is needed from the peer.
     fn advance(
-        handshake: NeedsInput<Self>,
+        handshake: NeedsInput<Self, Tcp>,
         input: &mut VecInput,
         output: &mut Vec<u8>,
-    ) -> Result<ControlFlow<Self::Output, NeedsInput<Self>>, Error>;
+    ) -> Result<ControlFlow<Self::Output, NeedsInput<Self, Tcp>>, Error>;
 }
 
 impl HandshakeSide for ClientSide {
     type Output = CompletedHandshake<Self, Tcp>;
 
     fn advance(
-        handshake: NeedsInput<Self>,
+        handshake: NeedsInput<Self, Tcp>,
         input: &mut VecInput,
         output: &mut Vec<u8>,
-    ) -> Result<ControlFlow<Self::Output, NeedsInput<Self>>, Error> {
+    ) -> Result<ControlFlow<Self::Output, NeedsInput<Self, Tcp>>, Error> {
         let mut next = handshake.process(input, output)?;
         loop {
             next = match next {
@@ -129,10 +129,10 @@ impl HandshakeSide for ServerSide {
     type Output = ServerHandshake;
 
     fn advance(
-        handshake: NeedsInput<Self>,
+        handshake: NeedsInput<Self, Tcp>,
         input: &mut VecInput,
         output: &mut Vec<u8>,
-    ) -> Result<ControlFlow<Self::Output, NeedsInput<Self>>, Error> {
+    ) -> Result<ControlFlow<Self::Output, NeedsInput<Self, Tcp>>, Error> {
         let mut next = handshake.process(input, output)?;
         loop {
             next = match next {
@@ -164,7 +164,7 @@ pub enum HandshakeError<Side: SideData> {
     /// The handshake needs more data from the peer, but reading it would block.
     ///
     /// Pass the contained value to [`complete_handshake()`] to continue the handshake.
-    WouldBlock(Box<NeedsInput<Side>>),
+    WouldBlock(Box<NeedsInput<Side, Tcp>>),
 }
 
 impl<Side: SideData> From<io::Error> for HandshakeError<Side> {

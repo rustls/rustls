@@ -141,7 +141,7 @@ struct OpenConnection {
 /// The state of the TLS-level connection.
 #[derive(Default)]
 enum TlsState {
-    Handshaking(NeedsInput<ServerSide>),
+    Handshaking(NeedsInput<ServerSide, Tcp>),
     Connected(Connection<ServerSide, Tcp>),
     #[default]
     Failed,

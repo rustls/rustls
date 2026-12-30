@@ -50,7 +50,7 @@ use crate::verify::{
     VerifiedIdentity,
 };
 use crate::{
-    ClientSide, DigitallySignedStruct, DistinguishedName, KeyLog, NeedsInput, RootCertStore,
+    ClientSide, DigitallySignedStruct, DistinguishedName, KeyLog, NeedsInput, RootCertStore, Tcp,
     VecInput,
 };
 
@@ -1903,8 +1903,8 @@ fn roots() -> RootCertStore {
 
 fn process(
     input: &mut VecInput,
-    mut conn: NeedsInput<ClientSide>,
-) -> Result<NeedsInput<ClientSide>, Error> {
+    mut conn: NeedsInput<ClientSide, Tcp>,
+) -> Result<NeedsInput<ClientSide, Tcp>, Error> {
     let mut output = Vec::new();
     loop {
         let next = match conn.process(input, &mut output)? {

@@ -45,7 +45,7 @@ use crate::verify::{
     SignatureVerificationInput, VerifiedIdentity,
 };
 use crate::version::TLS12_VERSION;
-use crate::{NeedsInput, ServerSide};
+use crate::{NeedsInput, ServerSide, Tcp};
 
 #[test]
 fn serversessionvalue_no_sni() {
@@ -1258,7 +1258,7 @@ fn minimal_client_hello() -> ClientHelloPayload {
 /// A server handshake that uses the same configuration for any client.
 struct TestServer {
     config: Arc<ServerConfig>,
-    handshake: Option<NeedsInput<ServerSide>>,
+    handshake: Option<NeedsInput<ServerSide, Tcp>>,
 }
 
 impl TestServer {

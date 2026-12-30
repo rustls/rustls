@@ -46,7 +46,7 @@ impl ClientConnectionBuilder {
     ///
     /// It is a fundamental fact of client TLS connections that the client writes first; the
     /// resulting events are appended to `output`.  The client then always reads the server's
-    /// response, as represented by the [`quic::NeedsInput`] return value.
+    /// response, as represented by the [`NeedsInput`] return value.
     ///
     /// You may wrap this in the [`quic::ClientHandshake::NeedsInput`] variant to generalise the
     /// type to a [`quic::ClientHandshake`].
@@ -57,7 +57,7 @@ impl ClientConnectionBuilder {
         version: quic::Version,
         params: Vec<u8>,
         output: &mut Vec<quic::QuicEvent>,
-    ) -> Result<quic::NeedsInput<ClientSide>, Error> {
+    ) -> Result<NeedsInput<ClientSide, Quic>, Error> {
         self.config.check_quic()?;
 
         let exts = ClientExtensionsInput {
@@ -85,7 +85,7 @@ impl ClientConnectionBuilder {
         // In QUIC mode, handshake output is emitted via `QuicEvent`s, not `tls`.
         debug_assert!(tls.is_empty());
         output.extend(handshaking.cx.transport.events());
-        Ok(quic::NeedsInput(handshaking))
+        Ok(NeedsInput(handshaking))
     }
 
     /// Finalize the builder and create a [`ClientHandshake`].
@@ -98,7 +98,7 @@ impl ClientConnectionBuilder {
     /// [`ClientHandshake`].
     ///
     /// The returned object should be fed data from a single server.
-    pub fn start_handshake(self, tls: &mut Vec<u8>) -> Result<NeedsInput<ClientSide>, Error> {
+    pub fn start_handshake(self, tls: &mut Vec<u8>) -> Result<NeedsInput<ClientSide, Tcp>, Error> {
         let Self {
             config,
             name,
@@ -123,7 +123,7 @@ impl ClientConnectionBuilder {
 #[derive(Debug)]
 pub enum ClientHandshake {
     /// More data needs to be received to make progress.
-    NeedsInput(NeedsInput<ClientSide>),
+    NeedsInput(NeedsInput<ClientSide, Tcp>),
 
     /// The server's presented identity must be verified.
     ///
@@ -152,7 +152,7 @@ impl From<Handshaking<Next<ClientSide>, ClientSide, Tcp>> for ClientHandshake {
     }
 }
 
-impl NeedsInput<ClientSide> {
+impl NeedsInput<ClientSide, Tcp> {
     /// Returns an object you can use to send TLS1.3 early data (a.k.a. "0-RTT data")
     /// to the server.
     ///

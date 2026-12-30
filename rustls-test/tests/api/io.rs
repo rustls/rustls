@@ -19,7 +19,7 @@ use rustls::server::ServerHandshake;
 use rustls::split::ReceiveTrafficState;
 use rustls::{
     ClientConfig, ClientSide, CompletedHandshake, HandshakeKind, NeedsInput, ServerConfig,
-    ServerSide, SliceInput, VecInput,
+    ServerSide, SliceInput, Tcp, VecInput,
 };
 use rustls_test::{
     ClientConfigExt, ClientConnectionBuilderExt, KeyType, LazyConnection, MultiTest, OtherSession,
@@ -2285,8 +2285,8 @@ fn server_needs_input(
     client_config: ClientConfig,
     server_config: ServerConfig,
 ) -> (
-    NeedsInput<ClientSide>,
-    NeedsInput<ServerSide>,
+    NeedsInput<ClientSide, Tcp>,
+    NeedsInput<ServerSide, Tcp>,
     Vec<u8>,
     Vec<u8>,
 ) {

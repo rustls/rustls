@@ -1,17 +1,16 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::ops::Deref;
 use core::{fmt, mem};
 
 use pki_types::FipsStatus;
 
 use crate::TlsInputBuffer;
 use crate::client::ClientSide;
+use crate::common_state::Protocol;
 pub use crate::common_state::Side;
-use crate::common_state::{ConnectionOutputs, Protocol};
 use crate::conn::{
-    ClientNext, CompletedHandshake, Connection, Context, Handshaking, Next, ReceivePath,
-    ServerNext, SideData, Transport, VerifyPeerIdentity, sealed,
+    ClientNext, CompletedHandshake, Connection, Context, Handshaking, NeedsInput, Next,
+    ReceivePath, ServerNext, SideData, Transport, VerifyPeerIdentity, sealed,
 };
 use crate::crypto::cipher::{AeadKey, Iv, Payload};
 use crate::crypto::tls13::{Hkdf, HkdfExpander, Label, OkmBlock};
@@ -34,7 +33,7 @@ use crate::tls13::key_schedule::{
 #[derive(Debug)]
 pub enum ClientHandshake {
     /// More data needs to be received to make progress.
-    NeedsInput(NeedsInput<ClientSide>),
+    NeedsInput(NeedsInput<ClientSide, Quic>),
 
     /// The server's presented identity must be verified.
     ///
@@ -60,7 +59,7 @@ impl From<Handshaking<Next<ClientSide>, ClientSide, Quic>> for ClientHandshake {
 #[derive(Debug)]
 pub enum ServerHandshake {
     /// More data needs to be received to make progress.
-    NeedsInput(NeedsInput<ServerSide>),
+    NeedsInput(NeedsInput<ServerSide, Quic>),
 
     /// A complete `ClientHello` has been received.
     ///
@@ -87,7 +86,7 @@ impl ServerHandshake {
     /// [`ServerHandshake`].
     ///
     /// The returned object should be fed data from a single potential client.
-    pub fn start(version: Version) -> NeedsInput<ServerSide> {
+    pub fn start(version: Version) -> NeedsInput<ServerSide, Quic> {
         NeedsInput(Handshaking::for_acceptor(Quic {
             version,
             ..Quic::default()
@@ -140,15 +139,7 @@ impl Handshaking<ChooseConfig, ServerSide, Quic> {
     }
 }
 
-/// More data needs to be processed to make progress.
-///
-/// Provide the data to [`Self::process()`].
-///
-/// This type dereferences to [`ConnectionOutputs`]. Individual outputs are `None`
-/// until they are learned during the handshake.
-pub struct NeedsInput<Side: SideData>(pub(crate) Handshaking<Side::PeerState, Side, Quic>);
-
-impl<Side: SideData> NeedsInput<Side> {
+impl<Side: SideData> NeedsInput<Side, Quic> {
     /// Return the TLS-encoded transport parameters received from the peer.
     ///
     /// While the transport parameters are available before the handshake completes,
@@ -206,26 +197,6 @@ impl<Side: SideData> NeedsInput<Side> {
             .into_progress()?;
         output.extend(next.cx.transport.events());
         Ok(Side::QuicHandshake::from(next))
-    }
-
-    /// Returns data learned during the connection, specific to this side.
-    pub fn side(&self) -> &Side {
-        &self.0.cx.side
-    }
-}
-
-impl<Side: SideData> Deref for NeedsInput<Side> {
-    type Target = ConnectionOutputs;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0.cx.outputs
-    }
-}
-
-impl<Side: SideData> fmt::Debug for NeedsInput<Side> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("quic::NeedsInput")
-            .finish_non_exhaustive()
     }
 }
 

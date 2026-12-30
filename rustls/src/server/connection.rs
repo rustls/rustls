@@ -39,7 +39,7 @@ impl<T: Transport> Handshaking<PeerState, ServerSide, T> {
 #[derive(Debug)]
 pub enum ServerHandshake {
     /// More data needs to be received to make progress.
-    NeedsInput(NeedsInput<ServerSide>),
+    NeedsInput(NeedsInput<ServerSide, Tcp>),
 
     /// A complete `ClientHello` has been received.
     ///
@@ -71,7 +71,7 @@ impl ServerHandshake {
     /// [`ServerHandshake`].
     ///
     /// The returned object should be fed data from a single potential client.
-    pub fn start() -> NeedsInput<ServerSide> {
+    pub fn start() -> NeedsInput<ServerSide, Tcp> {
         NeedsInput(Handshaking::for_acceptor(Tcp))
     }
 }
@@ -160,7 +160,7 @@ impl Handshaking<ChooseConfig, ServerSide, Tcp> {
     }
 }
 
-impl NeedsInput<ServerSide> {
+impl NeedsInput<ServerSide, Tcp> {
     /// Returns an object you can use to send TLS1.3 half-RTT (a.k.a. "0.5-RTT") data to the client.
     ///
     /// This is application data sent before the client has completed the handshake.
@@ -298,7 +298,7 @@ impl ReceivedEarlyData {
     ///
     /// The returned [`NeedsInput`] should be given the same input buffer: it may
     /// already contain further messages from the client.
-    pub fn into_next(self) -> (Vec<u8>, NeedsInput<ServerSide>) {
+    pub fn into_next(self) -> (Vec<u8>, NeedsInput<ServerSide, Tcp>) {
         (self.data, NeedsInput(self.next))
     }
 

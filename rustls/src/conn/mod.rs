@@ -329,9 +329,11 @@ impl fmt::Debug for MessageHandler<'_, '_> {
 ///
 /// This type dereferences to [`ConnectionOutputs`]. Individual outputs are `None`
 /// until they are learned during the handshake.
-pub struct NeedsInput<Side: SideData>(pub(crate) Handshaking<Side::PeerState, Side, Tcp>);
+pub struct NeedsInput<Side: SideData, T: Transport>(
+    pub(crate) Handshaking<Side::PeerState, Side, T>,
+);
 
-impl<Side: SideData> NeedsInput<Side> {
+impl<Side: SideData> NeedsInput<Side, Tcp> {
     /// Progress the handshake by receiving further data.
     ///
     /// The data is obtained via `input`.  Any output produced is appended to `tls` and
@@ -356,14 +358,16 @@ impl<Side: SideData> NeedsInput<Side> {
     pub fn early_exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
         self.0.cx.outputs.early_exporter()
     }
+}
 
+impl<Side: SideData, T: Transport> NeedsInput<Side, T> {
     /// Returns data learned during the connection, specific to this side.
     pub fn side(&self) -> &Side {
         &self.0.cx.side
     }
 }
 
-impl<Side: SideData> Deref for NeedsInput<Side> {
+impl<Side: SideData, T: Transport> Deref for NeedsInput<Side, T> {
     type Target = ConnectionOutputs;
 
     fn deref(&self) -> &Self::Target {
@@ -371,7 +375,7 @@ impl<Side: SideData> Deref for NeedsInput<Side> {
     }
 }
 
-impl<S: SideData> fmt::Debug for NeedsInput<S> {
+impl<Side: SideData, T: Transport> fmt::Debug for NeedsInput<Side, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NeedsInput")
             .finish_non_exhaustive()
