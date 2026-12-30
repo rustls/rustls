@@ -3,19 +3,22 @@ use core::fmt;
 
 use pki_types::{DnsName, FipsStatus};
 
-#[cfg(doc)]
-use super::config::ServerConfig;
+use super::config::{ClientHello, ServerConfig};
 use crate::common_state::{Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
-    Accepted, CompletedHandshake, Context, DataKind, Handshaking, KeyingMaterialExporter,
-    NeedsInput, Next, Processed, SendPath, ServerNext, SideData, Tcp, Transport,
-    VerifyPeerIdentity,
+    CompletedHandshake, Context, DataKind, Handshaking, KeyingMaterialExporter, NeedsInput, Next,
+    Processed, SendPath, ServerNext, SideData, Tcp, Transport, VerifyPeerIdentity,
 };
 use crate::crypto::cipher::OutboundPlain;
-use crate::error::Error;
+use crate::error::{ApiMisuse, Error};
+use crate::msgs::ServerExtensionsInput;
 use crate::quic::ServerHandshake as QuicServerHandshake;
-use crate::server::hs::{ApplicationState, PeerState, ReadClientHello, VerifyClientIdentity};
+use crate::server::hs::{
+    ApplicationState, ChooseConfig, PeerState, ReadClientHello, VerifyClientIdentity,
+};
+use crate::sync::Arc;
+use crate::tracing::trace;
 use crate::verify::ClientIdentity;
 
 impl<T: Transport> Handshaking<PeerState, ServerSide, T> {
@@ -42,8 +45,8 @@ pub enum ServerHandshake {
     /// A complete `ClientHello` has been received.
     ///
     /// The handshake can be progressed by choosing a [`ServerConfig`] based on
-    /// [`Accepted::client_hello()`] and providing it to [`Accepted::choose_config()`].
-    Accepted(Accepted<Tcp>),
+    /// [`Handshaking::client_hello()`] and providing it to [`Handshaking::choose_config()`].
+    Accepted(Handshaking<ChooseConfig, ServerSide, Tcp>),
 
     /// The client's presented identity must be verified.
     ///
@@ -95,6 +98,66 @@ impl From<Handshaking<Next<ServerSide>, ServerSide, Tcp>> for ServerHandshake {
             ServerNext::VerifyClientIdentity(verify) => Self::VerifyClientIdentity(verify),
             ServerNext::Complete(conn) => Self::Complete(conn),
         }
+    }
+}
+
+impl<T: Transport> Handshaking<ChooseConfig, ServerSide, T> {
+    /// Get the [`ClientHello`] for this connection.
+    pub fn client_hello(&self) -> ClientHello<'_> {
+        let ch = self.state.client_hello();
+        trace!("client_hello(): {ch:#?}");
+        ch
+    }
+
+    /// Set the resumption data to embed in future resumption tickets supplied to the client.
+    ///
+    /// Defaults to the empty byte string. Must be less than 2^15 bytes to allow room for other
+    /// data.
+    ///
+    /// Integrity will be assured by rustls, but the data will be visible to the client. If secrecy
+    /// from the client is desired, encrypt the data separately.
+    pub fn set_resumption_data(&mut self, data: &[u8]) -> Result<(), Error> {
+        if data.len() >= (1 << 15) {
+            return Err(ApiMisuse::ResumptionDataTooLarge.into());
+        }
+
+        self.state.set_resumption_data(data);
+        Ok(())
+    }
+
+    pub(crate) fn partial_choose_config(
+        self,
+        config: Arc<ServerConfig>,
+        exts: ServerExtensionsInput,
+        tls: &mut Vec<u8>,
+    ) -> Result<Handshaking<Next<ServerSide>, ServerSide, T>, Error> {
+        let Handshaking { state, mut cx } = self;
+        cx.outputs.fips = config.fips();
+        let result = match cx
+            .send
+            .set_max_fragment_size(config.max_fragment_size)
+        {
+            Ok(()) => state.use_config(config, exts, &mut cx.output(tls)),
+            Err(err) => Err(err),
+        };
+        cx.advance(result, tls)
+    }
+}
+
+impl Handshaking<ChooseConfig, ServerSide, Tcp> {
+    /// Choose a [`ServerConfig`] to progress the handshake.
+    ///
+    /// Output to send to the peer is appended to `tls`.  Typically, this is the `ServerHello`,
+    /// but it may also be an `Alert` if an error is returned.
+    ///
+    /// Returns an error if configuration-dependent validation of the received `ClientHello` message fails.
+    pub fn choose_config(
+        self,
+        config: Arc<ServerConfig>,
+        tls: &mut Vec<u8>,
+    ) -> Result<ServerHandshake, Error> {
+        self.partial_choose_config(config, ServerExtensionsInput::default(), tls)
+            .map(ServerHandshake::from)
     }
 }
 

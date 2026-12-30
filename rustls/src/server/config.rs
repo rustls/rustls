@@ -87,13 +87,13 @@ pub struct ServerConfig {
     /// the default.
     ///
     /// rustls enforces an arbitrary minimum of 32 bytes for this field.
-    /// Out of range values are reported as errors from [`Accepted::choose_config()`].
+    /// Out of range values are reported as errors from [`Handshaking::choose_config()`].
     ///
     /// Setting this value to a little less than the TCP MSS may improve latency
     /// for stream-y workloads.
     ///
     /// [TLS maximum]: https://www.rfc-editor.org/info/rfc9846#section-5.1
-    /// [`Accepted::choose_config()`]: super::Accepted::choose_config()
+    /// [`Handshaking::choose_config()`]: crate::Handshaking::choose_config()
     pub max_fragment_size: Option<usize>,
 
     /// How to store client sessions.

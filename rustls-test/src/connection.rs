@@ -12,10 +12,10 @@ use rustls::client::{ClientConnectionBuilder, ClientHandshake, WriteEarlyData};
 use rustls::crypto::cipher::{OutboundPlain, Payload};
 use rustls::error::{ApiMisuse, Error};
 use rustls::quic::{self, DirectionalKeys, Quic, QuicEvent, Space, Version};
-use rustls::server::{Accepted, ServerHandshake};
+use rustls::server::{ChooseConfig, ServerHandshake};
 use rustls::split::SplitConnection;
 use rustls::{
-    ClientSide, CompletedHandshake, Connection, ConnectionOutputs, ExtractedSecrets,
+    ClientSide, CompletedHandshake, Connection, ConnectionOutputs, ExtractedSecrets, Handshaking,
     KeyingMaterialExporter, NeedsInput, ServerConfig, ServerSide, SideData, Tcp, TlsInputBuffer,
     VecInput,
 };
@@ -713,7 +713,7 @@ pub struct ServerContext {
 impl ServerContext {
     fn choose_config(
         &self,
-        mut accepted: Accepted<Tcp>,
+        mut accepted: Handshaking<ChooseConfig, ServerSide, Tcp>,
         tls: &mut Vec<u8>,
     ) -> Result<ServerHandshake, Error> {
         if let Some(data) = &self.resumption_data {

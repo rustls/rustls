@@ -22,10 +22,8 @@ use crate::tls13::key_schedule::KeyScheduleTrafficSend;
 pub mod kernel;
 
 mod handshake;
-pub use handshake::{Accepted, CompletedHandshake, Tcp, Transport, VerifyPeerIdentity};
-pub(crate) use handshake::{
-    ClientNext, Context, Handshaking, Processed, ServerNext, peer_states, sealed,
-};
+pub(crate) use handshake::{ClientNext, Context, Processed, ServerNext, peer_states, sealed};
+pub use handshake::{CompletedHandshake, Handshaking, Tcp, Transport, VerifyPeerIdentity};
 
 mod receive;
 pub(crate) use receive::{

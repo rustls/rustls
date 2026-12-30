@@ -456,7 +456,10 @@ impl From<ReadClientHello> for Next<ServerSide> {
     }
 }
 
-pub(crate) struct ChooseConfig {
+/// A `ClientHello` message has been received, and a [`ServerConfig`] must be chosen.
+///
+/// See [`Handshaking::choose_config()`][crate::Handshaking::choose_config] for how to proceed.
+pub struct ChooseConfig {
     protocol: Protocol,
     resumption_data: Vec<u8>,
     client_hello: Input<'static>,

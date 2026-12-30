@@ -10,14 +10,14 @@ use crate::client::ClientSide;
 pub use crate::common_state::Side;
 use crate::common_state::{ConnectionOutputs, Protocol};
 use crate::conn::{
-    Accepted, ClientNext, CompletedHandshake, Connection, Context, Handshaking, Next, ReceivePath,
+    ClientNext, CompletedHandshake, Connection, Context, Handshaking, Next, ReceivePath,
     ServerNext, SideData, Transport, VerifyPeerIdentity, sealed,
 };
 use crate::crypto::cipher::{AeadKey, Iv, Payload};
 use crate::crypto::tls13::{Hkdf, HkdfExpander, Label, OkmBlock};
 use crate::error::{ApiMisuse, Error, PeerMisbehaved};
 use crate::msgs::{Message, MessagePayload, ServerExtensionsInput, TransportParameters};
-use crate::server::{ServerConfig, ServerSide};
+use crate::server::{ChooseConfig, ServerConfig, ServerSide};
 use crate::suites::SupportedCipherSuite;
 use crate::sync::Arc;
 use crate::tls13::Tls13CipherSuite;
@@ -65,8 +65,8 @@ pub enum ServerHandshake {
     /// A complete `ClientHello` has been received.
     ///
     /// The handshake can be progressed by choosing a [`ServerConfig`] based on
-    /// [`Accepted::client_hello()`] and providing it to [`Accepted::choose_config()`].
-    Accepted(Accepted<Quic>),
+    /// [`Handshaking::client_hello()`] and providing it to [`Handshaking::choose_config()`].
+    Accepted(Handshaking<ChooseConfig, ServerSide, Quic>),
 
     /// The client's presented identity must be verified.
     ///
@@ -106,11 +106,11 @@ impl From<Handshaking<Next<ServerSide>, ServerSide, Quic>> for ServerHandshake {
     }
 }
 
-impl Accepted<Quic> {
+impl Handshaking<ChooseConfig, ServerSide, Quic> {
     /// Choose a [`ServerConfig`] to progress the handshake.
     ///
-    /// Resolves an [`Accepted`], providing the [`ServerConfig`] that should be used for
-    /// the session, and the TLS-encoded QUIC transport parameters to send.
+    /// This takes the [`ServerConfig`] that should be used for the session, and the TLS-encoded
+    /// QUIC transport parameters to send.
     ///
     /// Returns an error if configuration-dependent validation of the received
     /// `ClientHello` message fails.
@@ -125,7 +125,7 @@ impl Accepted<Quic> {
         config.check_quic()?;
 
         let exts = ServerExtensionsInput {
-            transport_parameters: Some(match self.0.cx.transport.version {
+            transport_parameters: Some(match self.cx.transport.version {
                 Version::V1 | Version::V2 => TransportParameters::Quic(Payload::new(params)),
             }),
         };

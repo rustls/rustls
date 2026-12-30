@@ -1,6 +1,6 @@
 //! Transport-generic handshake machinery.
 //!
-//! [`Accepted`] and [`VerifyPeerIdentity`] are public and generic over [`Transport`].
+//! [`Handshaking`] and [`VerifyPeerIdentity`] are public and generic over [`Transport`].
 //!
 //! The remaining public handshake types (`rustls::{NeedsInput, ClientHandshake,
 //! ServerHandshake}` and their `rustls::quic` counterparts) are thin shims over the types
@@ -22,17 +22,16 @@ use super::{
 use crate::client::{self, ClientSide};
 use crate::common_state::{ConnectionOutputs, Protocol, UnborrowedPayload, maybe_send_fatal_alert};
 use crate::crypto::VerifiedIdentity;
-use crate::error::{ApiMisuse, Error};
-use crate::msgs::{Delocator, ServerExtensionsInput};
+use crate::error::Error;
+use crate::msgs::Delocator;
 use crate::quic::{Quic, QuicEvent, QuicOutput};
-use crate::server::{
-    self, ApplicationState, ChooseConfig, ClientHello, ServerConfig, ServerHandshake, ServerSide,
-};
-use crate::sync::Arc;
-use crate::tracing::trace;
+use crate::server::{self, ApplicationState, ChooseConfig, ServerSide};
 
 /// A handshake that is in state `St`.
-pub(crate) struct Handshaking<St, Side: SideData, T: Transport> {
+///
+/// What can be done to progress the handshake depends on the state. The states themselves are
+/// opaque, and can be used to refer to a handshake that needs specific input.
+pub struct Handshaking<St, Side: SideData, T: Transport> {
     pub(crate) state: St,
     pub(crate) cx: Context<Side, T>,
 }
@@ -87,6 +86,13 @@ impl<Side: SideData, T: Transport> Handshaking<Side::PeerState, Side, T> {
                 cx,
             }),
         })
+    }
+}
+
+impl<St, Side: SideData, T: Transport> fmt::Debug for Handshaking<St, Side, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Handshaking")
+            .finish_non_exhaustive()
     }
 }
 
@@ -159,7 +165,7 @@ impl<Side: SideData, T: Transport> Context<Side, T> {
     }
 
     /// Progress to `next`, sending an alert if it is an error that warrants one.
-    fn advance<St>(
+    pub(crate) fn advance<St>(
         mut self,
         next: Result<St, Error>,
         tls: &mut Vec<u8>,
@@ -233,7 +239,7 @@ impl<Side: SideData, T: Transport> Processed<Side, T> {
 /// The states a server handshake can be in, for any transport.
 pub(crate) enum ServerNext<T: Transport> {
     NeedsInput(Handshaking<server::PeerState, ServerSide, T>),
-    ChooseConfig(Accepted<T>),
+    ChooseConfig(Handshaking<ChooseConfig, ServerSide, T>),
     VerifyClientIdentity(VerifyPeerIdentity<ServerSide, T>),
     Complete(CompletedHandshake<ServerSide, T>),
 }
@@ -243,7 +249,7 @@ impl<T: Transport> From<Handshaking<Next<ServerSide>, ServerSide, T>> for Server
         let Handshaking { state, cx } = handshaking;
         match state {
             Next::Application(ApplicationState::ChooseConfig(state)) => {
-                Self::ChooseConfig(Accepted(Handshaking { state, cx }))
+                Self::ChooseConfig(Handshaking { state, cx })
             }
             Next::Application(ApplicationState::VerifyClientIdentity(state)) => {
                 Self::VerifyClientIdentity(VerifyPeerIdentity(Handshaking { state, cx }))
@@ -271,79 +277,6 @@ impl<T: Transport> From<Handshaking<Next<ClientSide>, ClientSide, T>> for Client
             Next::Traffic(state) => Self::Complete(cx.complete(state)),
             Next::Peer(state) => Self::NeedsInput(Handshaking { state, cx }),
         }
-    }
-}
-
-/// Represents that a `ClientHello` message has been received.
-///
-/// The handshake can be progressed by choosing a [`ServerConfig`] based on
-/// [`Self::client_hello()`] and providing it to [`Self::choose_config()`].
-pub struct Accepted<T: Transport>(pub(crate) Handshaking<ChooseConfig, ServerSide, T>);
-
-impl<T: Transport> Accepted<T> {
-    /// Get the [`ClientHello`] for this connection.
-    pub fn client_hello(&self) -> ClientHello<'_> {
-        let ch = self.0.state.client_hello();
-        trace!("Accepted::client_hello(): {ch:#?}");
-        ch
-    }
-
-    /// Set the resumption data to embed in future resumption tickets supplied to the client.
-    ///
-    /// Defaults to the empty byte string. Must be less than 2^15 bytes to allow room for other
-    /// data.
-    ///
-    /// Integrity will be assured by rustls, but the data will be visible to the client. If secrecy
-    /// from the client is desired, encrypt the data separately.
-    pub fn set_resumption_data(&mut self, data: &[u8]) -> Result<(), Error> {
-        if data.len() >= (1 << 15) {
-            return Err(ApiMisuse::ResumptionDataTooLarge.into());
-        }
-
-        self.0.state.set_resumption_data(data);
-        Ok(())
-    }
-
-    pub(crate) fn partial_choose_config(
-        self,
-        config: Arc<ServerConfig>,
-        exts: ServerExtensionsInput,
-        tls: &mut Vec<u8>,
-    ) -> Result<Handshaking<Next<ServerSide>, ServerSide, T>, Error> {
-        let Handshaking { state, mut cx } = self.0;
-        cx.outputs.fips = config.fips();
-        let result = match cx
-            .send
-            .set_max_fragment_size(config.max_fragment_size)
-        {
-            Ok(()) => state.use_config(config, exts, &mut cx.output(tls)),
-            Err(err) => Err(err),
-        };
-        cx.advance(result, tls)
-    }
-}
-
-impl Accepted<Tcp> {
-    /// Choose a [`ServerConfig`] to progress the handshake.
-    ///
-    /// Output to send to the peer is appended to `tls`.  Typically, this is the `ServerHello`,
-    /// but it may also be an `Alert` if an error is returned.
-    ///
-    /// Returns an error if configuration-dependent validation of the received `ClientHello` message fails.
-    pub fn choose_config(
-        self,
-        config: Arc<ServerConfig>,
-        tls: &mut Vec<u8>,
-    ) -> Result<ServerHandshake, Error> {
-        self.partial_choose_config(config, ServerExtensionsInput::default(), tls)
-            .map(ServerHandshake::from)
-    }
-}
-
-impl<T: Transport> fmt::Debug for Accepted<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Accepted")
-            .finish_non_exhaustive()
     }
 }
 

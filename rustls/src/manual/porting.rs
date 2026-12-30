@@ -59,7 +59,7 @@ The new [`ClientHandshake`] and [`ServerHandshake`] types represent each step of
 so you can choose a configuration or verify the peer outside the library.
 
 - [`NeedsInput`] needs more data from the peer.
-- [`Accepted`] needs a [`ServerConfig`], chosen using the received `ClientHello`.
+- [`ChooseConfig`] needs a [`ServerConfig`], chosen using the received `ClientHello`.
 - [`VerifyPeerIdentity`] needs the peer's identity to be verified, which can happen asynchronously.
 - [`ReceivedEarlyData`] contains early data from the client.
 - [`Connection`] is the result of a completed handshake.
@@ -148,9 +148,9 @@ a type name are methods on 0.23 connections or configuration builders.
 | `with_client_cert_resolver()` | [`with_client_credential_resolver()`] | |
 | `CryptoProvider::install_default()` | None | Pass a [`CryptoProvider`] to the builder. |
 
-[`Accepted`]: crate::server::Accepted
 [`AlertDescription`]: crate::error::AlertDescription
 [`CertificateError`]: crate::error::CertificateError
+[`ChooseConfig`]: crate::server::ChooseConfig
 [`CipherSuite`]: crate::crypto::CipherSuite
 [`ClientConfig::builder()`]: crate::ClientConfig::builder
 [`ClientConfig::connect()`]: crate::ClientConfig::connect

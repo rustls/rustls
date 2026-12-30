@@ -25,8 +25,6 @@ pub use config::{
 mod connection;
 pub use connection::{ReceivedEarlyData, ServerHandshake, ServerSide, WriteHalfRttData};
 
-pub use crate::conn::Accepted;
-
 pub(crate) mod handy;
 pub use handy::NoServerSessionStorage;
 #[cfg(all(feature = "webpki", feature = "std"))]
@@ -35,7 +33,8 @@ pub use handy::ServerNameResolver;
 pub use handy::ServerSessionMemoryCache;
 
 mod hs;
-pub(crate) use hs::{ApplicationState, ChooseConfig, PeerState, ServerHandler};
+pub use hs::ChooseConfig;
+pub(crate) use hs::{ApplicationState, PeerState, ServerHandler};
 
 pub(crate) mod tls12;
 pub(crate) use tls12::TLS12_HANDLER;

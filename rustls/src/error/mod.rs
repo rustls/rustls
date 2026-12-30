@@ -1789,9 +1789,9 @@ pub enum ApiMisuse {
         maximum: usize,
     },
 
-    /// [`Accepted::set_resumption_data()`] is limited to 32KB of data.
+    /// [`Handshaking::set_resumption_data()`] is limited to 32KB of data.
     ///
-    /// [`Accepted::set_resumption_data()`]: crate::server::Accepted::set_resumption_data()
+    /// [`Handshaking::set_resumption_data()`]: crate::Handshaking::set_resumption_data()
     ResumptionDataTooLarge,
 
     /// [`StoresServerSessions::lifetime()`] returned more than seven days.

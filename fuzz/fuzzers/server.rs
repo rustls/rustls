@@ -6,8 +6,8 @@ extern crate rustls;
 use std::io;
 use std::sync::Arc;
 
-use rustls::server::{Accepted, ServerHandshake};
-use rustls::{Connection, Error, ServerConfig, ServerSide, Tcp, VecInput};
+use rustls::server::{ChooseConfig, ServerHandshake};
+use rustls::{Connection, Error, Handshaking, ServerConfig, ServerSide, Tcp, VecInput};
 
 fuzz_target!(|data: &[u8]| {
     // The first byte used to select an API; skip it to keep the corpus valid.
@@ -47,7 +47,7 @@ fn fuzz_handshake_api(data: &[u8]) {
     }
 }
 
-fn choose_config(accepted: Accepted<Tcp>, output: &mut Vec<u8>) -> Result<ServerHandshake, Error> {
+fn choose_config(accepted: Handshaking<ChooseConfig, ServerSide, Tcp>, output: &mut Vec<u8>) -> Result<ServerHandshake, Error> {
     accepted.choose_config(
         Arc::new(
             ServerConfig::builder(rustls_fuzzing_provider::PROVIDER.into())
