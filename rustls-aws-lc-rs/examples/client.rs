@@ -12,6 +12,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 
 use rustls::VecInput;
+use rustls::client::ClientHandshake;
 use rustls_aws_lc_rs::DEFAULT_PROVIDER;
 
 fn main() -> Result<(), Box<dyn core::error::Error>> {
@@ -28,22 +29,35 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     let server_name = "pq.cloudflareresearch.com".try_into()?;
 
     let mut output = Vec::new();
-    let mut conn = Arc::new(config)
+    let mut handshake = Arc::new(config)
         .connect(server_name)
-        .build(&mut output)?;
+        .start_handshake(&mut output)?;
     let mut sock = TcpStream::connect("pq.cloudflareresearch.com:443").unwrap();
     let mut input = VecInput::default();
     let mut plaintext = Vec::new();
 
-    while conn.is_handshaking() {
+    let mut conn = loop {
         sock.write_all(&output)?;
         output.clear();
         if input.read(&mut sock)? == 0 {
             return Err("server closed connection during handshake".into());
         }
-        conn.read_tls(&mut input, &mut output)
-            .handle_all(&mut plaintext)?;
-    }
+
+        let mut next = handshake.process(&mut input, &mut output)?;
+        if let ClientHandshake::VerifyServerIdentity(verify) = next {
+            next = verify.with_config(&mut output)?;
+            if let ClientHandshake::NeedsInput(handshake) = next {
+                // The rest of the server's messages may already be in `input`.
+                next = handshake.process(&mut input, &mut output)?;
+            }
+        }
+
+        handshake = match next {
+            ClientHandshake::NeedsInput(handshake) => handshake,
+            ClientHandshake::Complete(conn) => break conn,
+            state => return Err(format!("unexpected handshake state {state:?}").into()),
+        };
+    };
 
     let ciphersuite = conn.negotiated_cipher_suite().unwrap();
     eprintln!("Current ciphersuite: {:?}", ciphersuite.suite());
