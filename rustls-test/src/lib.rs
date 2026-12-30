@@ -35,6 +35,12 @@ use rustls::{
 };
 use tracing::{Event, Level, Metadata, field, span, subscriber};
 
+mod connection;
+pub use connection::{
+    ClientConnectionBuilderExt, LazyConnection, LazyIoState, LazyMessageHandler,
+    LazyQuicConnection, LazySide, QuicServerContext, ServerContext, Step,
+};
+
 macro_rules! embed_files {
     (
         $(

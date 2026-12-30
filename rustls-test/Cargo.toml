@@ -13,6 +13,7 @@ zlib = ["rustls/zlib"]
 
 [dependencies]
 rustls = { path = "../rustls", default-features = false, features = ["std", "webpki"] }
+rustls-util = { path = "../rustls-util", default-features = false }
 tracing = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
@@ -20,7 +21,6 @@ macro_rules_attribute = { workspace = true }
 num-bigint = { workspace = true }
 pki-types = { workspace = true }
 rustls-aws-lc-rs = { path = "../rustls-aws-lc-rs", features = ["std"] }
-rustls-util = { path = "../rustls-util", default-features = false }
 x509-parser = { workspace = true }
 webpki = { workspace = true }
 webpki-roots = { workspace = true }
