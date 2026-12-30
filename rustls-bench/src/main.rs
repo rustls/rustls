@@ -23,7 +23,7 @@ use rustls::{
     ClientConfig, ClientSide, Connection, HandshakeKind, RootCertStore, ServerConfig, ServerSide,
     SideData, SliceInput, Tcp,
 };
-use rustls_test::KeyType;
+use rustls_test::{ClientConnectionBuilderExt, KeyType, LazyConnection, LazySide};
 
 pub fn main() {
     let args = Args::parse();
@@ -149,9 +149,6 @@ struct Args {
     #[arg(long, default_value = "1", help = "Number of threads to use")]
     threads: NonZeroUsize,
 
-    #[arg(long, value_enum, default_value_t = Api::Both, help = "Choose `Connection` or `States` API")]
-    api: Api,
-
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -240,22 +237,6 @@ enum Command {
     AllTests,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum Api {
-    Both,
-    Connection,
-    States,
-}
-
-impl Api {
-    fn use_connection(&self) -> bool {
-        matches!(*self, Self::Both | Self::Connection)
-    }
-    fn use_states(&self) -> bool {
-        matches!(*self, Self::Both | Self::States)
-    }
-}
-
 fn all_tests(args: &Args) {
     let provider = args
         .provider
@@ -296,7 +277,7 @@ fn bench_handshake(params: &Parameters) {
     });
 
     // warm up, and prime session cache for resumptions
-    bench_handshake_connection(
+    bench_handshake_one(
         1,
         ResumptionParam::No,
         client_config.clone(),
@@ -304,108 +285,19 @@ fn bench_handshake(params: &Parameters) {
         &params.without_latency_measurement(),
     );
 
-    if params.api.use_connection() {
-        let results = multithreaded(
-            params.threads,
-            &client_config,
-            &server_config,
-            move |client_config, server_config| {
-                bench_handshake_connection(
-                    rounds,
-                    params.resume,
-                    client_config,
-                    server_config,
-                    params,
-                )
-            },
-        );
+    let results = multithreaded(
+        params.threads,
+        &client_config,
+        &server_config,
+        move |client_config, server_config| {
+            bench_handshake_one(rounds, params.resume, client_config, server_config, params)
+        },
+    );
 
-        report_handshake_result("handshakes(Connection)", params, rounds, results);
-    }
-
-    if params.api.use_states() {
-        let results = multithreaded(
-            params.threads,
-            &client_config,
-            &server_config,
-            move |client_config, server_config| {
-                bench_handshake_states(rounds, params.resume, client_config, server_config, params)
-            },
-        );
-
-        report_handshake_result("handshakes(States)", params, rounds, results);
-    }
+    report_handshake_result("handshakes", params, rounds, results);
 }
 
-fn bench_handshake_connection(
-    mut rounds: u64,
-    resume: ResumptionParam,
-    client_config: Arc<ClientConfig>,
-    server_config: Arc<ServerConfig>,
-    params: &Parameters,
-) -> Timings {
-    let mut timings = Timings::default();
-    let mut client_buffer = Vec::with_capacity(64 * 1024);
-    let mut server_buffer = Vec::with_capacity(64 * 1024);
-    let mut client_latency = params.open_latency_file("client");
-    let mut server_latency = params.open_latency_file("server");
-
-    while rounds > 0 {
-        let mut client_time = 0f64;
-        let mut server_time = 0f64;
-
-        client_buffer.clear();
-        server_buffer.clear();
-
-        let mut client = time(&mut client_time, || {
-            let server_name = "localhost".try_into().unwrap();
-            client_config
-                .connect(server_name)
-                .build(&mut client_buffer)
-                .unwrap()
-        });
-        let mut server = time(&mut server_time, || {
-            Connection::new(server_config.clone()).unwrap()
-        });
-
-        time(&mut server_time, || {
-            transfer(&mut client_buffer, &mut server_buffer, &mut server, None);
-        });
-        time(&mut client_time, || {
-            transfer(&mut server_buffer, &mut client_buffer, &mut client, None);
-        });
-        time(&mut server_time, || {
-            transfer(&mut client_buffer, &mut server_buffer, &mut server, None);
-        });
-        time(&mut client_time, || {
-            transfer(&mut server_buffer, &mut client_buffer, &mut client, None);
-        });
-
-        // check we reached idle
-        assert!(!client.is_handshaking());
-        assert!(!server.is_handshaking());
-
-        // if we achieved the desired handshake shape, count this handshake.
-        if client.handshake_kind() == Some(resume.as_handshake_kind())
-            && server.handshake_kind() == Some(resume.as_handshake_kind())
-        {
-            client_latency.sample(client_time);
-            server_latency.sample(server_time);
-            timings.client += client_time;
-            timings.server += server_time;
-            rounds -= 1;
-        } else {
-            // otherwise, this handshake is ignored against the quota for this thread,
-            // and serves just to refresh the session cache.  that is mainly
-            // necessary for TLS1.3, where tickets are single-use and limited to
-            // 8 per server.
-        }
-    }
-
-    timings
-}
-
-fn bench_handshake_states(
+fn bench_handshake_one(
     mut rounds: u64,
     resume: ResumptionParam,
     client_config: Arc<ClientConfig>,
@@ -639,18 +531,16 @@ fn bench_bulk(params: &Parameters) {
     let server_config = params.server_config();
     let rounds = params.bulk_rounds();
 
-    if params.api.use_connection() {
-        let results = multithreaded(
-            params.threads,
-            &client_config,
-            &server_config,
-            move |client_config, server_config| {
-                bench_bulk_one(client_config, server_config, params.plaintext_size, rounds)
-            },
-        );
+    let results = multithreaded(
+        params.threads,
+        &client_config,
+        &server_config,
+        move |client_config, server_config| {
+            bench_bulk_one(client_config, server_config, params.plaintext_size, rounds)
+        },
+    );
 
-        report_bulk_result("bulk", params, results, rounds);
-    }
+    report_bulk_result("bulk", params, results, rounds);
 }
 
 fn bench_bulk_one(
@@ -661,20 +551,16 @@ fn bench_bulk_one(
 ) -> BulkTimings {
     let server_name = "localhost".try_into().unwrap();
     let mut client_buffer = Vec::with_capacity(1024 * 1024);
-    let mut client = client_config
+    let client = client_config
         .connect(server_name)
-        .build(&mut client_buffer)
+        .build_lazy(&mut client_buffer)
         .unwrap();
-    let mut server = Connection::new(server_config).unwrap();
+    let server = LazyConnection::new(server_config).unwrap();
     let mut server_buffer = Vec::with_capacity(1024 * 1024);
 
     let mut timings = BulkTimings::default();
-    do_handshake(
-        &mut client_buffer,
-        &mut client,
-        &mut server_buffer,
-        &mut server,
-    );
+    let (mut client, mut server) =
+        do_handshake(&mut client_buffer, client, &mut server_buffer, server);
 
     let buf = vec![0; plaintext_size as usize];
     for _ in 0..rounds {
@@ -734,19 +620,14 @@ fn bench_bulk_split_one(
 ) -> (BulkTimings, BulkTimings) {
     let server_name = "localhost".try_into().unwrap();
     let mut client_buffer = Vec::with_capacity(64 * 1024);
-    let mut client = client_config
+    let client = client_config
         .connect(server_name)
-        .build(&mut client_buffer)
+        .build_lazy(&mut client_buffer)
         .unwrap();
-    let mut server = Connection::new(server_config).unwrap();
+    let server = LazyConnection::new(server_config).unwrap();
     let mut server_buffer = Vec::with_capacity(64 * 1024);
 
-    do_handshake(
-        &mut client_buffer,
-        &mut client,
-        &mut server_buffer,
-        &mut server,
-    );
+    let (client, server) = do_handshake(&mut client_buffer, client, &mut server_buffer, server);
     assert!(client_buffer.is_empty() && server_buffer.is_empty());
 
     let client = client.split().unwrap();
@@ -896,12 +777,15 @@ fn bench_memory(
     let mut clients = Vec::with_capacity(conn_count);
 
     for _i in 0..conn_count {
-        servers.push((Vec::new(), Connection::new(server_config.clone()).unwrap()));
+        servers.push((
+            Vec::new(),
+            LazyConnection::new(server_config.clone()).unwrap(),
+        ));
         let server_name = "localhost".try_into().unwrap();
         let mut client_buffer = Vec::new();
         let client = client_config
             .connect(server_name)
-            .build(&mut client_buffer)
+            .build_lazy(&mut client_buffer)
             .unwrap();
         clients.push((client_buffer, client));
     }
@@ -918,6 +802,8 @@ fn bench_memory(
     for client in clients.iter_mut() {
         client
             .1
+            .connected()
+            .unwrap()
             .write((&[0u8; 1024]).into(), &mut client.0)
             .unwrap();
     }
@@ -926,7 +812,12 @@ fn bench_memory(
         .iter_mut()
         .zip(servers.iter_mut())
     {
-        transfer(&mut client.0, &mut server.0, &mut server.1, Some(1024));
+        transfer(
+            &mut client.0,
+            &mut server.0,
+            server.1.connected().unwrap(),
+            Some(1024),
+        );
     }
 }
 
@@ -959,7 +850,6 @@ struct Parameters {
     work_multiplier: f64,
     latency_prefix: Option<String>,
     provider: Provider,
-    api: Api,
     threads: NonZeroUsize,
 
     /// A compatible key/cipher suite/version combination.
@@ -986,7 +876,6 @@ impl Parameters {
             provider: args
                 .provider
                 .unwrap_or_else(Provider::choose_default),
-            api: args.api,
             threads: args.threads,
             proto: bench.clone(),
             client_auth: ClientAuth::No,
@@ -1314,26 +1203,45 @@ impl From<RequestedKeyType> for KeyType {
 
 fn do_handshake_step(
     client_buffer: &mut Vec<u8>,
-    client: &mut Connection<ClientSide, Tcp>,
+    client: &mut LazyConnection<ClientSide>,
     server_buffer: &mut Vec<u8>,
-    server: &mut Connection<ServerSide, Tcp>,
+    server: &mut LazyConnection<ServerSide>,
 ) -> bool {
-    if server.is_handshaking() || client.is_handshaking() {
-        transfer(client_buffer, server_buffer, server, None);
-        transfer(server_buffer, client_buffer, client, None);
-        true
-    } else {
-        false
+    if !server.is_handshaking() && !client.is_handshaking() {
+        return false;
     }
+
+    transfer_handshake(client_buffer, server_buffer, server);
+    transfer_handshake(server_buffer, client_buffer, client);
+    true
 }
 
 fn do_handshake(
     client_buffer: &mut Vec<u8>,
-    client: &mut Connection<ClientSide, Tcp>,
+    mut client: LazyConnection<ClientSide>,
     server_buffer: &mut Vec<u8>,
-    server: &mut Connection<ServerSide, Tcp>,
+    mut server: LazyConnection<ServerSide>,
+) -> (Connection<ClientSide, Tcp>, Connection<ServerSide, Tcp>) {
+    while do_handshake_step(client_buffer, &mut client, server_buffer, &mut server) {}
+    (
+        client.into_connected().unwrap(),
+        server.into_connected().unwrap(),
+    )
+}
+
+fn transfer_handshake(
+    left_buffer: &mut Vec<u8>,
+    right_buffer: &mut Vec<u8>,
+    right: &mut LazyConnection<impl LazySide>,
 ) {
-    while do_handshake_step(client_buffer, client, server_buffer, server) {}
+    let mut input = SliceInput::new(left_buffer);
+    right
+        .read_tls(&mut input, right_buffer)
+        .handle_all(&mut Vec::new())
+        .unwrap();
+    let used = input.into_used();
+    assert_eq!(used, left_buffer.len());
+    left_buffer.clear();
 }
 
 fn time<F, T>(time_out: &mut f64, f: F) -> T
