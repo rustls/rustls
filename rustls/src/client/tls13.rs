@@ -293,6 +293,7 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
         Ok(Box::new(ExpectEncryptedExtensions {
             hs: HandshakeState {
                 config,
+                suite,
                 session_key,
                 randoms,
                 transcript,
@@ -304,7 +305,6 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
                 alpn_protocol: None,
             },
             resuming_session,
-            suite,
             hello,
             ech_status: st.ech_status,
             in_early_traffic,
@@ -596,7 +596,6 @@ fn validate_encrypted_extensions(
 struct ExpectEncryptedExtensions {
     hs: HandshakeState,
     resuming_session: Option<Tls13Session>,
-    suite: Tls13ProtocolSuite,
     hello: ClientHelloDetails,
     ech_status: EchStatus,
     in_early_traffic: bool,
@@ -723,13 +722,13 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
                 let peer_identity = resuming_session.peer_identity().clone();
                 let sig_verified = HandshakeSignatureValid::assertion();
                 Ok(Box::new(ExpectFinished {
-                    hs: self.hs,
                     session_input: Tls13ClientSessionInput {
-                        suite: self.suite,
+                        suite: self.hs.suite,
                         peer_identity,
                         quic_params,
                         alpn: selected_alpn.cloned(),
                     },
+                    hs: self.hs,
                     client_auth: None,
                     sig_verified,
                     ech,
@@ -748,7 +747,6 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
                 Ok(if self.hello.offered_cert_compression {
                     Box::new(ExpectCertificateOrCompressedCertificateOrCertReq {
                         hs: self.hs,
-                        suite: self.suite,
                         quic_params,
                         ech,
                         expected_certificate_type,
@@ -758,7 +756,6 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
                 } else {
                     Box::new(ExpectCertificateOrCertReq {
                         hs: self.hs,
-                        suite: self.suite,
                         quic_params,
                         ech,
                         expected_certificate_type,
@@ -796,7 +793,6 @@ fn check_cert_type(
 
 struct ExpectCertificateOrCompressedCertificateOrCertReq {
     hs: HandshakeState,
-    suite: Tls13ProtocolSuite,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     ech: Ech,
     expected_certificate_type: CertificateType,
@@ -815,7 +811,6 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificateOrCertReq {
                 ..
             } => ExpectCertificate {
                 hs: self.hs,
-                suite: self.suite,
                 quic_params: self.quic_params,
                 client_auth: None,
                 ech: self.ech,
@@ -828,7 +823,6 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificateOrCertReq {
                 ..
             } => ExpectCompressedCertificate {
                 hs: self.hs,
-                suite: self.suite,
                 quic_params: self.quic_params,
                 client_auth: None,
                 ech: self.ech,
@@ -841,7 +835,6 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificateOrCertReq {
                 ..
             } => ExpectCertificateRequest {
                 hs: self.hs,
-                suite: self.suite,
                 quic_params: self.quic_params,
                 offered_cert_compression: true,
                 ech: self.ech,
@@ -871,7 +864,6 @@ impl From<Box<ExpectCertificateOrCompressedCertificateOrCertReq>> for ClientStat
 
 struct ExpectCertificateOrCompressedCertificate {
     hs: HandshakeState,
-    suite: Tls13ProtocolSuite,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     client_auth: Option<ClientAuthDetails>,
     ech: Ech,
@@ -890,7 +882,6 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificate {
                 ..
             } => ExpectCertificate {
                 hs: self.hs,
-                suite: self.suite,
                 quic_params: self.quic_params,
                 client_auth: self.client_auth,
                 ech: self.ech,
@@ -903,7 +894,6 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificate {
                 ..
             } => ExpectCompressedCertificate {
                 hs: self.hs,
-                suite: self.suite,
                 quic_params: self.quic_params,
                 client_auth: self.client_auth,
                 ech: self.ech,
@@ -931,7 +921,6 @@ impl From<Box<ExpectCertificateOrCompressedCertificate>> for ClientState {
 
 struct ExpectCertificateOrCertReq {
     hs: HandshakeState,
-    suite: Tls13ProtocolSuite,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     ech: Ech,
     expected_certificate_type: CertificateType,
@@ -950,7 +939,6 @@ impl State<ClientSide> for ExpectCertificateOrCertReq {
                 ..
             } => ExpectCertificate {
                 hs: self.hs,
-                suite: self.suite,
                 quic_params: self.quic_params,
                 client_auth: None,
                 ech: self.ech,
@@ -963,7 +951,6 @@ impl State<ClientSide> for ExpectCertificateOrCertReq {
                 ..
             } => ExpectCertificateRequest {
                 hs: self.hs,
-                suite: self.suite,
                 quic_params: self.quic_params,
                 offered_cert_compression: false,
                 ech: self.ech,
@@ -995,7 +982,6 @@ impl From<Box<ExpectCertificateOrCertReq>> for ClientState {
 // in TLS1.3.
 struct ExpectCertificateRequest {
     hs: HandshakeState,
-    suite: Tls13ProtocolSuite,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     offered_cert_compression: bool,
     ech: Ech,
@@ -1078,7 +1064,6 @@ impl ExpectCertificateRequest {
         Ok(if self.offered_cert_compression {
             Box::new(ExpectCertificateOrCompressedCertificate {
                 hs: self.hs,
-                suite: self.suite,
                 quic_params: self.quic_params,
                 client_auth: Some(client_auth),
                 ech: self.ech,
@@ -1088,7 +1073,6 @@ impl ExpectCertificateRequest {
         } else {
             Box::new(ExpectCertificate {
                 hs: self.hs,
-                suite: self.suite,
                 quic_params: self.quic_params,
                 client_auth: Some(client_auth),
                 ech: self.ech,
@@ -1101,7 +1085,6 @@ impl ExpectCertificateRequest {
 
 struct ExpectCompressedCertificate {
     hs: HandshakeState,
-    suite: Tls13ProtocolSuite,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     client_auth: Option<ClientAuthDetails>,
     ech: Ech,
@@ -1149,7 +1132,6 @@ impl ExpectCompressedCertificate {
 
         ExpectCertificate {
             hs: self.hs,
-            suite: self.suite,
             quic_params: self.quic_params,
             client_auth: self.client_auth,
             ech: self.ech,
@@ -1161,7 +1143,6 @@ impl ExpectCompressedCertificate {
 
 struct ExpectCertificate {
     hs: HandshakeState,
-    suite: Tls13ProtocolSuite,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     client_auth: Option<ClientAuthDetails>,
     ech: Ech,
@@ -1212,7 +1193,6 @@ impl ExpectCertificate {
 
         Ok(Box::new(ExpectCertificateVerify {
             hs: self.hs,
-            suite: self.suite,
             quic_params: self.quic_params,
             server_cert,
             client_auth: self.client_auth,
@@ -1242,7 +1222,6 @@ impl From<Box<ExpectCertificate>> for ClientState {
 // --- TLS1.3 CertificateVerify ---
 struct ExpectCertificateVerify {
     hs: HandshakeState,
-    suite: Tls13ProtocolSuite,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     server_cert: ServerCertDetails,
     client_auth: Option<ClientAuthDetails>,
@@ -1278,7 +1257,6 @@ impl State<ClientSide> for ExpectCertificateVerify {
 
         Ok(Box::new(AwaitServerIdentityVerification {
             hs: self.hs,
-            suite: self.suite,
             quic_params: self.quic_params,
             ocsp_response: self.server_cert.ocsp_response,
             client_auth: self.client_auth,
@@ -1300,7 +1278,6 @@ impl From<Box<ExpectCertificateVerify>> for ClientState {
 // --- Verify the server's identity
 struct AwaitServerIdentityVerification {
     hs: HandshakeState,
-    suite: Tls13ProtocolSuite,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     ocsp_response: Vec<u8>,
     client_auth: Option<ClientAuthDetails>,
@@ -1345,13 +1322,13 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
 
         let alpn = self.hs.alpn_protocol.clone();
         Ok(Box::new(ExpectFinished {
-            hs: self.hs,
             session_input: Tls13ClientSessionInput {
-                suite: self.suite,
+                suite: self.hs.suite,
                 peer_identity: peer_identity.into_owned(),
                 quic_params: self.quic_params,
                 alpn,
             },
+            hs: self.hs,
             client_auth: self.client_auth,
             sig_verified,
             ech: self.ech,
@@ -1653,6 +1630,7 @@ impl From<Box<ExpectFinished>> for ClientState {
 
 struct HandshakeState {
     config: Arc<ClientConfig>,
+    suite: Tls13ProtocolSuite,
     session_key: ClientSessionKey<'static>,
     randoms: ConnectionRandoms,
     transcript: HandshakeHash,

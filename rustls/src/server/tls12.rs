@@ -186,6 +186,7 @@ mod client_hello {
             flight.finish(output)?;
             let hs = HandshakeState {
                 config: st.config,
+                suite,
                 transcript,
                 session_id: st.session_id,
                 alpn_protocol,
@@ -199,7 +200,6 @@ mod client_hello {
                 Ok(Box::new(ExpectCertificate {
                     hs,
                     randoms,
-                    suite,
                     server_kx,
                 })
                 .into())
@@ -207,7 +207,6 @@ mod client_hello {
                 Ok(Box::new(ExpectClientKx {
                     hs,
                     randoms,
-                    suite,
                     server_kx,
                     peer_identity: None,
                 })
@@ -332,6 +331,7 @@ mod client_hello {
 
         let mut hs = HandshakeState {
             config,
+            suite,
             transcript,
             session_id,
             alpn_protocol,
@@ -503,7 +503,6 @@ mod client_hello {
 struct ExpectCertificate {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
-    suite: &'static Tls12CipherSuite,
     server_kx: GroupAndKeyExchange,
 }
 
@@ -538,7 +537,6 @@ impl State<ServerSide> for ExpectCertificate {
                 Ok(Box::new(ExpectClientKx {
                     hs: self.hs,
                     randoms: self.randoms,
-                    suite: self.suite,
                     server_kx: self.server_kx,
                     peer_identity: None,
                 })
@@ -547,7 +545,6 @@ impl State<ServerSide> for ExpectCertificate {
             Some(identity) => Ok(Box::new(AwaitClientIdentityVerification {
                 hs: self.hs,
                 randoms: self.randoms,
-                suite: self.suite,
                 server_kx: self.server_kx,
                 peer_identity: identity.into_owned(),
             })
@@ -566,7 +563,6 @@ impl From<Box<ExpectCertificate>> for ServerState {
 struct AwaitClientIdentityVerification {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
-    suite: &'static Tls12CipherSuite,
     server_kx: GroupAndKeyExchange,
     peer_identity: Identity<'static>,
 }
@@ -594,7 +590,6 @@ impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
         Ok(Box::new(ExpectClientKx {
             hs: self.hs,
             randoms: self.randoms,
-            suite: self.suite,
             server_kx: self.server_kx,
             peer_identity: Some(peer_identity),
         })
@@ -612,7 +607,6 @@ impl From<Box<AwaitClientIdentityVerification>> for ServerState {
 struct ExpectClientKx {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
-    suite: &'static Tls12CipherSuite,
     server_kx: GroupAndKeyExchange,
     peer_identity: Option<VerifiedIdentity<'static>>,
 }
@@ -636,15 +630,17 @@ impl State<ServerSide> for ExpectClientKx {
 
         // Complete key agreement, and set up encryption with the
         // resulting premaster secret.
-        let peer_kx_params =
-            tls12::decode_kx_params::<ClientKeyExchangeParams>(self.suite.kx, client_kx.bytes())?;
+        let peer_kx_params = tls12::decode_kx_params::<ClientKeyExchangeParams>(
+            self.hs.suite.kx,
+            client_kx.bytes(),
+        )?;
 
         let secrets = ConnectionSecrets::from_key_exchange(
             self.server_kx.kx,
             peer_kx_params.pub_key(),
             ems_seed,
             self.randoms,
-            self.suite,
+            self.hs.suite,
         )?;
         output.output(OutputEvent::KeyExchangeGroup(self.server_kx.group));
 
@@ -1089,6 +1085,7 @@ impl From<Box<ExpectFinished>> for ServerState {
 
 struct HandshakeState {
     config: Arc<ServerConfig>,
+    suite: &'static Tls12CipherSuite,
     transcript: HandshakeHash,
     session_id: SessionId,
     alpn_protocol: Option<ApplicationProtocol<'static>>,

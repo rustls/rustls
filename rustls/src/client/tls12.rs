@@ -194,6 +194,7 @@ mod server_hello {
 
                     let hs = HandshakeState {
                         config,
+                        suite,
                         session_id: server_hello.session_id,
                         session_key,
                         using_ems,
@@ -228,13 +229,13 @@ mod server_hello {
             Ok(Box::new(ExpectCertificate {
                 hs: HandshakeState {
                     config,
+                    suite,
                     session_id: server_hello.session_id,
                     session_key,
                     using_ems,
                     transcript,
                 },
                 randoms,
-                suite,
                 may_send_cert_status,
                 must_issue_new_ticket,
                 negotiated_client_type: server_hello.client_certificate_type,
@@ -249,7 +250,6 @@ mod server_hello {
 struct ExpectCertificate {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
-    suite: &'static Tls12CipherSuite,
     may_send_cert_status: bool,
     must_issue_new_ticket: bool,
     negotiated_client_type: Option<CertificateType>,
@@ -272,7 +272,6 @@ impl State<ClientSide> for ExpectCertificate {
             Ok(Box::new(ExpectCertificateStatusOrServerKx {
                 hs: self.hs,
                 randoms: self.randoms,
-                suite: self.suite,
                 server_cert_chain: server_cert_chain.into_owned(),
                 must_issue_new_ticket: self.must_issue_new_ticket,
                 negotiated_client_type: self.negotiated_client_type,
@@ -282,7 +281,6 @@ impl State<ClientSide> for ExpectCertificate {
             Ok(Box::new(ExpectServerKx {
                 hs: self.hs,
                 randoms: self.randoms,
-                suite: self.suite,
                 server_cert: ServerCertDetails::new(server_cert_chain.into_owned(), vec![]),
                 must_issue_new_ticket: self.must_issue_new_ticket,
                 negotiated_client_type: self.negotiated_client_type,
@@ -301,7 +299,6 @@ impl From<Box<ExpectCertificate>> for ClientState {
 struct ExpectCertificateStatusOrServerKx {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
-    suite: &'static Tls12CipherSuite,
     server_cert_chain: CertificateChain<'static>,
     must_issue_new_ticket: bool,
     negotiated_client_type: Option<CertificateType>,
@@ -320,7 +317,6 @@ impl State<ClientSide> for ExpectCertificateStatusOrServerKx {
             } => ExpectServerKx {
                 hs: self.hs,
                 randoms: self.randoms,
-                suite: self.suite,
                 server_cert: ServerCertDetails::new(self.server_cert_chain, vec![]),
                 must_issue_new_ticket: self.must_issue_new_ticket,
                 negotiated_client_type: self.negotiated_client_type,
@@ -333,7 +329,6 @@ impl State<ClientSide> for ExpectCertificateStatusOrServerKx {
             } => ExpectCertificateStatus {
                 hs: self.hs,
                 randoms: self.randoms,
-                suite: self.suite,
                 server_cert_chain: self.server_cert_chain,
                 must_issue_new_ticket: self.must_issue_new_ticket,
                 negotiated_client_type: self.negotiated_client_type,
@@ -361,7 +356,6 @@ impl From<Box<ExpectCertificateStatusOrServerKx>> for ClientState {
 struct ExpectCertificateStatus {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
-    suite: &'static Tls12CipherSuite,
     server_cert_chain: CertificateChain<'static>,
     must_issue_new_ticket: bool,
     negotiated_client_type: Option<CertificateType>,
@@ -387,7 +381,6 @@ impl ExpectCertificateStatus {
         Ok(Box::new(ExpectServerKx {
             hs: self.hs,
             randoms: self.randoms,
-            suite: self.suite,
             server_cert,
             must_issue_new_ticket: self.must_issue_new_ticket,
             negotiated_client_type: self.negotiated_client_type,
@@ -399,7 +392,6 @@ impl ExpectCertificateStatus {
 struct ExpectServerKx {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
-    suite: &'static Tls12CipherSuite,
     server_cert: ServerCertDetails,
     must_issue_new_ticket: bool,
     negotiated_client_type: Option<CertificateType>,
@@ -415,7 +407,7 @@ impl ExpectServerKx {
         self.hs.transcript.add_message(&message);
 
         let kx = opaque_kx
-            .unwrap_given_kxa(self.suite.kx)
+            .unwrap_given_kxa(self.hs.suite.kx)
             .ok_or(InvalidMessage::MissingKeyExchange)?;
 
         // Save the signature and signed parameters for later verification.
@@ -435,7 +427,6 @@ impl ExpectServerKx {
         Ok(Box::new(ExpectServerDoneOrCertReq {
             hs: self.hs,
             randoms: self.randoms,
-            suite: self.suite,
             server_cert: self.server_cert,
             server_kx,
             must_issue_new_ticket: self.must_issue_new_ticket,
@@ -581,7 +572,6 @@ impl ServerKxDetails {
 struct ExpectServerDoneOrCertReq {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
-    suite: &'static Tls12CipherSuite,
     server_cert: ServerCertDetails,
     server_kx: ServerKxDetails,
     must_issue_new_ticket: bool,
@@ -604,7 +594,6 @@ impl State<ClientSide> for ExpectServerDoneOrCertReq {
             ExpectCertificateRequest {
                 hs: self.hs,
                 randoms: self.randoms,
-                suite: self.suite,
                 server_cert: self.server_cert,
                 server_kx: self.server_kx,
                 must_issue_new_ticket: self.must_issue_new_ticket,
@@ -617,7 +606,6 @@ impl State<ClientSide> for ExpectServerDoneOrCertReq {
             ExpectServerDone {
                 hs: self.hs,
                 randoms: self.randoms,
-                suite: self.suite,
                 server_cert: self.server_cert,
                 server_kx: self.server_kx,
                 client_auth: None,
@@ -637,7 +625,6 @@ impl From<Box<ExpectServerDoneOrCertReq>> for ClientState {
 struct ExpectCertificateRequest {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
-    suite: &'static Tls12CipherSuite,
     server_cert: ServerCertDetails,
     server_kx: ServerKxDetails,
     must_issue_new_ticket: bool,
@@ -684,7 +671,6 @@ impl ExpectCertificateRequest {
         Ok(Box::new(ExpectServerDone {
             hs: self.hs,
             randoms: self.randoms,
-            suite: self.suite,
             server_cert: self.server_cert,
             server_kx: self.server_kx,
             client_auth: Some(client_auth),
@@ -697,7 +683,6 @@ impl ExpectCertificateRequest {
 struct ExpectServerDone {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
-    suite: &'static Tls12CipherSuite,
     server_cert: ServerCertDetails,
     server_kx: ServerKxDetails,
     client_auth: Option<ClientAuthDetails>,
@@ -736,7 +721,6 @@ impl ExpectServerDone {
         Ok(Box::new(AwaitServerIdentityVerification {
             hs: self.hs,
             randoms: self.randoms,
-            suite: self.suite,
             ocsp_response: self.server_cert.ocsp_response,
             server_kx: self.server_kx,
             client_auth: self.client_auth,
@@ -768,7 +752,6 @@ impl From<Box<ExpectServerDone>> for ClientState {
 struct AwaitServerIdentityVerification {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
-    suite: &'static Tls12CipherSuite,
     ocsp_response: Vec<u8>,
     server_kx: ServerKxDetails,
     client_auth: Option<ClientAuthDetails>,
@@ -799,7 +782,7 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
         peer_identity: VerifiedIdentity<'static>,
         output: &mut dyn Output<'_>,
     ) -> Result<ClientState, Error> {
-        let suite = self.suite;
+        let suite = self.hs.suite;
 
         // 1. Verify the cert chain.
         // 2. Verify that the top certificate signed their kx.
@@ -858,7 +841,7 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
 
         // 4a.
         let kx_params = tls12::decode_kx_params::<ServerKeyExchangeParams>(
-            self.suite.kx,
+            self.hs.suite.kx,
             &self.server_kx.kx_params,
         )?;
         let maybe_skxg = match &kx_params {
@@ -885,7 +868,12 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
         let kx = skxg.start()?.into_single();
 
         // 4b.
-        emit_client_kx(&mut self.hs.transcript, self.suite.kx, output, kx.pub_key())?;
+        emit_client_kx(
+            &mut self.hs.transcript,
+            self.hs.suite.kx,
+            output,
+            kx.pub_key(),
+        )?;
         // Note: EMS handshake hash only runs up to ClientKeyExchange.
         let ems_seed = self
             .hs
@@ -1229,6 +1217,7 @@ impl From<Box<ExpectFinished>> for ClientState {
 
 struct HandshakeState {
     config: Arc<ClientConfig>,
+    suite: &'static Tls12CipherSuite,
     session_id: SessionId,
     session_key: ClientSessionKey<'static>,
     using_ems: bool,
