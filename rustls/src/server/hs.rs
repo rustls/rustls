@@ -10,7 +10,7 @@ use super::config::{CipherSuiteSelector, OfferedKxGroup, VersionSuiteSelector};
 use super::{AlpnPolicy, ClientHello, ServerConfig};
 use crate::SupportedCipherSuite;
 use crate::common_state::{Event, Output, OutputEvent, Protocol};
-use crate::conn::{ConnectionRandoms, Input, State, VerifySidePeerIdentity};
+use crate::conn::{ConnectionRandoms, Input, State, TrafficState, VerifySidePeerIdentity};
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::{KeyExchangeAlgorithm, NamedGroup, SupportedKxGroup};
 use crate::crypto::{CipherSuite, CryptoProvider, SelectedCredential, SignatureScheme};
@@ -51,6 +51,9 @@ pub(crate) enum ServerState {
 
     Tls12(Box<dyn State<ServerSide>>),
     Tls13(Box<dyn State<ServerSide>>),
+
+    /// The handshake is complete.
+    Traffic(Box<dyn TrafficState>),
 }
 
 impl ServerState {
@@ -74,6 +77,7 @@ impl crate::conn::StateMachine for ServerState {
             Self::ClientHello(e) => e.handle(input, output),
             Self::Tls12(sm) => sm.handle(input, output),
             Self::Tls13(sm) => sm.handle(input, output),
+            Self::Traffic(sm) => Ok(Self::Traffic(sm.handle(input, output)?)),
         }
     }
 
@@ -92,10 +96,7 @@ impl crate::conn::StateMachine for ServerState {
     }
 
     fn is_traffic(&self) -> bool {
-        match self {
-            Self::Tls12(sm) | Self::Tls13(sm) => sm.is_traffic(),
-            _ => false,
-        }
+        matches!(self, Self::Traffic(_))
     }
 
     fn handle_decrypt_error(&mut self) {
@@ -109,7 +110,7 @@ impl crate::conn::StateMachine for ServerState {
         send_keys: &Option<Box<KeyScheduleTrafficSend>>,
     ) -> Result<(PartiallyExtractedSecrets, Box<dyn KernelState + 'static>), Error> {
         match self {
-            Self::Tls12(sm) | Self::Tls13(sm) => sm.into_external_state(send_keys),
+            Self::Traffic(sm) => sm.into_external_state(send_keys),
             _ => Err(Error::HandshakeNotComplete),
         }
     }

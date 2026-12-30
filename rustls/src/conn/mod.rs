@@ -572,18 +572,23 @@ pub(crate) trait State<Side: SideData>: Send + Sync {
         output: &mut dyn Output<'m>,
     ) -> Result<Side::State, Error>;
 
-    fn is_traffic(&self) -> bool {
-        false
-    }
-
     fn handle_decrypt_error(&mut self) {}
+}
+
+/// Dynamically-dispatched state for a completed handshake, to maintain static unreachability of
+/// per-protocol-version code.
+pub(crate) trait TrafficState: Send + Sync {
+    /// Process `input`, emitting data to `output`.
+    fn handle<'m>(
+        self: Box<Self>,
+        input: Input<'m>,
+        output: &mut dyn Output<'m>,
+    ) -> Result<Box<dyn TrafficState>, Error>;
 
     fn into_external_state(
         self: Box<Self>,
-        _send_keys: &Option<Box<KeyScheduleTrafficSend>>,
-    ) -> Result<(PartiallyExtractedSecrets, Box<dyn KernelState + 'static>), Error> {
-        Err(Error::HandshakeNotComplete)
-    }
+        send_keys: &Option<Box<KeyScheduleTrafficSend>>,
+    ) -> Result<(PartiallyExtractedSecrets, Box<dyn KernelState + 'static>), Error>;
 }
 
 /// Trait to maintain static unreachablity of per-protocol-version code.

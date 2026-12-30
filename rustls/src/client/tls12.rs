@@ -15,7 +15,9 @@ use crate::ConnectionTrafficSecrets;
 use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
-use crate::conn::{ConnectionRandoms, DataKind, Encrypter, Input, State, VerifySidePeerIdentity};
+use crate::conn::{
+    ConnectionRandoms, DataKind, Encrypter, Input, State, TrafficState, VerifySidePeerIdentity,
+};
 use crate::crypto::cipher::{EncodableVersion, Payload, RecordDecrypter, RecordEncrypter};
 use crate::crypto::kx::KeyExchangeAlgorithm;
 use crate::crypto::{Identity, Signer};
@@ -1242,12 +1244,12 @@ pub(super) struct ExpectTraffic {
     _fin_verified: FinishedMessageVerified,
 }
 
-impl State<ClientSide> for ExpectTraffic {
+impl TrafficState for ExpectTraffic {
     fn handle<'m>(
         self: Box<Self>,
         Input { message, .. }: Input<'m>,
         output: &mut dyn Output<'m>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Box<dyn TrafficState>, Error> {
         match message.payload {
             MessagePayload::ApplicationData(payload) => {
                 output.received_plaintext(DataKind::Traffic(payload))
@@ -1259,11 +1261,7 @@ impl State<ClientSide> for ExpectTraffic {
                 ));
             }
         }
-        Ok(self.into())
-    }
-
-    fn is_traffic(&self) -> bool {
-        true
+        Ok(self)
     }
 
     fn into_external_state(
@@ -1295,6 +1293,6 @@ impl KernelState for ExpectTraffic {
 
 impl From<Box<ExpectTraffic>> for ClientState {
     fn from(value: Box<ExpectTraffic>) -> Self {
-        Self::Tls12(value)
+        Self::Traffic(value)
     }
 }

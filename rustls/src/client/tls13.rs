@@ -22,7 +22,8 @@ use crate::common_state::{
 };
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, DataKind, Input, State, TrafficTemperCounters, VerifySidePeerIdentity,
+    ConnectionRandoms, DataKind, Input, State, TrafficState, TrafficTemperCounters,
+    VerifySidePeerIdentity,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::hash::Hash;
@@ -1752,12 +1753,12 @@ impl ExpectTraffic {
     }
 }
 
-impl State<ClientSide> for ExpectTraffic {
+impl TrafficState for ExpectTraffic {
     fn handle<'m>(
         mut self: Box<Self>,
         input: Input<'m>,
         output: &mut dyn Output<'m>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Box<dyn TrafficState>, Error> {
         match input.message.payload {
             MessagePayload::ApplicationData(payload) => {
                 self.counters.received_app_data();
@@ -1788,11 +1789,7 @@ impl State<ClientSide> for ExpectTraffic {
             }
         }
 
-        Ok(self.into())
-    }
-
-    fn is_traffic(&self) -> bool {
-        true
+        Ok(self)
     }
 
     fn into_external_state(
@@ -1833,18 +1830,18 @@ impl KernelState for ExpectTraffic {
 
 impl From<Box<ExpectTraffic>> for ClientState {
     fn from(value: Box<ExpectTraffic>) -> Self {
-        Self::Tls13(value)
+        Self::Traffic(value)
     }
 }
 
 pub(super) struct ExpectQuicTraffic(ExpectTraffic);
 
-impl State<ClientSide> for ExpectQuicTraffic {
+impl TrafficState for ExpectQuicTraffic {
     fn handle(
         self: Box<Self>,
         Input { message, .. }: Input<'_>,
         output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Box<dyn TrafficState>, Error> {
         let nst = require_handshake_msg!(
             message,
             HandshakeType::NewSessionTicket,
@@ -1852,11 +1849,7 @@ impl State<ClientSide> for ExpectQuicTraffic {
         )?;
         self.0
             .handle_new_ticket_tls13(output, nst)?;
-        Ok(self.into())
-    }
-
-    fn is_traffic(&self) -> bool {
-        true
+        Ok(self)
     }
 
     fn into_external_state(
@@ -1895,7 +1888,7 @@ impl KernelState for ExpectQuicTraffic {
 
 impl From<Box<ExpectQuicTraffic>> for ClientState {
     fn from(value: Box<ExpectQuicTraffic>) -> Self {
-        Self::Tls13(value)
+        Self::Traffic(value)
     }
 }
 

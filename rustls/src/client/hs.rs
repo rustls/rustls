@@ -16,7 +16,7 @@ use super::{
 use crate::check::inappropriate_handshake_message;
 use crate::client::config::AlpnPolicy;
 use crate::common_state::{EarlyDataEvent, Event, Output, OutputEvent, Protocol};
-use crate::conn::{Input, State, StateMachine, VerifySidePeerIdentity};
+use crate::conn::{Input, State, StateMachine, TrafficState, VerifySidePeerIdentity};
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::kx::KeyExchangeAlgorithm;
 use crate::crypto::{CipherSuite, CryptoProvider, rand};
@@ -52,6 +52,9 @@ pub(crate) enum ClientState {
 
     Tls12(Box<dyn State<ClientSide>>),
     Tls13(Box<dyn State<ClientSide>>),
+
+    /// The handshake is complete.
+    Traffic(Box<dyn TrafficState>),
 }
 
 impl StateMachine for ClientState {
@@ -64,6 +67,7 @@ impl StateMachine for ClientState {
             }
             Self::Tls12(sm) => sm.handle(input, output),
             Self::Tls13(sm) => sm.handle(input, output),
+            Self::Traffic(sm) => Ok(Self::Traffic(sm.handle(input, output)?)),
         }
     }
 
@@ -82,10 +86,7 @@ impl StateMachine for ClientState {
     }
 
     fn is_traffic(&self) -> bool {
-        match self {
-            Self::Tls12(sm) | Self::Tls13(sm) => sm.is_traffic(),
-            _ => false,
-        }
+        matches!(self, Self::Traffic(_))
     }
 
     fn handle_decrypt_error(&mut self) {
@@ -99,7 +100,7 @@ impl StateMachine for ClientState {
         send_keys: &Option<Box<KeyScheduleTrafficSend>>,
     ) -> Result<(PartiallyExtractedSecrets, Box<dyn KernelState + 'static>), Error> {
         match self {
-            Self::Tls12(sm) | Self::Tls13(sm) => sm.into_external_state(send_keys),
+            Self::Traffic(sm) => sm.into_external_state(send_keys),
             _ => Err(Error::HandshakeNotComplete),
         }
     }

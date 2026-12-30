@@ -14,7 +14,8 @@ use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, DataKind, Input, State, TrafficTemperCounters, VerifySidePeerIdentity,
+    ConnectionRandoms, DataKind, Input, State, TrafficState, TrafficTemperCounters,
+    VerifySidePeerIdentity,
 };
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::NamedGroup;
@@ -1747,12 +1748,12 @@ impl ExpectTraffic {
     }
 }
 
-impl State<ServerSide> for ExpectTraffic {
+impl TrafficState for ExpectTraffic {
     fn handle<'m>(
         mut self: Box<Self>,
         input: Input<'m>,
         output: &mut dyn Output<'m>,
-    ) -> Result<ServerState, Error> {
+    ) -> Result<Box<dyn TrafficState>, Error> {
         match input.message.payload {
             MessagePayload::ApplicationData(payload) => {
                 self.counters.received_app_data();
@@ -1775,11 +1776,7 @@ impl State<ServerSide> for ExpectTraffic {
             }
         }
 
-        Ok(self.into())
-    }
-
-    fn is_traffic(&self) -> bool {
-        true
+        Ok(self)
     }
 
     fn into_external_state(
@@ -1822,7 +1819,7 @@ impl KernelState for ExpectTraffic {
 
 impl From<Box<ExpectTraffic>> for ServerState {
     fn from(value: Box<ExpectTraffic>) -> Self {
-        Self::Tls13(value)
+        Self::Traffic(value)
     }
 }
 
@@ -1830,18 +1827,21 @@ struct ExpectQuicTraffic {
     _fin_verified: FinishedMessageVerified,
 }
 
-impl State<ServerSide> for ExpectQuicTraffic {
+impl TrafficState for ExpectQuicTraffic {
     fn handle(
         self: Box<Self>,
         Input { message, .. }: Input<'_>,
         _output: &mut dyn Output<'_>,
-    ) -> Result<ServerState, Error> {
+    ) -> Result<Box<dyn TrafficState>, Error> {
         // reject all messages
         Err(inappropriate_message(&message.payload, &[]))
     }
 
-    fn is_traffic(&self) -> bool {
-        true
+    fn into_external_state(
+        self: Box<Self>,
+        _send_keys: &Option<Box<KeyScheduleTrafficSend>>,
+    ) -> Result<(PartiallyExtractedSecrets, Box<dyn KernelState + 'static>), Error> {
+        Err(Error::HandshakeNotComplete)
     }
 }
 
@@ -1864,7 +1864,7 @@ impl KernelState for ExpectQuicTraffic {
 
 impl From<Box<ExpectQuicTraffic>> for ServerState {
     fn from(value: Box<ExpectQuicTraffic>) -> Self {
-        Self::Tls13(value)
+        Self::Traffic(value)
     }
 }
 
