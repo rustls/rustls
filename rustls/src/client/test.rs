@@ -12,9 +12,9 @@ use pki_types::{CertificateDer, FipsStatus, ServerName, UnixTime};
 use super::handy::FailResolveClientCert;
 use super::{Tls12Session, Tls13ClientSessionInput, Tls13Session};
 use crate::client::{
-    ClientConfig, ClientCredentialResolver, ClientSessionKey, ClientSessionMemoryCache,
-    ClientSessionStore, CredentialRequest, KeyShareSelection, KeyShareSelector, Resumption,
-    Tls12Resumption,
+    ClientConfig, ClientCredentialResolver, ClientHandshake, ClientSessionKey,
+    ClientSessionMemoryCache, ClientSessionStore, CredentialRequest, KeyShareSelection,
+    KeyShareSelector, Resumption, Tls12Resumption,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload, Record, RecordEncrypter};
 use crate::crypto::kx::{self, NamedGroup, SharedSecret, StartedKeyExchange, SupportedKxGroup};
@@ -50,7 +50,7 @@ use crate::verify::{
     VerifiedIdentity,
 };
 use crate::{
-    ClientSide, Connection, DigitallySignedStruct, DistinguishedName, KeyLog, RootCertStore, Tcp,
+    ClientSide, DigitallySignedStruct, DistinguishedName, KeyLog, NeedsInput, RootCertStore,
     VecInput,
 };
 
@@ -204,9 +204,9 @@ fn test_client_rejects_hrr_with_varied_session_id() {
         .with_no_client_auth()
         .unwrap();
     let mut tls = Vec::new();
-    let mut conn = Arc::new(config)
+    let conn = Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     // server replies with HRR, but does not echo `session_id` as required.
@@ -230,7 +230,7 @@ fn test_client_rejects_hrr_with_varied_session_id() {
         .read(&mut hrr.into_wire_bytes().as_slice())
         .unwrap();
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        process(&mut input, conn).unwrap_err(),
         PeerMisbehaved::IllegalHelloRetryRequestWithWrongSessionId.into()
     );
 }
@@ -242,9 +242,9 @@ fn test_client_rejects_hrr_selecting_tls12_cipher_suite() {
         .with_no_client_auth()
         .unwrap();
     let mut tls = Vec::new();
-    let mut conn = Arc::new(config)
+    let conn = Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     // server replies with HRR, but selects a TLS 1.2 cipher suite.
@@ -269,7 +269,7 @@ fn test_client_rejects_hrr_selecting_tls12_cipher_suite() {
         .read(&mut hrr.into_wire_bytes().as_slice())
         .unwrap();
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        process(&mut input, conn).unwrap_err(),
         PeerMisbehaved::IllegalHelloRetryRequestWithUnofferedCipherSuite.into()
     );
 }
@@ -281,9 +281,9 @@ fn test_client_rejects_hrr_with_cookie_and_offered_group() {
         .with_no_client_auth()
         .unwrap();
     let mut tls = Vec::new();
-    let mut conn = Arc::new(config)
+    let conn = Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     // server replies with HRR carrying a cookie, but its key_share names the
@@ -310,7 +310,7 @@ fn test_client_rejects_hrr_with_cookie_and_offered_group() {
         .read(&mut hrr.into_wire_bytes().as_slice())
         .unwrap();
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        process(&mut input, conn).unwrap_err(),
         PeerMisbehaved::IllegalHelloRetryRequestWithOfferedGroup.into()
     );
 }
@@ -345,9 +345,9 @@ fn client_hello_after_hrr_with_cookie(len: usize) -> Result<ClientHelloPayload, 
         .with_no_client_auth()
         .unwrap();
     let mut tls = Vec::new();
-    let mut conn = Arc::new(config)
+    let conn = Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     let hrr = Message {
@@ -373,8 +373,7 @@ fn client_hello_after_hrr_with_cookie(len: usize) -> Result<ClientHelloPayload, 
         input.read(&mut unread).unwrap();
     }
     let mut flight = Vec::new();
-    conn.read_tls(&mut input, &mut flight)
-        .handle_all(&mut Vec::new())?;
+    conn.process(&mut input, &mut flight)?;
 
     let mut records = flight.as_slice();
     while ContentType::from(records[0]) != ContentType::Handshake {
@@ -391,9 +390,9 @@ fn test_client_rejects_server_hello_with_varied_session_id() {
         .with_no_client_auth()
         .unwrap();
     let mut tls = Vec::new();
-    let mut conn = Arc::new(config)
+    let conn = Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     // server replies with an otherwise-acceptable ServerHello, but does not
@@ -429,7 +428,7 @@ fn test_client_rejects_server_hello_with_varied_session_id() {
         .read(&mut sh.into_wire_bytes().as_slice())
         .unwrap();
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        process(&mut input, conn).unwrap_err(),
         PeerMisbehaved::UnmatchedSessionId.into()
     );
 }
@@ -441,9 +440,9 @@ fn test_client_rejects_server_hello_with_tls13_legacy_version() {
         .with_no_client_auth()
         .unwrap();
     let mut tls = Vec::new();
-    let mut conn = Arc::new(config)
+    let conn = Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     // server tries to select TLS1.3 with `legacy_version` instead of
@@ -478,7 +477,7 @@ fn test_client_rejects_server_hello_with_tls13_legacy_version() {
         .read(&mut sh.into_wire_bytes().as_slice())
         .unwrap();
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        process(&mut input, conn).unwrap_err(),
         PeerMisbehaved::SelectedTls13UsingLegacyVersionField.into()
     );
 }
@@ -490,9 +489,9 @@ fn test_client_rejects_hrr_with_wrong_legacy_version() {
         .with_no_client_auth()
         .unwrap();
     let mut tls = Vec::new();
-    let mut conn = Arc::new(config)
+    let conn = Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     // server replies with an otherwise-acceptable HRR whose `legacy_version`
@@ -517,7 +516,7 @@ fn test_client_rejects_hrr_with_wrong_legacy_version() {
         .read(&mut hrr.into_wire_bytes().as_slice())
         .unwrap();
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        process(&mut input, conn).unwrap_err(),
         PeerMisbehaved::IllegalHelloRetryRequestWithWrongLegacyVersion.into()
     );
 }
@@ -564,9 +563,9 @@ fn test_client_rejects_tls12_server_hello_echoing_compatibility_session_id() {
     );
 
     let mut tls = Vec::new();
-    let mut conn = config
+    let conn = config
         .connect(server_name)
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     let sh = Message {
@@ -591,7 +590,7 @@ fn test_client_rejects_tls12_server_hello_echoing_compatibility_session_id() {
         .read(&mut sh.into_wire_bytes().as_slice())
         .unwrap();
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        process(&mut input, conn).unwrap_err(),
         PeerMisbehaved::ServerEchoedCompatibilitySessionId.into()
     );
 }
@@ -610,9 +609,9 @@ fn test_client_rejects_no_extended_main_secret_extension_when_require_ems_or_fip
 
     let config = Arc::new(config);
     let mut tls = Vec::new();
-    let mut conn = config
+    let conn = config
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     let sh = Message {
@@ -634,7 +633,7 @@ fn test_client_rejects_no_extended_main_secret_extension_when_require_ems_or_fip
         .unwrap();
 
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        process(&mut input, conn).unwrap_err(),
         PeerIncompatible::ExtendedMainSecretExtensionRequired.into()
     );
 }
@@ -648,9 +647,9 @@ fn test_client_rejects_non_empty_renegotiation_info_in_initial_handshake() {
             .unwrap(),
     );
     let mut tls = Vec::new();
-    let mut conn = config
+    let conn = config
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     // a TLS 1.2 server behaving as if it were renegotiating an existing
@@ -679,7 +678,7 @@ fn test_client_rejects_non_empty_renegotiation_info_in_initial_handshake() {
         .unwrap();
 
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        process(&mut input, conn).unwrap_err(),
         PeerMisbehaved::NonEmptyRenegotiationInfo.into()
     );
 }
@@ -693,9 +692,9 @@ fn test_client_rejects_tls13_extension_in_tls12_server_hello() {
             .unwrap(),
     );
     let mut tls = Vec::new();
-    let mut conn = config
+    let conn = config
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     // `key_share` was offered (TLS 1.3 is enabled), so it is not
@@ -726,7 +725,7 @@ fn test_client_rejects_tls13_extension_in_tls12_server_hello() {
         .unwrap();
 
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        process(&mut input, conn).unwrap_err(),
         PeerMisbehaved::UnsolicitedServerHelloExtension.into()
     );
 }
@@ -770,9 +769,9 @@ fn test_client_with_custom_verifier_can_accept_ecdsa_sha1_signatures() {
         .unwrap();
 
     let mut tls = Vec::new();
-    let mut conn = Arc::new(config)
+    let conn = Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     let sh = Message {
@@ -795,7 +794,7 @@ fn test_client_with_custom_verifier_can_accept_ecdsa_sha1_signatures() {
     input
         .read(&mut sh.into_wire_bytes().as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    let conn = process(&mut input, conn).unwrap();
 
     let cert = Message {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
@@ -806,7 +805,7 @@ fn test_client_with_custom_verifier_can_accept_ecdsa_sha1_signatures() {
     input
         .read(&mut cert.into_wire_bytes().as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    let conn = process(&mut input, conn).unwrap();
 
     let server_kx = Message {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
@@ -836,7 +835,7 @@ fn test_client_with_custom_verifier_can_accept_ecdsa_sha1_signatures() {
     input
         .read(&mut server_kx.into_wire_bytes().as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    let conn = process(&mut input, conn).unwrap();
 
     let server_done = Message {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
@@ -847,7 +846,7 @@ fn test_client_with_custom_verifier_can_accept_ecdsa_sha1_signatures() {
     input
         .read(&mut server_done.into_wire_bytes().as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    process(&mut input, conn).unwrap();
 
     assert!(
         verifier
@@ -1090,9 +1089,9 @@ fn client_requiring_rpk_receives_encrypted(
     config.key_log = fake_server_crypto.clone();
 
     let mut tls = Vec::new();
-    let mut conn = Arc::new(config)
+    let conn = Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     let sh = Message {
@@ -1124,7 +1123,7 @@ fn client_requiring_rpk_receives_encrypted(
     input
         .read(&mut sh.into_wire_bytes().as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    let mut conn = process(&mut input, conn).unwrap();
 
     let mut encrypter = fake_server_crypto.server_handshake_encrypter();
     let count = encrypted.len();
@@ -1140,11 +1139,13 @@ fn client_requiring_rpk_receives_encrypted(
             .unwrap();
         input.read(&mut enc.as_slice()).unwrap();
 
-        let result = process(&mut input, &mut conn);
-        match seq + 1 == count {
-            true => assert_eq!(result, expected),
-            false => result.unwrap(),
-        }
+        conn = match process(&mut input, conn) {
+            Ok(conn) if seq + 1 < count || expected.is_ok() => conn,
+            result => {
+                assert_eq!(result.map(|_| ()), expected);
+                return;
+            }
+        };
     }
 }
 
@@ -1179,9 +1180,9 @@ fn client_receives_tls13_server_hello_with_raw_extension(
         .unwrap();
 
     let mut tls = Vec::new();
-    let mut conn = Arc::new(config)
+    let conn = Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     // `ServerExtensions` cannot encode an extension type it does not model,
@@ -1222,9 +1223,7 @@ fn client_receives_tls13_server_hello_with_raw_extension(
     input
         .read(&mut sh.into_wire_bytes().as_slice())
         .unwrap();
-    conn.read_tls(&mut input, &mut tls)
-        .handle_all(&mut Vec::new())
-        .map(|_| ())
+    process(&mut input, conn).map(|_| ())
 }
 
 #[test]
@@ -1238,9 +1237,9 @@ fn test_client_rejects_protected_change_cipher_spec() {
     config.key_log = fake_server_crypto.clone();
 
     let mut tls = Vec::new();
-    let mut conn = Arc::new(config)
+    let conn = Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
 
     let sh = Message {
@@ -1272,7 +1271,7 @@ fn test_client_rejects_protected_change_cipher_spec() {
     input
         .read(&mut sh.into_wire_bytes().as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    let conn = process(&mut input, conn).unwrap();
 
     // A change_cipher_spec protected under the handshake keys is not a
     // compatibility-mode CCS, and must not be dropped like one.
@@ -1293,7 +1292,7 @@ fn test_client_rejects_protected_change_cipher_spec() {
         .read(&mut enc_ccs.as_slice())
         .unwrap();
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        process(&mut input, conn).unwrap_err(),
         PeerMisbehaved::IllegalMiddleboxChangeCipherSpec.into()
     );
 }
@@ -1362,13 +1361,13 @@ fn client_receives_ee_accepting_early_data(
     );
 
     let mut tls = Vec::new();
-    let mut conn = config
+    let conn = config
         .connect(server_name)
         .with_alpn(vec![
             ApplicationProtocol::Http2,
             ApplicationProtocol::Http11,
         ])
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
     let ch = client_hello_in(&tls);
     assert!(ch.early_data_request.is_some());
@@ -1403,7 +1402,7 @@ fn client_receives_ee_accepting_early_data(
     input
         .read(&mut sh.into_wire_bytes().as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    let conn = process(&mut input, conn).unwrap();
 
     let ee = Message {
         version: EncodableVersion::Legacy(ProtocolVersion::TLSv1_3),
@@ -1427,7 +1426,7 @@ fn client_receives_ee_accepting_early_data(
     input
         .read(&mut enc_ee.as_slice())
         .unwrap();
-    process(&mut input, &mut conn)
+    process(&mut input, conn).map(|_| ())
 }
 
 fn client_credentials(provider: &CryptoProvider) -> Credentials {
@@ -1635,9 +1634,9 @@ fn hybrid_kx_component_not_offered_after_hrr_but_server_chooses_it() {
         .with_no_client_auth()
         .unwrap();
     let mut tls = Vec::new();
-    let mut conn = Arc::new(config)
+    let conn = Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut tls)
+        .start_handshake(&mut tls)
         .unwrap();
     let session_id = client_hello_in(&tls).session_id;
 
@@ -1662,7 +1661,7 @@ fn hybrid_kx_component_not_offered_after_hrr_but_server_chooses_it() {
     input
         .read(&mut hrr.into_wire_bytes().as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    let conn = process(&mut input, conn).unwrap();
 
     // The server then selects the component group, which the retry hello
     // did not offer.
@@ -1690,7 +1689,7 @@ fn hybrid_kx_component_not_offered_after_hrr_but_server_chooses_it() {
         .read(&mut sh.into_wire_bytes().as_slice())
         .unwrap();
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        process(&mut input, conn).unwrap_err(),
         PeerMisbehaved::WrongGroupForKeyShare.into()
     );
 }
@@ -1804,7 +1803,7 @@ fn client_hello_sent_for_config(config: ClientConfig) -> Result<ClientHelloPaylo
     let mut bytes = Vec::new();
     Arc::new(config)
         .connect(ServerName::try_from("localhost").unwrap())
-        .build(&mut bytes)?;
+        .start_handshake(&mut bytes)?;
     Ok(client_hello_in(&bytes))
 }
 
@@ -1902,8 +1901,21 @@ fn roots() -> RootCertStore {
     r
 }
 
-fn process(input: &mut VecInput, conn: &mut Connection<ClientSide, Tcp>) -> Result<(), Error> {
-    conn.read_tls(input, &mut Vec::new())
-        .handle_all(&mut Vec::new())?;
-    Ok(())
+fn process(
+    input: &mut VecInput,
+    mut conn: NeedsInput<ClientSide>,
+) -> Result<NeedsInput<ClientSide>, Error> {
+    let mut output = Vec::new();
+    loop {
+        let next = match conn.process(input, &mut output)? {
+            ClientHandshake::NeedsInput(conn) => return Ok(conn),
+            ClientHandshake::VerifyServerIdentity(verify) => verify.with_config(&mut output)?,
+            next => next,
+        };
+
+        conn = match next {
+            ClientHandshake::NeedsInput(conn) => conn,
+            next => panic!("unexpected handshake state {next:?}"),
+        };
+    }
 }

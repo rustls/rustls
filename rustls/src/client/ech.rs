@@ -923,7 +923,7 @@ mod tests {
     use crate::sync::Arc;
     use crate::tls13::Tls13ProtocolSuite;
     use crate::tls13::key_schedule::KeySchedulePreHandshake;
-    use crate::{ClientSide, Connection, RootCertStore, Tcp, VecInput};
+    use crate::{ClientSide, NeedsInput, RootCertStore, VecInput};
 
     #[test]
     fn server_hello_conf_alters_server_hello_random() {
@@ -1036,7 +1036,7 @@ mod tests {
         // identity by happenstance. A counter makes consecutive fills distinct.
         let mut provider = tls13_only(TEST_PROVIDER.clone());
         provider.secure_random = &CountingRandom;
-        let (mut conn, first_flight) = ech_client_with_inner_ticket(provider);
+        let (conn, first_flight) = ech_client_with_inner_ticket(provider);
 
         // the ticket belongs to the concealed inner name, so the outer hello offers
         // a GREASE PSK in its place
@@ -1064,8 +1064,7 @@ mod tests {
             .read(&mut hrr.into_wire_bytes().as_slice())
             .unwrap();
         let mut retry_flight = Vec::new();
-        conn.read_tls(&mut input, &mut retry_flight)
-            .handle_all(&mut Vec::new())
+        conn.process(&mut input, &mut retry_flight)
             .unwrap();
 
         // we continue with a second outer hello: it must conceal the ticket too, and
@@ -1090,8 +1089,7 @@ mod tests {
 
     #[test]
     fn ech_rejecting_server_hello_cannot_select_psk() {
-        let (mut conn, first_flight) =
-            ech_client_with_inner_ticket(tls13_only(TEST_PROVIDER.clone()));
+        let (conn, first_flight) = ech_client_with_inner_ticket(tls13_only(TEST_PROVIDER.clone()));
         let hello = client_hello_in(&first_flight);
 
         // this random carries no ECH confirmation, so the server used the outer
@@ -1133,8 +1131,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            conn.read_tls(&mut input, &mut Vec::new())
-                .handle_all(&mut Vec::new())
+            conn.process(&mut input, &mut Vec::new())
                 .unwrap_err(),
             PeerMisbehaved::SelectedPskWithRejectedEch.into()
         );
@@ -1238,9 +1235,7 @@ mod tests {
 
     /// A client offering ECH for `inner.example.com` with a ticket cached for that name,
     /// and the first flight it wrote.
-    fn ech_client_with_inner_ticket(
-        provider: CryptoProvider,
-    ) -> (Connection<ClientSide, Tcp>, Vec<u8>) {
+    fn ech_client_with_inner_ticket(provider: CryptoProvider) -> (NeedsInput<ClientSide>, Vec<u8>) {
         let mut roots = RootCertStore::empty();
         roots
             .add(CertificateDer::from_slice(include_bytes!(
@@ -1302,7 +1297,7 @@ mod tests {
         let mut first_flight = Vec::new();
         let conn = config
             .connect(server_name)
-            .build(&mut first_flight)
+            .start_handshake(&mut first_flight)
             .unwrap();
         (conn, first_flight)
     }

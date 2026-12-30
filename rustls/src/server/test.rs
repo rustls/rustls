@@ -8,7 +8,7 @@ use pki_types::UnixTime;
 
 use super::hs::ClientHelloInput;
 use super::{
-    ClientHello, CommonServerSessionValue, ServerConfig, ServerCredentialResolver,
+    ClientHello, CommonServerSessionValue, ServerConfig, ServerCredentialResolver, ServerHandshake,
     ServerSessionKey, ServerSessionValue, Tls13ServerSessionValue,
 };
 use crate::conn::{Input, VecInput};
@@ -45,7 +45,7 @@ use crate::verify::{
     SignatureVerificationInput, VerifiedIdentity,
 };
 use crate::version::TLS12_VERSION;
-use crate::{Connection, ServerSide, Tcp};
+use crate::{NeedsInput, ServerSide};
 
 #[test]
 fn serversessionvalue_no_sni() {
@@ -147,7 +147,7 @@ fn test_server_preference_cipher_suite_selection() {
         CipherSuite::TLS_DHE_RSA_WITH_AES_128_GCM_SHA256,
         CipherSuite::TLS_DHE_RSA_WITH_AES_256_GCM_SHA384,
     ]);
-    let selected_suite = select_cipher_suite(Connection::new(config.into()).unwrap(), ch);
+    let selected_suite = select_cipher_suite(TestServer::new(config.into()), ch);
     assert_eq!(
         selected_suite.unwrap(),
         CipherSuite::TLS_DHE_RSA_WITH_AES_128_GCM_SHA256
@@ -156,7 +156,7 @@ fn test_server_preference_cipher_suite_selection() {
 
 // Process the `ClientHelloPayload` and return the `CipherSuite` from the resulting ServerHello.
 fn select_cipher_suite(
-    mut conn: Connection<ServerSide, Tcp>,
+    mut conn: TestServer,
     client_hello: ClientHelloPayload,
 ) -> Result<CipherSuite, Box<dyn error::Error>> {
     let ch = Message {
@@ -169,8 +169,7 @@ fn select_cipher_suite(
     let mut input = VecInput::default();
     input.read(&mut ch.into_wire_bytes().as_slice())?;
     let mut flight = vec![];
-    conn.read_tls(&mut input, &mut flight)
-        .handle_all(&mut Vec::new())?;
+    conn.process(&mut input, &mut flight)?;
     let mut r = Reader::new(&flight[HEADER_SIZE..]);
     let HandshakeMessagePayload(HandshakePayload::ServerHello(server_hello)) =
         HandshakeMessagePayload::read(&mut r).unwrap()
@@ -193,7 +192,7 @@ fn test_server_rejects_no_extended_main_secret_extension_when_require_ems_or_fip
     } else {
         config.require_ems = true;
     }
-    let mut conn = Connection::new(config.into()).unwrap();
+    let mut conn = TestServer::new(config.into());
     let mut input = VecInput::default();
 
     let mut ch = minimal_client_hello();
@@ -211,7 +210,8 @@ fn test_server_rejects_no_extended_main_secret_extension_when_require_ems_or_fip
         .unwrap();
 
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        conn.process(&mut input, &mut Vec::new())
+            .unwrap_err(),
         Error::PeerIncompatible(PeerIncompatible::ExtendedMainSecretExtensionRequired)
     );
 }
@@ -223,7 +223,7 @@ fn test_server_rejects_non_empty_renegotiation_info_in_initial_handshake() {
         .with_no_client_auth()
         .with_single_cert(server_identity(), server_key())
         .unwrap();
-    let mut conn = Connection::new(config.into()).unwrap();
+    let mut conn = TestServer::new(config.into());
     let mut input = VecInput::default();
 
     // a client behaving as if it were renegotiating an existing connection:
@@ -241,7 +241,8 @@ fn test_server_rejects_non_empty_renegotiation_info_in_initial_handshake() {
         .unwrap();
 
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        conn.process(&mut input, &mut Vec::new())
+            .unwrap_err(),
         Error::PeerMisbehaved(PeerMisbehaved::NonEmptyRenegotiationInfo)
     );
 }
@@ -252,7 +253,7 @@ fn server_rejects_oversized_plaintext_record() {
         .with_no_client_auth()
         .with_single_cert(server_identity(), server_key())
         .unwrap();
-    let mut conn = Connection::new(config.into()).unwrap();
+    let mut conn = TestServer::new(config.into());
     let mut input = VecInput::default();
 
     // pad the ClientHello with a key share for an unknown group, so that
@@ -279,7 +280,8 @@ fn server_rejects_oversized_plaintext_record() {
     }
 
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        conn.process(&mut input, &mut Vec::new())
+            .unwrap_err(),
         Error::PeerSentOversizedRecord
     );
 }
@@ -301,7 +303,7 @@ fn server_picks_ffdhe_group_when_clienthello_has_no_ffdhe_group_in_groups_ext() 
             .suite,
     );
 
-    server_chooses_ffdhe_group_for_client_hello(Connection::new(config.into()).unwrap(), ch);
+    server_chooses_ffdhe_group_for_client_hello(TestServer::new(config.into()), ch);
 }
 
 #[test]
@@ -322,7 +324,7 @@ fn server_picks_ffdhe_group_when_clienthello_has_no_groups_ext() {
     );
     ch.extensions.named_groups.take();
 
-    server_chooses_ffdhe_group_for_client_hello(Connection::new(config.into()).unwrap(), ch);
+    server_chooses_ffdhe_group_for_client_hello(TestServer::new(config.into()), ch);
 }
 
 #[test]
@@ -343,11 +345,11 @@ fn server_accepts_client_with_no_ecpoints_extension_and_only_ffdhe_cipher_suites
     );
     ch.extensions.ec_point_formats.take();
 
-    server_chooses_ffdhe_group_for_client_hello(Connection::new(config.into()).unwrap(), ch);
+    server_chooses_ffdhe_group_for_client_hello(TestServer::new(config.into()), ch);
 }
 
 fn server_chooses_ffdhe_group_for_client_hello(
-    mut conn: Connection<ServerSide, Tcp>,
+    mut conn: TestServer,
     client_hello: ClientHelloPayload,
 ) {
     let mut input = VecInput::default();
@@ -361,8 +363,7 @@ fn server_chooses_ffdhe_group_for_client_hello(
         .read(&mut ch.into_wire_bytes().as_slice())
         .unwrap();
     let mut flight = vec![];
-    conn.read_tls(&mut input, &mut flight)
-        .handle_all(&mut Vec::new())
+    conn.process(&mut input, &mut flight)
         .unwrap();
 
     let mut r = Reader::new(&flight[HEADER_SIZE..]);
@@ -394,7 +395,7 @@ fn second_client_hello_can_withdraw_psk_offer() {
         .with_no_client_auth()
         .with_single_cert(server_identity(), server_key())
         .unwrap();
-    let mut conn = Connection::new(config.into()).unwrap();
+    let mut conn = TestServer::new(config.into());
     let mut input = VecInput::default();
 
     let encode = |hello| {
@@ -420,7 +421,8 @@ fn second_client_hello_can_withdraw_psk_offer() {
     input
         .read(&mut encode(first).as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    conn.process(&mut input, &mut Vec::new())
+        .unwrap();
 
     let mut second = minimal_client_hello();
     second.extensions.preshared_key_modes = Some(PskKeyExchangeModes {
@@ -430,7 +432,8 @@ fn second_client_hello_can_withdraw_psk_offer() {
     input
         .read(&mut encode(second).as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    conn.process(&mut input, &mut Vec::new())
+        .unwrap();
 }
 
 #[test]
@@ -446,7 +449,7 @@ fn second_client_hello_cannot_change_cipher_suite() {
         .with_no_client_auth()
         .with_single_cert(server_identity(), server_key())
         .unwrap();
-    let mut conn = Connection::new(config.into()).unwrap();
+    let mut conn = TestServer::new(config.into());
     let mut input = VecInput::default();
 
     let encode = |hello| {
@@ -467,7 +470,8 @@ fn second_client_hello_cannot_change_cipher_suite() {
     input
         .read(&mut encode(first).as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    conn.process(&mut input, &mut Vec::new())
+        .unwrap();
 
     // the second hello follows the retry, but offers only a different suite. It shares
     // the retried suite's hash, so the transcript stays valid and nothing else objects.
@@ -478,7 +482,8 @@ fn second_client_hello_cannot_change_cipher_suite() {
         .unwrap();
 
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        conn.process(&mut input, &mut Vec::new())
+            .unwrap_err(),
         PeerMisbehaved::CipherSuiteDifferedOnRetry.into(),
     );
 }
@@ -492,7 +497,7 @@ fn second_client_hello_cannot_change_alpn() {
         .with_single_cert(server_identity(), server_key())
         .unwrap();
     config.alpn_protocols = vec![ApplicationProtocol::from(b"h2")];
-    let mut conn = Connection::new(config.into()).unwrap();
+    let mut conn = TestServer::new(config.into());
     let mut input = VecInput::default();
 
     let encode = |hello| {
@@ -511,14 +516,16 @@ fn second_client_hello_cannot_change_alpn() {
     input
         .read(&mut encode(first).as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    conn.process(&mut input, &mut Vec::new())
+        .unwrap();
 
     let mut second = minimal_client_hello();
     second.extensions.protocols = Some(vec![ApplicationProtocol::from(b"http/1.1")]);
     input
         .read(&mut encode(second).as_slice())
         .unwrap();
-    process(&mut input, &mut conn).unwrap();
+    conn.process(&mut input, &mut Vec::new())
+        .unwrap();
 }
 
 #[test]
@@ -560,7 +567,7 @@ fn resume_with_early_data(ticket: &[u8], index: usize) -> (Option<u16>, bool) {
         .unwrap();
     config.max_early_data_size = 1024;
 
-    let (flight, mut conn) = resume(config, ticket, index, |_| {});
+    let (flight, conn) = resume(config, ticket, index, |_| {});
 
     let mut r = Reader::new(&flight[HEADER_SIZE..]);
     let HandshakeMessagePayload(HandshakePayload::ServerHello(server_hello)) =
@@ -571,7 +578,10 @@ fn resume_with_early_data(ticket: &[u8], index: usize) -> (Option<u16>, bool) {
 
     (
         server_hello.extensions.preshared_key,
-        conn.early_exporter().is_ok(),
+        conn.handshake
+            .unwrap()
+            .early_exporter()
+            .is_ok(),
     )
 }
 
@@ -584,7 +594,7 @@ fn resume(
     ticket: &[u8],
     index: usize,
     edit: impl FnOnce(&mut ClientHelloPayload),
-) -> (Vec<u8>, Connection<ServerSide, Tcp>) {
+) -> (Vec<u8>, TestServer) {
     let secret = [0x42u8; 32];
     let session = ServerSessionValue::Tls13(Tls13ServerSessionValue::new(
         CommonServerSessionValue::new(
@@ -656,10 +666,9 @@ fn resume(
         input.read(&mut unread).unwrap();
     }
 
-    let mut conn = Connection::new(config.into()).unwrap();
+    let mut conn = TestServer::new(config.into());
     let mut flight = vec![];
-    conn.read_tls(&mut input, &mut flight)
-        .handle_all(&mut Vec::new())
+    conn.process(&mut input, &mut flight)
         .unwrap();
 
     (flight, conn)
@@ -681,10 +690,9 @@ fn test_server_acks_client_certificate_type_in_full_handshake() {
         .read(&mut ch.into_wire_bytes().as_slice())
         .unwrap();
 
-    let mut conn = Connection::new(Arc::new(server_config_with_rpk_client_auth())).unwrap();
+    let mut conn = TestServer::new(Arc::new(server_config_with_rpk_client_auth()));
     let mut flight = vec![];
-    conn.read_tls(&mut input, &mut flight)
-        .handle_all(&mut Vec::new())
+    conn.process(&mut input, &mut flight)
         .unwrap();
 
     let ee = first_encrypted_extensions(&mut flight);
@@ -812,13 +820,14 @@ fn test_server_requiring_rpk_client_rejects_x509_client() {
         ))),
     };
 
-    let mut conn = Connection::new(Arc::new(server_config)).unwrap();
+    let mut conn = TestServer::new(Arc::new(server_config));
     let mut input = VecInput::default();
     input
         .read(&mut ch.into_wire_bytes().as_slice())
         .unwrap();
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        conn.process(&mut input, &mut Vec::new())
+            .unwrap_err(),
         PeerIncompatible::IncorrectCertificateTypeExtension.into(),
     );
 }
@@ -835,14 +844,15 @@ fn test_rpk_only_server_rejects_x509_only_client() {
         ))),
     };
 
-    let mut conn = Connection::new(Arc::new(server_config)).unwrap();
+    let mut conn = TestServer::new(Arc::new(server_config));
     let mut input = VecInput::default();
     input
         .read(&mut ch.into_wire_bytes().as_slice())
         .unwrap();
 
     assert_eq!(
-        process(&mut input, &mut conn).unwrap_err(),
+        conn.process(&mut input, &mut Vec::new())
+            .unwrap_err(),
         PeerIncompatible::IncorrectCertificateTypeExtension.into(),
     );
 }
@@ -896,12 +906,12 @@ fn process_client_hello(provider: CryptoProvider, ch: ClientHelloPayload) -> Res
         ))),
     };
 
-    let mut conn = Connection::new(Arc::new(config)).unwrap();
+    let mut conn = TestServer::new(Arc::new(config));
     let mut input = VecInput::default();
     input
         .read(&mut ch.into_wire_bytes().as_slice())
         .unwrap();
-    process(&mut input, &mut conn)
+    conn.process(&mut input, &mut Vec::new())
 }
 
 #[test]
@@ -960,12 +970,12 @@ fn resolve_with_offered_server_cert_types(
         ))),
     };
 
-    let mut conn = Connection::new(Arc::new(config)).unwrap();
+    let mut conn = TestServer::new(Arc::new(config));
     let mut input = VecInput::default();
     input
         .read(&mut ch.into_wire_bytes().as_slice())
         .unwrap();
-    let result = process(&mut input, &mut conn);
+    let result = conn.process(&mut input, &mut Vec::new());
 
     let seen = resolver.seen.lock().unwrap().clone();
     (seen, result)
@@ -1048,12 +1058,12 @@ fn choose_client_cert_type(
         ))),
     };
 
-    let mut conn = Connection::new(Arc::new(config)).unwrap();
+    let mut conn = TestServer::new(Arc::new(config));
     let mut input = VecInput::default();
     input
         .read(&mut ch.into_wire_bytes().as_slice())
         .unwrap();
-    let result = process(&mut input, &mut conn);
+    let result = conn.process(&mut input, &mut Vec::new());
 
     let seen = verifier.seen.lock().unwrap().clone();
     (seen, result)
@@ -1245,8 +1255,39 @@ fn minimal_client_hello() -> ClientHelloPayload {
     }
 }
 
-fn process(input: &mut VecInput, conn: &mut Connection<ServerSide, Tcp>) -> Result<(), Error> {
-    conn.read_tls(input, &mut Vec::new())
-        .handle_all(&mut Vec::new())?;
-    Ok(())
+/// A server handshake that uses the same configuration for any client.
+struct TestServer {
+    config: Arc<ServerConfig>,
+    handshake: Option<NeedsInput<ServerSide>>,
+}
+
+impl TestServer {
+    fn new(config: Arc<ServerConfig>) -> Self {
+        Self {
+            config,
+            handshake: Some(ServerHandshake::start()),
+        }
+    }
+
+    fn process(&mut self, input: &mut VecInput, output: &mut Vec<u8>) -> Result<(), Error> {
+        let mut conn = self.handshake.take().unwrap();
+        loop {
+            let next = match conn.process(input, output)? {
+                ServerHandshake::NeedsInput(conn) => {
+                    self.handshake = Some(conn);
+                    return Ok(());
+                }
+                ServerHandshake::Accepted(accepted) => {
+                    accepted.choose_config(self.config.clone(), output)?
+                }
+                ServerHandshake::VerifyClientIdentity(verify) => verify.with_config(output)?,
+                next => next,
+            };
+
+            conn = match next {
+                ServerHandshake::NeedsInput(conn) => conn,
+                next => panic!("unexpected handshake state {next:?}"),
+            };
+        }
+    }
 }
