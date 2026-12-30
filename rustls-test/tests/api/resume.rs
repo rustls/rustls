@@ -21,15 +21,14 @@ use rustls::error::{ApiMisuse, CertificateError, Error, PeerMisbehaved};
 use rustls::pki_types::UnixTime;
 use rustls::server::{ServerSessionKey, Tls13Tickets};
 use rustls::time_provider::TimeProvider;
-use rustls::{
-    ClientConfig, ClientSide, Connection, HandshakeKind, ServerConfig, ServerSide, Tcp, VecInput,
-};
+use rustls::{ClientConfig, ClientSide, HandshakeKind, ServerConfig, ServerSide, VecInput};
 use rustls_test::{
-    ClientConfigExt, ClientStorage, ClientStorageOp, ErrorFromPeer, HandshakeBuffers, KeyType,
-    MultiTest, RawTls, ServerConfigExt, encoding, make_client_config, make_client_config_with_auth,
-    make_client_config_with_kx_groups, make_pair, make_pair_for_arc_configs, make_pair_for_configs,
-    make_server_config, make_server_config_with_kx_groups,
-    make_server_config_with_mandatory_client_auth, transfer, webpki_server_verifier_builder,
+    ClientConfigExt, ClientConnectionBuilderExt, ClientStorage, ClientStorageOp, ErrorFromPeer,
+    HandshakeBuffers, KeyType, LazyConnection, MultiTest, RawTls, ServerConfigExt, encoding,
+    make_client_config, make_client_config_with_auth, make_client_config_with_kx_groups, make_pair,
+    make_pair_for_arc_configs, make_pair_for_configs, make_server_config,
+    make_server_config_with_kx_groups, make_server_config_with_mandatory_client_auth, transfer,
+    webpki_server_verifier_builder,
 };
 
 use super::provider;
@@ -133,20 +132,26 @@ fn tls12_resumption_disabled() {
 }
 
 #[test]
+fn resumption_data_too_large() {
+    let (mut client, mut server, mut buf) =
+        make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
+    server.set_resumption_data(&[0u8; 0x8000]);
+    assert_eq!(
+        buf.handshake_until_error(&mut client, &mut server)
+            .err(),
+        Some(ErrorFromPeer::Server(
+            ApiMisuse::ResumptionDataTooLarge.into()
+        ))
+    );
+}
+
+#[test]
 fn resumption_combinations() {
     for (client_config, server_config, expect) in MultiTest::new(provider::DEFAULT_PROVIDER) {
         let resumption_data = format!("resumption data {expect:?}");
         let (mut client, mut server, mut buf) =
             make_pair_for_arc_configs(&client_config, &server_config);
-        assert_eq!(
-            server
-                .set_resumption_data(&[0u8; 0x8000])
-                .err(),
-            Some(ApiMisuse::ResumptionDataTooLarge.into())
-        );
-        server
-            .set_resumption_data(resumption_data.as_bytes())
-            .unwrap();
+        server.set_resumption_data(resumption_data.as_bytes());
         buf.handshake(&mut client, &mut server);
 
         let expected_kx = expected_kx_for_version(expect.version);
@@ -237,9 +242,9 @@ fn test_client_tls12_no_resume_after_server_downgrade() {
     dbg!("handshake 1");
     let mut client_1 = client_config
         .connect("localhost".try_into().unwrap())
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
-    let mut server_1 = Connection::new(server_config_1).unwrap();
+    let mut server_1 = LazyConnection::new(server_config_1).unwrap();
     buf.handshake(&mut client_1, &mut server_1);
 
     assert_eq!(client_storage.ops().len(), 7);
@@ -260,9 +265,9 @@ fn test_client_tls12_no_resume_after_server_downgrade() {
     dbg!("handshake 2");
     let mut client_2 = client_config
         .connect("localhost".try_into().unwrap())
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
-    let mut server_2 = Connection::new(Arc::new(server_config_2)).unwrap();
+    let mut server_2 = LazyConnection::new(Arc::new(server_config_2)).unwrap();
     buf.handshake(&mut client_2, &mut server_2);
     println!("hs2 storage ops: {:#?}", client_storage.ops());
     assert_eq!(client_storage.ops().len(), 9);
@@ -518,8 +523,8 @@ fn resumable_pair(
     client_config: &Arc<ClientConfig>,
     server_config: &Arc<ServerConfig>,
 ) -> (
-    Connection<ClientSide, Tcp>,
-    Connection<ServerSide, Tcp>,
+    LazyConnection<ClientSide>,
+    LazyConnection<ServerSide>,
     HandshakeBuffers,
 ) {
     let (mut client, mut server, mut warmup_io) =
@@ -531,7 +536,7 @@ fn resumable_pair(
 
 /// Processes all input on `server`, returning the received early data and traffic data separately.
 fn server_read(
-    server: &mut Connection<ServerSide, Tcp>,
+    server: &mut LazyConnection<ServerSide>,
     input: &mut VecInput,
     output: &mut Vec<u8>,
 ) -> (Vec<u8>, Vec<u8>) {
@@ -614,7 +619,7 @@ fn early_data_is_available_on_resumption() {
 
 #[test]
 fn early_data_not_available_on_server_before_client_hello() {
-    let mut server = Connection::new(Arc::new(make_server_config(
+    let mut server = LazyConnection::new(Arc::new(make_server_config(
         KeyType::default(),
         &provider::DEFAULT_PROVIDER,
     )))
@@ -1012,7 +1017,7 @@ fn rejected_early_data_is_skipped() {
     let mut rejecting_config = (*server_config).clone();
     rejecting_config.max_early_data_size = 0;
     let (mut client, _, mut buf) = resumable_pair(&client_config, &server_config);
-    let mut server = Connection::new(Arc::new(rejecting_config)).unwrap();
+    let mut server = LazyConnection::new(Arc::new(rejecting_config)).unwrap();
 
     assert_eq!(
         client

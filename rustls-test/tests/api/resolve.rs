@@ -12,15 +12,13 @@ use rustls::crypto::{CipherSuite, Credentials, Identity, SelectedCredential, Sig
 use rustls::enums::{ApplicationProtocol, CertificateType, ProtocolVersion};
 use rustls::error::{CertificateError, Error, PeerMisbehaved};
 use rustls::server::{ClientHello, ServerCredentialResolver, ServerNameResolver};
-use rustls::{
-    ClientConfig, Connection, DistinguishedName, ServerConfig, SupportedCipherSuite, VecInput,
-};
+use rustls::{ClientConfig, DistinguishedName, ServerConfig, SupportedCipherSuite, VecInput};
 use rustls_test::{
-    ClientConfigExt, ErrorFromPeer, HandshakeBuffers, KeyType, MultiTest, ServerCheckCertResolve,
-    certificate_error_expecting_name, make_client_config, make_pair_for_arc_configs,
-    make_pair_for_configs, make_server_config, make_server_config_with_client_verifier,
-    make_server_config_with_mandatory_client_auth, provider_with_one_suite, server_name, transfer,
-    webpki_client_verifier_builder,
+    ClientConfigExt, ClientConnectionBuilderExt, ErrorFromPeer, HandshakeBuffers, KeyType,
+    LazyConnection, MultiTest, ServerCheckCertResolve, certificate_error_expecting_name,
+    make_client_config, make_pair_for_arc_configs, make_pair_for_configs, make_server_config,
+    make_server_config_with_client_verifier, make_server_config_with_mandatory_client_auth,
+    provider_with_one_suite, server_name, transfer, webpki_client_verifier_builder,
 };
 
 use super::{provider, provider_is_aws_lc_rs};
@@ -40,9 +38,9 @@ fn server_cert_resolve_with_sni() {
         let mut buf = HandshakeBuffers::default();
         let mut client = client_config
             .connect(server_name("the.value.from.sni"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
-        let mut server = Connection::new(Arc::new(server_config)).unwrap();
+        let mut server = LazyConnection::new(Arc::new(server_config)).unwrap();
 
         let err = buf.handshake_until_error(&mut client, &mut server);
         assert_eq!(
@@ -71,10 +69,10 @@ fn server_cert_resolve_with_alpn() {
         let mut buf = HandshakeBuffers::default();
         let mut client = Arc::new(client_config)
             .connect(server_name("sni-value"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
 
-        let mut server = Connection::new(Arc::new(server_config)).unwrap();
+        let mut server = LazyConnection::new(Arc::new(server_config)).unwrap();
         let err = buf.handshake_until_error(&mut client, &mut server);
         assert_eq!(
             err.err(),
@@ -125,9 +123,9 @@ fn client_trims_terminating_dot() {
         let mut buf = HandshakeBuffers::default();
         let mut client = client_config
             .connect(server_name("some-host.com."))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
-        let mut server = Connection::new(Arc::new(server_config)).unwrap();
+        let mut server = LazyConnection::new(Arc::new(server_config)).unwrap();
 
         let err = buf.handshake_until_error(&mut client, &mut server);
         assert_eq!(
@@ -158,9 +156,9 @@ fn check_sigalgs_reduced_by_ciphersuite(
     let mut buf = HandshakeBuffers::default();
     let mut client = Arc::new(client_config)
         .connect(server_name("localhost"))
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
-    let mut server = Connection::new(Arc::new(server_config)).unwrap();
+    let mut server = LazyConnection::new(Arc::new(server_config)).unwrap();
 
     let err = buf.handshake_until_error(&mut client, &mut server);
     assert_eq!(
@@ -238,10 +236,10 @@ fn client_with_sni_disabled_does_not_send_sni() {
         let mut buf = HandshakeBuffers::default();
         let mut client = Arc::new(client_config)
             .connect(server_name("value-not-sent"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
 
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
         let err = buf.handshake_until_error(&mut client, &mut server);
         dbg!(&err);
         assert_eq!(
@@ -445,12 +443,12 @@ fn server_exposes_offered_sni_even_if_resolver_fails() {
         server_config.cert_resolver = resolver.clone();
         let server_config = Arc::new(server_config);
 
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
         let mut client_output = Vec::new();
         let mut server_output = Vec::new();
         let _client = client_config
             .connect(server_name("thisdoesNOTexist.com"))
-            .build(&mut client_output)
+            .build_lazy(&mut client_output)
             .unwrap();
 
         let mut server_input = VecInput::default();
@@ -487,19 +485,19 @@ fn sni_resolver_works() {
     server_config.cert_resolver = Arc::new(resolver);
     let server_config = Arc::new(server_config);
 
-    let mut server1 = Connection::new(server_config.clone()).unwrap();
+    let mut server1 = LazyConnection::new(server_config.clone()).unwrap();
     let mut buf = HandshakeBuffers::default();
     let mut client1 = Arc::new(make_client_config(kt, &provider))
         .connect(server_name("localhost"))
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
     buf.handshake(&mut client1, &mut server1);
 
-    let mut server2 = Connection::new(server_config).unwrap();
+    let mut server2 = LazyConnection::new(server_config).unwrap();
     let mut buf = HandshakeBuffers::default();
     let mut client2 = Arc::new(make_client_config(kt, &provider))
         .connect(server_name("notlocalhost"))
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
     let err = buf.handshake_until_error(&mut client2, &mut server2);
     assert_eq!(
@@ -552,11 +550,11 @@ fn sni_resolver_lower_cases_configured_names() {
     server_config.cert_resolver = Arc::new(resolver);
     let server_config = Arc::new(server_config);
 
-    let mut server1 = Connection::new(server_config).unwrap();
+    let mut server1 = LazyConnection::new(server_config).unwrap();
     let mut buf = HandshakeBuffers::default();
     let mut client1 = Arc::new(make_client_config(kt, &provider))
         .connect(server_name("localhost"))
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
     buf.handshake(&mut client1, &mut server1);
 }
@@ -581,11 +579,11 @@ fn sni_resolver_lower_cases_queried_names() {
     server_config.cert_resolver = Arc::new(resolver);
     let server_config = Arc::new(server_config);
 
-    let mut server1 = Connection::new(server_config).unwrap();
+    let mut server1 = LazyConnection::new(server_config).unwrap();
     let mut buf = HandshakeBuffers::default();
     let mut client1 = Arc::new(make_client_config(kt, &provider))
         .connect(server_name("LOCALHOST"))
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
     buf.handshake(&mut client1, &mut server1);
 }

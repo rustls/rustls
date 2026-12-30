@@ -13,14 +13,14 @@ use rustls::crypto::{Credentials, CryptoProvider};
 use rustls::enums::{ContentType, HandshakeType, ProtocolVersion};
 use rustls::error::{ApiMisuse, PeerMisbehaved};
 use rustls::{
-    ClientConfig, ClientSide, Connection, ConnectionTrafficSecrets, Error, KeyLog, ServerConfig,
-    ServerSide, SideData, SupportedCipherSuite, Tcp, Tls13CipherSuite, VecInput,
+    ClientConfig, ClientSide, ConnectionTrafficSecrets, Error, KeyLog, ServerConfig, ServerSide,
+    SupportedCipherSuite, Tls13CipherSuite, VecInput,
 };
 use rustls_test::{
-    ClientConfigExt, ClientStorage, ErrorFromPeer, KeyType, MultiTest, RawTls, ServerConfigExt,
-    aes_128_gcm_with_1024_confidentiality_limit, encoding, make_client_config, make_pair,
-    make_pair_for_arc_configs, make_pair_for_configs, make_server_config, provider_with_one_suite,
-    transfer,
+    ClientConfigExt, ClientStorage, ErrorFromPeer, KeyType, LazyConnection, LazySide, MultiTest,
+    RawTls, ServerConfigExt, aes_128_gcm_with_1024_confidentiality_limit, encoding,
+    make_client_config, make_pair, make_pair_for_arc_configs, make_pair_for_configs,
+    make_server_config, provider_with_one_suite, transfer,
 };
 
 use super::provider;
@@ -379,7 +379,7 @@ fn test_secret_extraction_disabled_or_too_early() {
 
 #[test]
 fn test_secret_extraction_fails_with_pending_send_data() {
-    fn server_with_queued_key_update() -> Connection<ServerSide, Tcp> {
+    fn server_with_queued_key_update() -> LazyConnection<ServerSide> {
         let mut server_config = make_server_config(KeyType::default(), &provider::DEFAULT_PROVIDER);
         server_config.enable_secret_extraction = true;
 
@@ -450,10 +450,10 @@ fn test_refresh_traffic_keys() {
     fn check_both_directions(
         client_input: &mut VecInput,
         client_output: &mut Vec<u8>,
-        client: &mut Connection<ClientSide, Tcp>,
+        client: &mut LazyConnection<ClientSide>,
         server_input: &mut VecInput,
         server_output: &mut Vec<u8>,
-        server: &mut Connection<ServerSide, Tcp>,
+        server: &mut LazyConnection<ServerSide>,
     ) {
         client
             .write(b"to-server-1".into(), client_output)
@@ -541,10 +541,10 @@ fn test_refresh_traffic_keys_is_idempotent() {
     fn test(
         left_input: &mut VecInput,
         left_output: &mut Vec<u8>,
-        left: &mut Connection<impl SideData, Tcp>,
+        left: &mut LazyConnection<impl LazySide>,
         right_input: &mut VecInput,
         right_output: &mut Vec<u8>,
-        right: &mut Connection<impl SideData, Tcp>,
+        right: &mut LazyConnection<impl LazySide>,
     ) {
         // left sends a request
         left.refresh_traffic_keys(left_output)
@@ -810,7 +810,7 @@ fn tls12_write_is_not_split_across_confidentiality_limit() {
 ///
 /// Returns the client, its pending output, and the server. The client's `Finished` message
 /// used sequence number 0. The server has secret extraction enabled.
-fn tls12_pair_with_limited_confidentiality() -> (Connection<ClientSide, Tcp>, Vec<u8>, LimitedServer)
+fn tls12_pair_with_limited_confidentiality() -> (LazyConnection<ClientSide>, Vec<u8>, LimitedServer)
 {
     let provider = Arc::new(CryptoProvider {
         tls13_cipher_suites: Default::default(),
@@ -839,7 +839,7 @@ fn tls12_pair_with_limited_confidentiality() -> (Connection<ClientSide, Tcp>, Ve
 const MAX_FRAGMENT_LEN: usize = 16_384;
 
 struct LimitedServer {
-    conn: Connection<ServerSide, Tcp>,
+    conn: LazyConnection<ServerSide>,
     input: VecInput,
     output: Vec<u8>,
 }

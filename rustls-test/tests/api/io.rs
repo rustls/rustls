@@ -18,16 +18,17 @@ use rustls::error::{
 use rustls::server::ServerHandshake;
 use rustls::split::ReceiveTrafficState;
 use rustls::{
-    ClientConfig, ClientSide, Connection, HandshakeKind, NeedsInput, ServerConfig, ServerSide,
-    SliceInput, VecInput,
+    ClientConfig, ClientSide, HandshakeKind, NeedsInput, ServerConfig, ServerSide, SliceInput,
+    VecInput,
 };
 use rustls_test::{
-    ClientConfigExt, KeyType, MultiTest, OtherSession, RawTls, ServerConfigExt, TestNonBlockIo,
-    check_fill_buf, check_fill_buf_err, check_iter, check_read, check_read_err, encoding,
-    make_client_config, make_client_config_with_auth, make_client_config_with_kx_groups,
-    make_disjoint_suite_configs, make_pair, make_pair_for_arc_configs, make_pair_for_configs,
-    make_server_config, make_server_config_with_kx_groups,
-    make_server_config_with_mandatory_client_auth, server_name, transfer, transfer_eof,
+    ClientConfigExt, ClientConnectionBuilderExt, KeyType, LazyConnection, MultiTest, OtherSession,
+    RawTls, ServerConfigExt, TestNonBlockIo, check_fill_buf, check_fill_buf_err, check_iter,
+    check_read, check_read_err, encoding, make_client_config, make_client_config_with_auth,
+    make_client_config_with_kx_groups, make_disjoint_suite_configs, make_pair,
+    make_pair_for_arc_configs, make_pair_for_configs, make_server_config,
+    make_server_config_with_kx_groups, make_server_config_with_mandatory_client_auth, server_name,
+    transfer, transfer_eof,
 };
 use rustls_util::{HandshakeError, Stream, StreamOwned, complete_handshake, complete_io};
 
@@ -130,14 +131,9 @@ fn client_detects_broken_write_impl() {
     let mut client_input = VecInput::default();
 
     assert!(!buf.client_output.is_empty());
-    let err = complete_io(
-        &mut BrokenWrite,
-        &mut client_input,
-        &mut Vec::new(),
-        &mut buf.client_output,
-        &mut client,
-    )
-    .unwrap_err();
+    let err = client
+        .complete_handshake(&mut BrokenWrite, &mut client_input, &mut buf.client_output)
+        .unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::Other);
     assert!(
         format!("{err:?}")
@@ -230,67 +226,55 @@ fn new_client_returns_initial_io_state() {
 }
 
 #[test]
-fn client_complete_io_for_handshake() {
+fn client_complete_handshake() {
     let mut server_output = Vec::new();
     let (mut client, mut server, mut buf) =
         make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
     let mut client_input = VecInput::default();
     let mut server_input = VecInput::default();
-    let mut received_plaintext = Vec::new();
 
     assert!(client.is_handshaking());
-    let (rdlen, wrlen) = complete_io(
-        &mut OtherSession::new(&mut server_input, &mut server_output, &mut server),
-        &mut client_input,
-        &mut received_plaintext,
-        &mut buf.client_output,
-        &mut client,
-    )
-    .unwrap();
-    assert!(rdlen > 0 && wrlen > 0);
+    client
+        .complete_handshake(
+            &mut OtherSession::new(&mut server_input, &mut server_output, &mut server),
+            &mut client_input,
+            &mut buf.client_output,
+        )
+        .unwrap();
     assert!(!client.is_handshaking());
     assert!(buf.client_output.is_empty());
 }
 
 #[test]
-fn buffered_client_complete_io_for_handshake() {
+fn buffered_client_complete_handshake() {
     let mut server_output = Vec::new();
     let (mut client, mut server, mut buf) =
         make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
     let mut client_input = VecInput::default();
     let mut server_input = VecInput::default();
-    let mut received_plaintext = Vec::new();
 
     assert!(client.is_handshaking());
-    let (rdlen, wrlen) = complete_io(
-        &mut OtherSession::new_buffered(&mut server_input, &mut server_output, &mut server),
-        &mut client_input,
-        &mut received_plaintext,
-        &mut buf.client_output,
-        &mut client,
-    )
-    .unwrap();
-    assert!(rdlen > 0 && wrlen > 0);
+    client
+        .complete_handshake(
+            &mut OtherSession::new_buffered(&mut server_input, &mut server_output, &mut server),
+            &mut client_input,
+            &mut buf.client_output,
+        )
+        .unwrap();
     assert!(!client.is_handshaking());
     assert!(buf.client_output.is_empty());
 }
 
 #[test]
-fn client_complete_io_for_handshake_eof() {
+fn client_complete_handshake_eof() {
     let (mut client, _, mut buf) = make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
     let mut client_input = VecInput::default();
     let mut input = io::Cursor::new(Vec::new());
-    let mut received_plaintext = Vec::new();
 
     assert!(client.is_handshaking());
-    let err = complete_io(
-        &mut input,
-        &mut client_input,
-        &mut received_plaintext,
-        &mut buf.client_output,
-        &mut client,
-    )
-    .unwrap_err();
+    let err = client
+        .complete_handshake(&mut input, &mut client_input, &mut buf.client_output)
+        .unwrap_err();
     assert_eq!(io::ErrorKind::UnexpectedEof, err.kind());
 }
 
@@ -317,7 +301,7 @@ fn client_complete_io_for_write() {
                 &mut buf.client_input,
                 &mut received_plaintext,
                 &mut buf.client_output,
-                &mut client,
+                client.connected().unwrap(),
             )
             .unwrap();
             assert!(rdlen == 0 && wrlen > 0);
@@ -332,80 +316,82 @@ fn client_complete_io_for_write() {
 fn client_complete_io_with_nonblocking_io() {
     let (mut client, _, mut buf) = make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
     let mut client_input = VecInput::default();
-    let mut received_plaintext = Vec::new();
 
     // absolutely no progress writing ClientHello
     assert_eq!(
-        complete_io(
-            &mut TestNonBlockIo::default(),
-            &mut client_input,
-            &mut received_plaintext,
-            &mut buf.client_output,
-            &mut client
-        )
-        .unwrap_err()
-        .kind(),
+        client
+            .complete_handshake(
+                &mut TestNonBlockIo::default(),
+                &mut client_input,
+                &mut buf.client_output
+            )
+            .unwrap_err()
+            .kind(),
         io::ErrorKind::WouldBlock
     );
 
     // a little progress writing ClientHello
     let (mut client, _, mut buf) = make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
+    let hello_len = buf.client_output.len();
     let mut client_input = VecInput::default();
     assert_eq!(
-        complete_io(
-            &mut TestNonBlockIo {
-                writes: vec![1],
-                reads: vec![],
-            },
-            &mut client_input,
-            &mut received_plaintext,
-            &mut buf.client_output,
-            &mut client
-        )
-        .unwrap(),
-        (0, 1)
+        client
+            .complete_handshake(
+                &mut TestNonBlockIo {
+                    writes: vec![1],
+                    reads: vec![],
+                },
+                &mut client_input,
+                &mut buf.client_output
+            )
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
     );
+    assert_eq!(buf.client_output.len(), hello_len - 1);
 
     // complete writing ClientHello
     let (mut client, _, mut buf) = make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
     let mut client_input = VecInput::default();
     assert_eq!(
-        complete_io(
-            &mut TestNonBlockIo {
-                writes: vec![4096],
-                reads: vec![],
-            },
-            &mut client_input,
-            &mut received_plaintext,
-            &mut buf.client_output,
-            &mut client
-        )
-        .unwrap_err()
-        .kind(),
+        client
+            .complete_handshake(
+                &mut TestNonBlockIo {
+                    writes: vec![4096],
+                    reads: vec![],
+                },
+                &mut client_input,
+                &mut buf.client_output
+            )
+            .unwrap_err()
+            .kind(),
         io::ErrorKind::WouldBlock
     );
 
     // complete writing ClientHello, partial read of ServerHello
     let (mut client, _, mut buf) = make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
     let mut client_input = VecInput::default();
-    let (rd, wr) = dbg!(complete_io(
-        &mut TestNonBlockIo {
-            writes: vec![4096],
-            reads: vec![vec![ContentType::Handshake.into()]],
-        },
-        &mut client_input,
-        &mut received_plaintext,
-        &mut buf.client_output,
-        &mut client
-    ))
-    .unwrap();
-    assert_eq!(rd, 1);
-    assert!(wr > 1);
+    assert_eq!(
+        client
+            .complete_handshake(
+                &mut TestNonBlockIo {
+                    writes: vec![4096],
+                    reads: vec![vec![ContentType::Handshake.into()]],
+                },
+                &mut client_input,
+                &mut buf.client_output
+            )
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(buf.client_output.is_empty());
 
     // data phase:
     let (mut client, mut server, mut buf) =
         make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
     buf.handshake(&mut client, &mut server);
+    let mut received_plaintext = Vec::new();
 
     // read
     assert_eq!(
@@ -417,7 +403,7 @@ fn client_complete_io_with_nonblocking_io() {
             &mut buf.client_input,
             &mut received_plaintext,
             &mut buf.client_output,
-            &mut client
+            client.connected().unwrap()
         )
         .unwrap(),
         (1, 0)
@@ -438,7 +424,7 @@ fn client_complete_io_with_nonblocking_io() {
             &mut buf.client_input,
             &mut received_plaintext,
             &mut buf.client_output,
-            &mut client
+            client.connected().unwrap()
         )
         .unwrap_err()
         .kind(),
@@ -455,7 +441,7 @@ fn client_complete_io_with_nonblocking_io() {
             &mut buf.client_input,
             &mut received_plaintext,
             &mut buf.client_output,
-            &mut client
+            client.connected().unwrap()
         )
         .unwrap(),
         (0, 1)
@@ -488,7 +474,7 @@ fn buffered_client_complete_io_for_write() {
                 &mut buf.client_input,
                 &mut received_plaintext,
                 &mut buf.client_output,
-                &mut client,
+                client.connected().unwrap(),
             )
             .unwrap();
             assert!(rdlen == 0 && wrlen > 0);
@@ -519,7 +505,7 @@ fn client_complete_io_for_read() {
                 &mut buf.client_input,
                 &mut received_plaintext,
                 &mut buf.client_output,
-                &mut client,
+                client.connected().unwrap(),
             )
             .unwrap();
             assert!(rdlen > 0 && wrlen == 0);
@@ -530,47 +516,38 @@ fn client_complete_io_for_read() {
 }
 
 #[test]
-fn server_complete_io_for_handshake() {
+fn server_complete_handshake() {
     let provider = provider::DEFAULT_PROVIDER;
     for kt in KeyType::all_for_provider(&provider) {
         let mut server_output = Vec::new();
         let (mut client, mut server, mut buf) = make_pair(*kt, &provider);
         let mut client_input = VecInput::default();
         let mut server_input = VecInput::default();
-        let mut received_plaintext = Vec::new();
 
         assert!(server.is_handshaking());
-        let (rdlen, wrlen) = complete_io(
-            &mut OtherSession::new(&mut client_input, &mut buf.client_output, &mut client),
-            &mut server_input,
-            &mut received_plaintext,
-            &mut server_output,
-            &mut server,
-        )
-        .unwrap();
-        assert!(rdlen > 0 && wrlen > 0);
+        server
+            .complete_handshake(
+                &mut OtherSession::new(&mut client_input, &mut buf.client_output, &mut client),
+                &mut server_input,
+                &mut server_output,
+            )
+            .unwrap();
         assert!(!server.is_handshaking());
         assert!(server_output.is_empty());
     }
 }
 
 #[test]
-fn server_complete_io_for_handshake_eof() {
+fn server_complete_handshake_eof() {
     let mut server_output = Vec::new();
     let (_, mut server, _) = make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
     let mut server_input = VecInput::default();
     let mut input = io::Cursor::new(Vec::new());
-    let mut received_plaintext = Vec::new();
 
     assert!(server.is_handshaking());
-    let err = complete_io(
-        &mut input,
-        &mut server_input,
-        &mut received_plaintext,
-        &mut server_output,
-        &mut server,
-    )
-    .unwrap_err();
+    let err = server
+        .complete_handshake(&mut input, &mut server_input, &mut server_output)
+        .unwrap_err();
     assert_eq!(io::ErrorKind::UnexpectedEof, err.kind());
 }
 
@@ -597,7 +574,7 @@ fn server_complete_io_for_write() {
                 &mut buf.server_input,
                 &mut received_plaintext,
                 &mut buf.server_output,
-                &mut server,
+                server.connected().unwrap(),
             )
             .unwrap();
             assert!(rdlen == 0 && wrlen > 0);
@@ -630,7 +607,7 @@ fn server_complete_io_for_write_eof() {
                 &mut buf.server_input,
                 &mut received_plaintext,
                 &mut buf.server_output,
-                &mut server,
+                server.connected().unwrap(),
             )
             .unwrap();
             assert_eq!(rdlen, 0);
@@ -642,7 +619,7 @@ fn server_complete_io_for_write_eof() {
                 &mut buf.server_input,
                 &mut received_plaintext,
                 &mut buf.server_output,
-                &mut server,
+                server.connected().unwrap(),
             )
             .unwrap();
             assert_eq!(rdlen, 0);
@@ -694,7 +671,7 @@ fn server_complete_io_for_read() {
                 &mut buf.server_input,
                 &mut received_plaintext,
                 &mut buf.server_output,
-                &mut server,
+                server.connected().unwrap(),
             )
             .unwrap();
             assert!(rdlen > 0 && wrlen == 0);
@@ -705,24 +682,17 @@ fn server_complete_io_for_read() {
 }
 
 #[test]
-fn server_complete_io_for_handshake_ending_with_alert() {
+fn server_complete_handshake_ending_with_alert() {
     let (client_config, server_config) = make_disjoint_suite_configs(provider::DEFAULT_PROVIDER);
     let mut server_output = Vec::new();
     let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
     let mut client_input = VecInput::default();
     let mut server_input = VecInput::default();
-    let mut received_plaintext = Vec::new();
 
     assert!(server.is_handshaking());
 
     let mut pipe = OtherSession::new_fails(&mut client_input, &mut buf.client_output, &mut client);
-    let rc = complete_io(
-        &mut pipe,
-        &mut server_input,
-        &mut received_plaintext,
-        &mut server_output,
-        &mut server,
-    );
+    let rc = server.complete_handshake(&mut pipe, &mut server_input, &mut server_output);
     assert!(rc.is_err(), "server io failed due to handshake failure");
     assert!(server_output.is_empty(), "but server did send its alert");
     assert_eq!(
@@ -761,21 +731,29 @@ fn test_client_stream_write(stream_kind: StreamKind) {
         let data = b"hello";
 
         let mut pipe = OtherSession::new(&mut server_input, &mut server_output, &mut server);
+        client
+            .complete_handshake(&mut pipe, &mut client_input, &mut buf.client_output)
+            .unwrap();
+
         match stream_kind {
             StreamKind::Ref => {
                 let mut stream = Stream::new(
                     &mut client_input,
                     &mut received_plaintext,
                     &mut buf.client_output,
-                    &mut client,
+                    client.connected().unwrap(),
                     &mut pipe,
                 );
                 assert_eq!(stream.write(data).unwrap(), 5);
                 assert_eq!(&pipe.received, data);
             }
             StreamKind::Owned => {
-                let mut stream =
-                    StreamOwned::new(client, pipe, VecInput::default(), buf.client_output);
+                let mut stream = StreamOwned::new(
+                    client.into_connected().unwrap(),
+                    pipe,
+                    client_input,
+                    buf.client_output,
+                );
                 assert_eq!(stream.write(data).unwrap(), 5);
                 let (_, pipe) = stream.into_parts();
                 assert_eq!(&pipe.received, data);
@@ -795,20 +773,29 @@ fn test_server_stream_write(stream_kind: StreamKind) {
         let data = b"hello";
 
         let mut pipe = OtherSession::new(&mut client_input, &mut buf.client_output, &mut client);
+        server
+            .complete_handshake(&mut pipe, &mut server_input, &mut server_output)
+            .unwrap();
+
         match stream_kind {
             StreamKind::Ref => {
                 let mut stream = Stream::new(
                     &mut server_input,
                     &mut received_plaintext,
                     &mut server_output,
-                    &mut server,
+                    server.connected().unwrap(),
                     &mut pipe,
                 );
                 assert_eq!(stream.write(data).unwrap(), 5);
                 assert_eq!(&pipe.received, data);
             }
             StreamKind::Owned => {
-                let mut stream = StreamOwned::new(server, pipe, VecInput::default(), server_output);
+                let mut stream = StreamOwned::new(
+                    server.into_connected().unwrap(),
+                    pipe,
+                    server_input,
+                    server_output,
+                );
                 assert_eq!(stream.write(data).unwrap(), 5);
                 let (_, pipe) = stream.into_parts();
                 assert_eq!(&pipe.received, data);
@@ -874,11 +861,11 @@ fn test_client_stream_read(stream_kind: StreamKind, read_kind: ReadKind) {
                     &mut buf.client_input,
                     &mut received_plaintext,
                     &mut buf.client_output,
-                    &mut client,
+                    client.connected().unwrap(),
                     &mut pipe,
                 )),
                 StreamKind::Owned => Box::new(StreamOwned::new(
-                    client,
+                    client.into_connected().unwrap(),
                     pipe,
                     VecInput::default(),
                     buf.client_output,
@@ -912,11 +899,11 @@ fn test_server_stream_read(stream_kind: StreamKind, read_kind: ReadKind) {
                     &mut buf.server_input,
                     &mut received_plaintext,
                     &mut buf.server_output,
-                    &mut server,
+                    server.connected().unwrap(),
                     &mut pipe,
                 )),
                 StreamKind::Owned => Box::new(StreamOwned::new(
-                    server,
+                    server.into_connected().unwrap(),
                     pipe,
                     VecInput::default(),
                     buf.server_output,
@@ -1119,7 +1106,7 @@ fn stream_read_yields_already_buffered_input() {
         &mut buf.server_input,
         &mut received_plaintext,
         &mut buf.server_output,
-        &mut server,
+        server.connected().unwrap(),
         &mut sock,
     );
     let mut data = [0u8; 5];
@@ -1180,11 +1167,11 @@ fn test_client_stream_read_after_renegotiation_refusal(
             &mut buf.client_input,
             &mut received_plaintext,
             &mut buf.client_output,
-            &mut client,
+            client.connected().unwrap(),
             &mut pipe,
         )),
         StreamKind::Owned => Box::new(StreamOwned::new(
-            client,
+            client.into_connected().unwrap(),
             pipe,
             VecInput::default(),
             buf.client_output,
@@ -1240,7 +1227,7 @@ fn stream_write_reports_underlying_io_error_before_plaintext_processed() {
         &mut buf.client_input,
         &mut received_plaintext,
         &mut buf.client_output,
-        &mut client,
+        client.connected().unwrap(),
         &mut pipe,
     );
     let rc = client_stream.write(b"world");
@@ -1269,41 +1256,12 @@ fn stream_write_swallows_underlying_io_error_after_plaintext_processed() {
         &mut buf.client_input,
         &mut received_plaintext,
         &mut buf.client_output,
-        &mut client,
+        client.connected().unwrap(),
         &mut pipe,
     );
 
     let rc = client_stream.write(b"world");
     assert_eq!(format!("{rc:?}"), "Ok(5)");
-}
-
-#[test]
-fn stream_write_would_block_while_handshaking() {
-    let (mut client, _, mut buf) = make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
-    let mut client_input = VecInput::default();
-
-    // the transport accepts the full ClientHello but yields only a partial
-    // reply, so the handshake makes progress without completing
-    let mut pipe = TestNonBlockIo {
-        writes: vec![4096],
-        reads: vec![vec![ContentType::Handshake.into()]],
-    };
-    let mut received_plaintext = Vec::new();
-    let mut client_stream = Stream::new(
-        &mut client_input,
-        &mut received_plaintext,
-        &mut buf.client_output,
-        &mut client,
-        &mut pipe,
-    );
-    assert_eq!(
-        client_stream
-            .write(b"hello")
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::WouldBlock
-    );
-    assert!(client.is_handshaking());
 }
 
 #[test]
@@ -1319,7 +1277,7 @@ fn stream_write_respects_output_limit() {
         &mut buf.client_input,
         &mut received_plaintext,
         &mut buf.client_output,
-        &mut client,
+        client.connected().unwrap(),
         &mut pipe,
     );
     client_stream.limit = 48;
@@ -1371,7 +1329,7 @@ fn stream_write_would_block_when_output_over_limit() {
         &mut buf.client_input,
         &mut received_plaintext,
         &mut buf.client_output,
-        &mut client,
+        client.connected().unwrap(),
         &mut pipe,
     );
     client_stream.limit = 100;
@@ -1399,7 +1357,7 @@ fn stream_write_vectored_respects_output_limit() {
         &mut buf.client_input,
         &mut received_plaintext,
         &mut buf.client_output,
-        &mut client,
+        client.connected().unwrap(),
         &mut pipe,
     );
     client_stream.limit = 48;
@@ -1448,7 +1406,7 @@ fn stream_flush_would_block_with_pending_output() {
         &mut buf.client_input,
         &mut received_plaintext,
         &mut buf.client_output,
-        &mut client,
+        client.connected().unwrap(),
         &mut pipe,
     );
 
@@ -1481,7 +1439,7 @@ fn stream_flush_retries_failed_transport_flush() {
         &mut buf.client_input,
         &mut received_plaintext,
         &mut buf.client_output,
-        &mut client,
+        client.connected().unwrap(),
         &mut pipe,
     );
 
@@ -1551,7 +1509,7 @@ fn stream_reports_error_after_write_accepted_plaintext() {
         &mut buf.client_input,
         &mut received_plaintext,
         &mut buf.client_output,
-        &mut client,
+        client.connected().unwrap(),
         &mut pipe,
     );
 
@@ -1598,7 +1556,7 @@ fn stream_write_applies_backpressure_to_received_plaintext() {
         &mut buf.client_input,
         &mut received_plaintext,
         &mut buf.client_output,
-        &mut client,
+        client.connected().unwrap(),
         &mut pipe,
     );
 
@@ -1627,32 +1585,16 @@ fn stream_write_applies_backpressure_to_received_plaintext() {
 }
 
 #[test]
-fn client_stream_handshake_error() {
+fn client_complete_handshake_error() {
     let (client_config, server_config) = make_disjoint_suite_configs(provider::DEFAULT_PROVIDER);
     let mut server_output = Vec::new();
     let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
     let mut client_input = VecInput::default();
     let mut server_input = VecInput::default();
-    let mut received_plaintext = Vec::new();
 
     {
         let mut pipe = OtherSession::new_fails(&mut server_input, &mut server_output, &mut server);
-        let mut client_stream = Stream::new(
-            &mut client_input,
-            &mut received_plaintext,
-            &mut buf.client_output,
-            &mut client,
-            &mut pipe,
-        );
-
-        let rc = client_stream.write(b"hello");
-        assert!(rc.is_err());
-        assert_eq!(
-            format!("{rc:?}"),
-            "Err(Custom { kind: InvalidData, error: AlertReceived(HandshakeFailure) })"
-        );
-
-        let rc = client_stream.write(b"hello");
+        let rc = client.complete_handshake(&mut pipe, &mut client_input, &mut buf.client_output);
         assert!(rc.is_err());
         assert_eq!(
             format!("{rc:?}"),
@@ -1662,75 +1604,23 @@ fn client_stream_handshake_error() {
 }
 
 #[test]
-fn client_streamowned_handshake_error() {
-    let (client_config, server_config) = make_disjoint_suite_configs(provider::DEFAULT_PROVIDER);
-    let mut server_output = Vec::new();
-    let (client, mut server, buf) = make_pair_for_configs(client_config, server_config);
-    let mut server_input = VecInput::default();
-
-    let pipe = OtherSession::new_fails(&mut server_input, &mut server_output, &mut server);
-    let mut client_stream = StreamOwned::new(client, pipe, VecInput::default(), buf.client_output);
-    let rc = client_stream.write(b"hello");
-    assert!(rc.is_err());
-    assert_eq!(
-        format!("{rc:?}"),
-        "Err(Custom { kind: InvalidData, error: AlertReceived(HandshakeFailure) })"
-    );
-    let rc = client_stream.write(b"hello");
-    assert!(rc.is_err());
-    assert_eq!(
-        format!("{rc:?}"),
-        "Err(Custom { kind: InvalidData, error: AlertReceived(HandshakeFailure) })"
-    );
-
-    let (_, _) = client_stream.into_parts();
-}
-
-#[test]
-fn server_stream_handshake_error() {
+fn server_complete_handshake_error() {
     let (client_config, server_config) = make_disjoint_suite_configs(provider::DEFAULT_PROVIDER);
     let mut server_output = Vec::new();
     let (mut client, mut server, mut buf) = make_pair_for_configs(client_config, server_config);
     let mut client_input = VecInput::default();
     let mut server_input = VecInput::default();
-    let mut received_plaintext = Vec::new();
 
     {
         let mut pipe =
             OtherSession::new_fails(&mut client_input, &mut buf.client_output, &mut client);
-        let mut server_stream = Stream::new(
-            &mut server_input,
-            &mut received_plaintext,
-            &mut server_output,
-            &mut server,
-            &mut pipe,
-        );
-
-        let mut bytes = [0u8; 5];
-        let rc = server_stream.read(&mut bytes);
+        let rc = server.complete_handshake(&mut pipe, &mut server_input, &mut server_output);
         assert!(rc.is_err());
         assert_eq!(
             format!("{rc:?}"),
             "Err(Custom { kind: InvalidData, error: PeerIncompatible(NoCipherSuitesInCommon) })"
         );
     }
-}
-
-#[test]
-fn server_streamowned_handshake_error() {
-    let (client_config, server_config) = make_disjoint_suite_configs(provider::DEFAULT_PROVIDER);
-    let (mut client, server, mut buf) = make_pair_for_configs(client_config, server_config);
-    let mut client_input = VecInput::default();
-
-    let pipe = OtherSession::new_fails(&mut client_input, &mut buf.client_output, &mut client);
-    let mut server_stream = StreamOwned::new(server, pipe, VecInput::default(), Vec::new());
-    let mut bytes = [0u8; 5];
-    let rc = server_stream.read(&mut bytes);
-    assert!(rc.is_err());
-    assert_eq!(
-        format!("{rc:?}"),
-        "Err(Custom { kind: InvalidData, error: PeerIncompatible(NoCipherSuitesInCommon) })"
-    );
 }
 
 #[test]
@@ -2037,7 +1927,7 @@ fn check_client_max_fragment_size(size: usize) -> Option<Error> {
     client_config.max_fragment_size = Some(size);
     Arc::new(client_config)
         .connect(server_name("localhost"))
-        .build(&mut Vec::new())
+        .build_lazy(&mut Vec::new())
         .err()
 }
 
@@ -2108,7 +1998,7 @@ fn test_client_handshake() {
             .start_handshake(&mut client_output)
             .unwrap();
 
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
         let mut server_output = Vec::new();
 
         let client = 'finished: loop {
@@ -2169,7 +2059,7 @@ fn client_handshake_receives_half_rtt_data() {
 
     // The server consumes the `ClientHello`, emits its entire flight, and then -- without
     // waiting for the client's `Finished` -- appends two 0.5-RTT application data records.
-    let mut server = Connection::new(server_config).unwrap();
+    let mut server = LazyConnection::new(server_config).unwrap();
     let mut server_output = Vec::new();
     server
         .read_tls(&mut SliceInput::new(&mut client_output), &mut server_output)
@@ -2551,7 +2441,7 @@ fn test_full_server_handshake() {
         let mut buf = Vec::new();
         let mut client = client_config
             .connect(server_name("localhost"))
-            .build(&mut buf)
+            .build_lazy(&mut buf)
             .unwrap();
 
         // client first flight
@@ -2649,7 +2539,7 @@ fn test_server_handshake() {
         let mut buf = Vec::new();
         let client = client_config
             .connect(server_name("localhost"))
-            .build(&mut buf)
+            .build_lazy(&mut buf)
             .unwrap();
         drop(client);
 
@@ -2773,7 +2663,7 @@ fn test_acceptor_continues_tls13_hrr_with_compatibility_ccs() {
     let mut client_output = Vec::new();
     let mut client = client_config
         .connect(server_name("localhost"))
-        .build(&mut client_output)
+        .build_lazy(&mut client_output)
         .unwrap();
     let client_hello = mem::take(&mut client_output);
 
@@ -2853,7 +2743,7 @@ fn test_acceptor_rejected_handshake() {
     let mut buf = Vec::new();
     let client = Arc::new(client_config)
         .connect(server_name("localhost"))
-        .build(&mut buf)
+        .build_lazy(&mut buf)
         .unwrap();
     drop(client);
 
@@ -3013,7 +2903,7 @@ fn client_closes_uncleanly() {
 
 #[test]
 fn test_complete_io_errors_if_close_notify_received_too_early() {
-    let mut server = Connection::new(Arc::new(make_server_config(
+    let mut server = LazyConnection::new(Arc::new(make_server_config(
         KeyType::Rsa2048,
         &provider::DEFAULT_PROVIDER,
     )))
@@ -3035,19 +2925,13 @@ fn test_complete_io_errors_if_close_notify_received_too_early() {
         \x15\x03\x03\x00\x02\x01\x00";
 
     let mut server_input = VecInput::default();
-    let mut received_plaintext = Vec::new();
     let mut server_output = Vec::new();
     let mut stream = FakeStream(client_hello_followed_by_close_notify_alert);
     assert_eq!(
-        complete_io(
-            &mut stream,
-            &mut server_input,
-            &mut received_plaintext,
-            &mut server_output,
-            &mut server
-        )
-        .unwrap_err()
-        .kind(),
+        server
+            .complete_handshake(&mut stream, &mut server_input, &mut server_output)
+            .unwrap_err()
+            .kind(),
         io::ErrorKind::UnexpectedEof
     );
 }
@@ -3093,7 +2977,7 @@ fn test_complete_io_with_no_io_needed() {
             &mut buf.client_input,
             &mut received_plaintext,
             &mut buf.client_output,
-            &mut client
+            client.connected().unwrap()
         )
         .unwrap(),
         (0, 0)
@@ -3105,7 +2989,7 @@ fn test_complete_io_with_no_io_needed() {
             &mut buf.server_input,
             &mut received_plaintext,
             &mut buf.server_output,
-            &mut server
+            server.connected().unwrap()
         )
         .unwrap(),
         (0, 0)
@@ -3174,7 +3058,7 @@ fn test_data_after_close_notify_is_ignored() {
 
 #[test]
 fn test_close_notify_sent_prior_to_handshake_complete() {
-    let mut server = Connection::new(Arc::new(make_server_config(
+    let mut server = LazyConnection::new(Arc::new(make_server_config(
         KeyType::default(),
         &provider::DEFAULT_PROVIDER,
     )))

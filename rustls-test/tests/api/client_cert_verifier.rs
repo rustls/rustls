@@ -8,13 +8,12 @@ use rustls::crypto::VerifiedIdentity;
 use rustls::enums::ProtocolVersion;
 use rustls::error::{AlertDescription, CertificateError, Error, InvalidMessage, PeerMisbehaved};
 use rustls::server::{ServerHandshake, ServerSide};
-use rustls::{
-    ClientConfig, ClientSide, Connection, ServerConfig, SliceInput, Tcp, VerifyPeerIdentity,
-};
+use rustls::{ClientConfig, ClientSide, ServerConfig, SliceInput, Tcp, VerifyPeerIdentity};
 use rustls_test::{
-    ErrorFromPeer, HandshakeBuffers, MockClientVerifier, MultiTest, encoding,
-    make_pair_for_arc_configs, make_server_config_with_client_verifier,
-    make_server_config_with_optional_client_auth, server_name, webpki_client_verifier_builder,
+    ClientConnectionBuilderExt, ErrorFromPeer, HandshakeBuffers, LazyConnection,
+    MockClientVerifier, MultiTest, encoding, make_pair_for_arc_configs,
+    make_server_config_with_client_verifier, make_server_config_with_optional_client_auth,
+    server_name, webpki_client_verifier_builder,
 };
 
 use super::provider;
@@ -81,7 +80,7 @@ fn client_verifier_no_auth_yes_root() {
             Arc::new(MockClientVerifier::new(ver_unreachable, kt, &provider))
         }))
     {
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
 
         let mut buf = HandshakeBuffers::default();
         let mut client = Arc::new(
@@ -91,7 +90,7 @@ fn client_verifier_no_auth_yes_root() {
                 .unwrap(),
         )
         .connect(server_name("localhost"))
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
 
         let errs = buf.handshake_until_both_error(&mut client, &mut server);
@@ -116,11 +115,11 @@ fn client_verifier_fails_properly() {
             Arc::new(MockClientVerifier::new(ver_err, kt, &provider))
         }))
     {
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
         let mut buf = HandshakeBuffers::default();
         let mut client = client_config
             .connect(server_name("localhost"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
         let err = buf.handshake_until_error(&mut client, &mut server);
         assert_eq!(
@@ -218,13 +217,13 @@ fn server_external_verifier_test_setup(
 ) -> (
     VerifyPeerIdentity<ServerSide, Tcp>,
     Vec<u8>,
-    Connection<ClientSide, Tcp>,
+    LazyConnection<ClientSide>,
     Vec<u8>,
 ) {
     let mut client_output = Vec::new();
     let mut client = client_config
         .connect(server_name("localhost"))
-        .build(&mut client_output)
+        .build_lazy(&mut client_output)
         .unwrap();
 
     let mut server_input = SliceInput::new(&mut client_output);

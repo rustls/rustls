@@ -29,9 +29,8 @@ use rustls::server::{
     ClientHello, ClientVerifierBuilder, ServerCredentialResolver, WebPkiClientVerifier,
 };
 use rustls::{
-    ClientConfig, ClientSide, ConfigBuilder, Connection, ConnectionTrafficSecrets,
-    DistinguishedName, MessageHandler, RootCertStore, ServerConfig, ServerSide, SideData,
-    SupportedCipherSuite, Tcp, VecInput, WantsVerifier,
+    ClientConfig, ClientSide, ConfigBuilder, ConnectionTrafficSecrets, DistinguishedName,
+    RootCertStore, ServerConfig, ServerSide, SupportedCipherSuite, VecInput, WantsVerifier,
 };
 use tracing::{Event, Level, Metadata, field, span, subscriber};
 
@@ -838,8 +837,8 @@ pub struct HandshakeBuffers {
 impl HandshakeBuffers {
     pub fn handshake(
         &mut self,
-        client: &mut Connection<ClientSide, Tcp>,
-        server: &mut Connection<ServerSide, Tcp>,
+        client: &mut LazyConnection<ClientSide>,
+        server: &mut LazyConnection<ServerSide>,
     ) -> (usize, usize) {
         self.handshake_until_error(client, server)
             .expect("handshake failed unexpectedly")
@@ -847,8 +846,8 @@ impl HandshakeBuffers {
 
     pub fn handshake_until_error(
         &mut self,
-        client: &mut Connection<ClientSide, Tcp>,
-        server: &mut Connection<ServerSide, Tcp>,
+        client: &mut LazyConnection<ClientSide>,
+        server: &mut LazyConnection<ServerSide>,
     ) -> Result<(usize, usize), ErrorFromPeer> {
         let (mut to_client, mut to_server) = (0, 0);
         while server.is_handshaking() || client.is_handshaking() {
@@ -869,8 +868,8 @@ impl HandshakeBuffers {
 
     pub fn handshake_until_both_error(
         &mut self,
-        client: &mut Connection<ClientSide, Tcp>,
-        server: &mut Connection<ServerSide, Tcp>,
+        client: &mut LazyConnection<ClientSide>,
+        server: &mut LazyConnection<ServerSide>,
     ) -> Result<(), Vec<ErrorFromPeer>> {
         match self.handshake_until_error(client, server) {
             Err(server_err @ ErrorFromPeer::Server(_)) => {
@@ -904,8 +903,8 @@ impl HandshakeBuffers {
     /// Like [`HandshakeBuffers::handshake()`], but collects early data received by the server into `server_early_data`.
     pub fn handshake_collecting_early_data(
         &mut self,
-        client: &mut Connection<ClientSide, Tcp>,
-        server: &mut Connection<ServerSide, Tcp>,
+        client: &mut LazyConnection<ClientSide>,
+        server: &mut LazyConnection<ServerSide>,
         server_early_data: &mut Vec<u8>,
     ) {
         while server.is_handshaking() || client.is_handshaking() {
@@ -930,8 +929,8 @@ pub fn make_pair(
     kt: KeyType,
     provider: &CryptoProvider,
 ) -> (
-    Connection<ClientSide, Tcp>,
-    Connection<ServerSide, Tcp>,
+    LazyConnection<ClientSide>,
+    LazyConnection<ServerSide>,
     HandshakeBuffers,
 ) {
     make_pair_for_configs(
@@ -944,8 +943,8 @@ pub fn make_pair_for_configs(
     client_config: ClientConfig,
     server_config: ServerConfig,
 ) -> (
-    Connection<ClientSide, Tcp>,
-    Connection<ServerSide, Tcp>,
+    LazyConnection<ClientSide>,
+    LazyConnection<ServerSide>,
     HandshakeBuffers,
 ) {
     make_pair_for_arc_configs(&Arc::new(client_config), &Arc::new(server_config))
@@ -955,16 +954,20 @@ pub fn make_pair_for_arc_configs(
     client_config: &Arc<ClientConfig>,
     server_config: &Arc<ServerConfig>,
 ) -> (
-    Connection<ClientSide, Tcp>,
-    Connection<ServerSide, Tcp>,
+    LazyConnection<ClientSide>,
+    LazyConnection<ServerSide>,
     HandshakeBuffers,
 ) {
     let mut buf = HandshakeBuffers::default();
     let client = client_config
         .connect(server_name("localhost"))
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
-    (client, Connection::new(server_config.clone()).unwrap(), buf)
+    (
+        client,
+        LazyConnection::new(server_config.clone()).unwrap(),
+        buf,
+    )
 }
 
 /// Return a client and server config that don't share a common cipher suite
@@ -1468,7 +1471,7 @@ pub struct RawTls {
 
 impl RawTls {
     /// conn must be post-handshake, and must have been created with `enable_secret_extraction`
-    pub fn new_client(conn: Connection<ClientSide, Tcp>) -> Self {
+    pub fn new_client(conn: LazyConnection<ClientSide>) -> Self {
         let suite = conn.negotiated_cipher_suite().unwrap();
         Self::new(
             suite,
@@ -1478,7 +1481,7 @@ impl RawTls {
     }
 
     /// conn must be post-handshake, and must have been created with `enable_secret_extraction`
-    pub fn new_server(conn: Connection<ServerSide, Tcp>) -> Self {
+    pub fn new_server(conn: LazyConnection<ServerSide>) -> Self {
         let suite = conn.negotiated_cipher_suite().unwrap();
         Self::new(
             suite,
@@ -1752,8 +1755,8 @@ impl ServerCredentialResolver for ServerCheckCertResolve {
     }
 }
 
-pub struct OtherSession<'a, S: SideData> {
-    sess: &'a mut Connection<S, Tcp>,
+pub struct OtherSession<'a, S: LazySide> {
+    sess: &'a mut LazyConnection<S>,
     input: &'a mut VecInput,
     output: &'a mut Vec<u8>,
     pub reads: usize,
@@ -1767,11 +1770,11 @@ pub struct OtherSession<'a, S: SideData> {
     pub received: Vec<u8>,
 }
 
-impl<'a, S: SideData> OtherSession<'a, S> {
+impl<'a, S: LazySide> OtherSession<'a, S> {
     pub fn new(
         input: &'a mut VecInput,
         output: &'a mut Vec<u8>,
-        sess: &'a mut Connection<S, Tcp>,
+        sess: &'a mut LazyConnection<S>,
     ) -> Self {
         OtherSession {
             sess,
@@ -1791,7 +1794,7 @@ impl<'a, S: SideData> OtherSession<'a, S> {
     pub fn new_buffered(
         input: &'a mut VecInput,
         output: &'a mut Vec<u8>,
-        sess: &'a mut Connection<S, Tcp>,
+        sess: &'a mut LazyConnection<S>,
     ) -> Self {
         let mut os = OtherSession::new(input, output, sess);
         os.buffered = true;
@@ -1801,7 +1804,7 @@ impl<'a, S: SideData> OtherSession<'a, S> {
     pub fn new_fails(
         input: &'a mut VecInput,
         output: &'a mut Vec<u8>,
-        sess: &'a mut Connection<S, Tcp>,
+        sess: &'a mut LazyConnection<S>,
     ) -> Self {
         let mut os = OtherSession::new(input, output, sess);
         os.fail_ok = true;
@@ -1885,7 +1888,7 @@ impl<'a, S: SideData> OtherSession<'a, S> {
     }
 }
 
-impl<S: SideData> io::Read for OtherSession<'_, S> {
+impl<S: LazySide> io::Read for OtherSession<'_, S> {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
         self.reads += 1;
         let n = Ord::min(b.len(), self.output.len());
@@ -1895,7 +1898,7 @@ impl<S: SideData> io::Read for OtherSession<'_, S> {
     }
 }
 
-impl<S: SideData> io::Write for OtherSession<'_, S> {
+impl<S: LazySide> io::Write for OtherSession<'_, S> {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         self.write_vectored(&[io::IoSlice::new(b)])
     }
@@ -1924,7 +1927,7 @@ impl<S: SideData> io::Write for OtherSession<'_, S> {
 
 /// Check `iter` yields exactly `expected`
 #[track_caller]
-pub fn check_iter(iter: MessageHandler<'_, '_, impl SideData>, expected: &[u8]) {
+pub fn check_iter(iter: LazyMessageHandler<'_, impl LazySide>, expected: &[u8]) {
     let mut read = Vec::with_capacity(expected.len());
     iter.handle_all(&mut read).unwrap();
     assert_eq!(expected, &read);

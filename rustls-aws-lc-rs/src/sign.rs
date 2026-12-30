@@ -467,8 +467,8 @@ mod tests {
         CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
     };
     use rustls::crypto::Identity;
-    use rustls::{ClientConfig, Connection, RootCertStore, ServerConfig};
-    use rustls_test::HandshakeBuffers;
+    use rustls::{ClientConfig, RootCertStore, ServerConfig};
+    use rustls_test::{ClientConnectionBuilderExt, HandshakeBuffers, LazyConnection};
 
     use super::*;
     use crate::DEFAULT_PROVIDER;
@@ -596,10 +596,10 @@ mod tests {
                 .unwrap(),
         )
         .connect("localhost".try_into().unwrap())
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
 
-        let mut server = Connection::new(Arc::new(server_config)).unwrap();
+        let mut server = LazyConnection::new(Arc::new(server_config)).unwrap();
         buf.handshake(&mut client, &mut server);
     }
 }

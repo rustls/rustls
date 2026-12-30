@@ -12,16 +12,15 @@ use rustls::error::{
     AlertDescription, ApiMisuse, CertificateError, Error, InvalidMessage, PeerIncompatible,
     PeerMisbehaved,
 };
-use rustls::quic::{self, ClientHandshake, Quic, QuicEvent, ServerHandshake, Side, Space};
+use rustls::quic::{self, ClientHandshake, QuicEvent, ServerHandshake, Side, Space};
 use rustls::server::Tls13Tickets;
 use rustls::{
-    CipherSuiteCommon, ClientSide, Connection, HandshakeKind, ServerSide, SideData, SliceInput,
-    Tls13CipherSuite,
+    CipherSuiteCommon, ClientSide, HandshakeKind, ServerSide, SliceInput, Tls13CipherSuite,
 };
 use rustls_test::{
-    ClientStorage, KeyType, MultiTest, encoding, make_client_config,
-    make_client_config_with_kx_groups, make_pair_for_arc_configs, make_server_config,
-    make_server_config_with_kx_groups, server_name,
+    ClientConnectionBuilderExt, ClientStorage, KeyType, LazyQuicConnection, LazySide, MultiTest,
+    encoding, make_client_config, make_client_config_with_kx_groups, make_pair_for_arc_configs,
+    make_server_config, make_server_config_with_kx_groups, server_name,
 };
 
 use super::provider;
@@ -72,11 +71,11 @@ fn test_quic_handshake() {
     // full handshake
     let mut client = client_config
         .connect(server_name("localhost"))
-        .build_quic(quic::Version::V1, client_params.into())
+        .build_lazy_quic(quic::Version::V1, client_params.into())
         .unwrap();
     assert_eq!(client.fips(), client_config.fips());
 
-    let mut server = Connection::new_quic(
+    let mut server = LazyQuicConnection::new_quic(
         server_config.clone(),
         quic::Version::V1,
         server_params.into(),
@@ -119,7 +118,7 @@ fn test_quic_handshake() {
     // 0-RTT handshake
     let mut client = client_config
         .connect(server_name("localhost"))
-        .build_quic(quic::Version::V1, client_params.into())
+        .build_lazy_quic(quic::Version::V1, client_params.into())
         .unwrap();
     assert!(
         client
@@ -127,7 +126,7 @@ fn test_quic_handshake() {
             .is_some()
     );
 
-    let mut server = Connection::new_quic(
+    let mut server = LazyQuicConnection::new_quic(
         server_config.clone(),
         quic::Version::V1,
         server_params.into(),
@@ -152,11 +151,12 @@ fn test_quic_handshake() {
     // failed handshake
     let mut client = client_config
         .connect(server_name("example.com"))
-        .build_quic(quic::Version::V1, client_params.into())
+        .build_lazy_quic(quic::Version::V1, client_params.into())
         .unwrap();
 
     let mut server =
-        Connection::new_quic(server_config, quic::Version::V1, server_params.into()).unwrap();
+        LazyQuicConnection::new_quic(server_config, quic::Version::V1, server_params.into())
+            .unwrap();
 
     quic_transfer(&mut client, &mut server).unwrap();
     let err = quic_transfer(&mut server, &mut client)
@@ -222,9 +222,9 @@ fn test_quic_handshake_with_hello_retry_request() {
 
     let mut client = Arc::new(client_config)
         .connect(server_name("localhost"))
-        .build_quic(quic::Version::V1, b"client params".to_vec())
+        .build_lazy_quic(quic::Version::V1, b"client params".to_vec())
         .unwrap();
-    let mut server = Connection::new_quic(
+    let mut server = LazyQuicConnection::new_quic(
         Arc::new(server_config),
         quic::Version::V1,
         b"server params".to_vec(),
@@ -271,7 +271,7 @@ fn test_quic_acceptor() {
 
         let mut client = client_config
             .connect(server_name("localhost"))
-            .build_quic(quic::Version::V1, client_params.into())
+            .build_lazy_quic(quic::Version::V1, client_params.into())
             .unwrap();
         assert_eq!(client.fips(), client_fips);
 
@@ -366,7 +366,7 @@ fn test_quic_acceptor() {
             .process(&mut server_input, &mut server_flight, Space::Handshake)
             .unwrap();
 
-        let mut server = match server {
+        let server = match server {
             ServerHandshake::Complete(server) => {
                 assert!(!expect.client_auth);
                 server
@@ -398,6 +398,7 @@ fn test_quic_acceptor() {
         assert_eq!(server.quic_transport_parameters(), Some(client_params));
 
         quic_insert(server_flight, &mut client).unwrap();
+        let mut server = LazyQuicConnection::from(server);
         quic_transfer(&mut server, &mut client).unwrap();
         quic_transfer(&mut client, &mut server).unwrap();
 
@@ -407,10 +408,11 @@ fn test_quic_acceptor() {
 
         let mut client = client_config
             .connect(server_name("localhost"))
-            .build_quic(quic::Version::V1, client_params.into())
+            .build_lazy_quic(quic::Version::V1, client_params.into())
             .unwrap();
         let mut server =
-            Connection::new_quic(server_config, quic::Version::V1, server_params.into()).unwrap();
+            LazyQuicConnection::new_quic(server_config, quic::Version::V1, server_params.into())
+                .unwrap();
         do_quic_handshake(&mut client, &mut server);
         assert_eq!(server.handshake_kind(), Some(HandshakeKind::Resumed));
         assert_eq!(
@@ -443,7 +445,8 @@ fn test_quic_client_handshake() {
     assert!(needs_input.zero_rtt_keys().is_none());
 
     let mut server =
-        Connection::new_quic(server_config, quic::Version::V1, server_params.into()).unwrap();
+        LazyQuicConnection::new_quic(server_config, quic::Version::V1, server_params.into())
+            .unwrap();
     quic_insert(client_initial, &mut server).unwrap();
 
     let mut client_flight = vec![];
@@ -478,7 +481,7 @@ fn test_quic_client_handshake() {
     }
     assert!(verified);
 
-    let ClientHandshake::Complete(mut client) = state else {
+    let ClientHandshake::Complete(client) = state else {
         panic!("unexpected state {state:?}");
     };
     assert_eq!(client.fips(), client_fips);
@@ -490,6 +493,7 @@ fn test_quic_client_handshake() {
     );
 
     quic_insert(client_flight, &mut server).unwrap();
+    let mut client = LazyQuicConnection::from(client);
     quic_transfer(&mut server, &mut client).unwrap();
 
     assert!(!client.is_handshaking());
@@ -515,9 +519,9 @@ fn test_quic_acceptor_exposes_zero_rtt_keys_before_completion() {
 
     let mut client = client_config
         .connect(server_name("localhost"))
-        .build_quic(quic::Version::V1, client_params.into())
+        .build_lazy_quic(quic::Version::V1, client_params.into())
         .unwrap();
-    let mut server = Connection::new_quic(
+    let mut server = LazyQuicConnection::new_quic(
         server_config.clone(),
         quic::Version::V1,
         server_params.to_vec(),
@@ -530,7 +534,7 @@ fn test_quic_acceptor_exposes_zero_rtt_keys_before_completion() {
 
     let mut client = client_config
         .connect(server_name("localhost"))
-        .build_quic(quic::Version::V1, client_params.into())
+        .build_lazy_quic(quic::Version::V1, client_params.into())
         .unwrap();
 
     let mut client_initial = flatten_events(&mut client);
@@ -564,7 +568,7 @@ fn test_quic_acceptor_external_verifier_rejects_client_cert() {
     {
         let mut client = client_config
             .connect(server_name("localhost"))
-            .build_quic(quic::Version::V1, b"client params".into())
+            .build_lazy_quic(quic::Version::V1, b"client params".into())
             .unwrap();
 
         let needs_input = ServerHandshake::start(quic::Version::V1);
@@ -635,7 +639,7 @@ fn test_quic_acceptor_continues_with_server_config_chosen_from_client_hello() {
 
     let mut client = client_config
         .connect(server_name("localhost"))
-        .build_quic(quic::Version::V1, client_params.into())
+        .build_lazy_quic(quic::Version::V1, client_params.into())
         .unwrap();
 
     let needs_input = ServerHandshake::start(quic::Version::V1);
@@ -686,7 +690,7 @@ fn test_quic_acceptor_continues_with_server_config_chosen_from_client_hello() {
     quic_insert(server_flight, &mut client).unwrap();
 
     let mut server_flight = vec![];
-    let ServerHandshake::Complete(mut server) = server
+    let ServerHandshake::Complete(server) = server
         .process(
             &mut SliceInput::new(&mut flatten_events(&mut client)),
             &mut server_flight,
@@ -697,6 +701,7 @@ fn test_quic_acceptor_continues_with_server_config_chosen_from_client_hello() {
         panic!("unexpected state");
     };
 
+    let mut server = LazyQuicConnection::from(server);
     quic_transfer(&mut server, &mut client).unwrap();
     quic_transfer(&mut client, &mut server).unwrap();
     quic_transfer(&mut server, &mut client).unwrap();
@@ -719,7 +724,7 @@ fn test_quic_acceptor_invalid_early_data_size() {
 
     let mut client = client_config
         .connect(server_name("localhost"))
-        .build_quic(quic::Version::V1, client_params.into())
+        .build_lazy_quic(quic::Version::V1, client_params.into())
         .unwrap();
 
     let needs_input = ServerHandshake::start(quic::Version::V1);
@@ -785,10 +790,11 @@ fn test_quic_rejects_missing_alpn() {
 
         let mut client = client_config
             .connect(server_name("localhost"))
-            .build_quic(quic::Version::V1, client_params.into())
+            .build_lazy_quic(quic::Version::V1, client_params.into())
             .unwrap();
         let mut server =
-            Connection::new_quic(server_config, quic::Version::V1, server_params.into()).unwrap();
+            LazyQuicConnection::new_quic(server_config, quic::Version::V1, server_params.into())
+                .unwrap();
 
         let err = quic_transfer(&mut client, &mut server)
             .err()
@@ -815,10 +821,11 @@ fn test_quic_rejects_alpn_without_server_protocols() {
 
     let mut client = client_config
         .connect(server_name("localhost"))
-        .build_quic(quic::Version::V1, client_params.into())
+        .build_lazy_quic(quic::Version::V1, client_params.into())
         .unwrap();
     let mut server =
-        Connection::new_quic(server_config, quic::Version::V1, server_params.into()).unwrap();
+        LazyQuicConnection::new_quic(server_config, quic::Version::V1, server_params.into())
+            .unwrap();
 
     let err = quic_transfer(&mut client, &mut server)
         .err()
@@ -840,7 +847,7 @@ fn test_quic_no_tls13_error() {
     assert_eq!(
         client_config
             .connect(server_name("localhost"))
-            .build_quic(quic::Version::V1, b"client params".into(),)
+            .build_lazy_quic(quic::Version::V1, b"client params".into(),)
             .err(),
         Some(ApiMisuse::QuicRequiresTls13Support.into())
     );
@@ -850,7 +857,8 @@ fn test_quic_no_tls13_error() {
     let server_config = Arc::new(server_config);
 
     assert_eq!(
-        Connection::new_quic(server_config, quic::Version::V1, b"server params".to_vec(),).err(),
+        LazyQuicConnection::new_quic(server_config, quic::Version::V1, b"server params".to_vec(),)
+            .err(),
         Some(ApiMisuse::QuicRequiresTls13Support.into())
     );
 }
@@ -876,7 +884,8 @@ fn test_quic_invalid_early_data_size() {
 
         let wrapped = Arc::new(server_config.clone());
         assert_eq!(
-            Connection::new_quic(wrapped, quic::Version::V1, b"server params".to_vec(),).is_ok(),
+            LazyQuicConnection::new_quic(wrapped, quic::Version::V1, b"server params".to_vec(),)
+                .is_ok(),
             ok
         );
     }
@@ -933,7 +942,8 @@ fn test_quic_read_deframer_failure() {
     let server_config = Arc::new(server_config);
 
     let mut server =
-        Connection::new_quic(server_config, quic::Version::V1, b"server params".to_vec()).unwrap();
+        LazyQuicConnection::new_quic(server_config, quic::Version::V1, b"server params".to_vec())
+            .unwrap();
 
     let err = server
         .read_hs(
@@ -959,7 +969,8 @@ fn test_quic_server_no_params_received() {
     let server_config = Arc::new(server_config);
 
     let mut server =
-        Connection::new_quic(server_config, quic::Version::V1, b"server params".to_vec()).unwrap();
+        LazyQuicConnection::new_quic(server_config, quic::Version::V1, b"server params".to_vec())
+            .unwrap();
 
     let mut buf = encoding::basic_client_hello(vec![]);
     let err = server
@@ -984,7 +995,8 @@ fn test_quic_server_no_tls12() {
     let server_config = Arc::new(server_config);
 
     let mut server =
-        Connection::new_quic(server_config, quic::Version::V1, b"server params".to_vec()).unwrap();
+        LazyQuicConnection::new_quic(server_config, quic::Version::V1, b"server params".to_vec())
+            .unwrap();
 
     let mut buf = encoding::client_hello_with_extensions(vec![
         encoding::Extension::new_sig_algs(),
@@ -1007,7 +1019,7 @@ fn test_quic_server_no_tls12() {
 
 #[test]
 fn test_quic_server_rejects_tls12_hello() {
-    let mut server = Connection::new_quic(
+    let mut server = LazyQuicConnection::new_quic(
         Arc::new(make_server_config(
             KeyType::EcdsaP256,
             &provider::DEFAULT_PROVIDER,
@@ -1035,7 +1047,7 @@ fn test_quic_server_rejects_tls12_hello() {
 
 #[test]
 fn test_quic_server_rejects_non_empty_session_id() {
-    let mut server = Connection::new_quic(
+    let mut server = LazyQuicConnection::new_quic(
         Arc::new(make_server_config(
             KeyType::EcdsaP256,
             &provider::DEFAULT_PROVIDER,
@@ -1074,7 +1086,7 @@ fn test_quic_client_rejects_tls12_server() {
         &provider::DEFAULT_PROVIDER,
     ))
     .connect("hello.com".try_into().unwrap())
-    .build_quic(quic::Version::V2, vec![])
+    .build_lazy_quic(quic::Version::V2, vec![])
     .unwrap();
     let _ = client.events();
     assert_eq!(
@@ -1095,8 +1107,8 @@ fn test_quic_client_rejects_tls12_server() {
 }
 
 fn do_quic_handshake(
-    client: &mut Connection<ClientSide, Quic>,
-    server: &mut Connection<ServerSide, Quic>,
+    client: &mut LazyQuicConnection<ClientSide>,
+    server: &mut LazyQuicConnection<ServerSide>,
 ) {
     while client.is_handshaking() || server.is_handshaking() {
         quic_transfer(client, server).unwrap();
@@ -1105,8 +1117,8 @@ fn do_quic_handshake(
 }
 
 fn quic_transfer(
-    sender: &mut Connection<impl SideData, Quic>,
-    receiver: &mut Connection<impl SideData, Quic>,
+    sender: &mut LazyQuicConnection<impl LazySide>,
+    receiver: &mut LazyQuicConnection<impl LazySide>,
 ) -> Result<KeyChanges, Error> {
     let events = sender.events().collect();
     println!("{sender:?}: events {events:?}");
@@ -1115,7 +1127,7 @@ fn quic_transfer(
 
 fn quic_insert(
     events: Vec<QuicEvent>,
-    receiver: &mut Connection<impl SideData, Quic>,
+    receiver: &mut LazyQuicConnection<impl LazySide>,
 ) -> Result<KeyChanges, Error> {
     let mut changes = KeyChanges::default();
 
@@ -1156,7 +1168,7 @@ struct KeyChanges {
 }
 
 // Obtains and concatenates all messages from `send`
-fn flatten_events(send: &mut Connection<impl SideData, Quic>) -> Vec<u8> {
+fn flatten_events(send: &mut LazyQuicConnection<impl LazySide>) -> Vec<u8> {
     let mut out = vec![];
     for e in send.events() {
         match e {
@@ -1187,29 +1199,26 @@ fn test_quic_resumption_data_basic() {
     let server_config = Arc::new(server_config);
 
     let mut server =
-        Connection::new_quic(server_config, quic::Version::V1, server_params.to_vec()).unwrap();
+        LazyQuicConnection::new_quic(server_config, quic::Version::V1, server_params.to_vec())
+            .unwrap();
 
     // Initially, no resumption data should be received
     assert_eq!(server.side().received_resumption_data(), None);
 
     // Set resumption data
     let test_data1 = b"test resumption data 1";
-    server
-        .set_resumption_data(test_data1)
-        .unwrap();
+    server.set_resumption_data(test_data1);
     // Still no received data (server has set data, but hasn't received any from client)
     assert_eq!(server.side().received_resumption_data(), None);
 
     // Update resumption data with different content
     let test_data2 = b"test resumption data 2";
-    server
-        .set_resumption_data(test_data2)
-        .unwrap();
+    server.set_resumption_data(test_data2);
     // Still no received data
     assert_eq!(server.side().received_resumption_data(), None);
 
     // Test empty resumption data
-    server.set_resumption_data(b"").unwrap();
+    server.set_resumption_data(b"");
     assert_eq!(server.side().received_resumption_data(), None);
 }
 
@@ -1242,16 +1251,14 @@ fn test_quic_resumption_data_0rtt() {
     let quic_0rtt_params = b"active_connection_id_limit=2,initial_max_data=1048576,initial_max_stream_data_bidi_local=262144,initial_max_stream_data_bidi_remote=262144,initial_max_stream_data_uni=262144,initial_max_streams_bidi=100,initial_max_streams_uni=100,max_datagram_frame_size=1500";
 
     // First connection: establish session with 0-RTT parameters
-    let mut server1 = Connection::new_quic(
+    let mut server1 = LazyQuicConnection::new_quic(
         server_config.clone(),
         quic::Version::V1,
         server_params.to_vec(),
     )
     .unwrap();
 
-    server1
-        .set_resumption_data(quic_0rtt_params)
-        .unwrap();
+    server1.set_resumption_data(quic_0rtt_params);
     assert_eq!(
         server1
             .side()
@@ -1261,7 +1268,7 @@ fn test_quic_resumption_data_0rtt() {
 
     let mut client1 = client_config
         .connect(server_name("localhost"))
-        .build_quic(quic::Version::V1, client_params.into())
+        .build_lazy_quic(quic::Version::V1, client_params.into())
         .unwrap();
 
     do_quic_handshake(&mut client1, &mut server1);
@@ -1278,11 +1285,12 @@ fn test_quic_resumption_data_0rtt() {
 
     // Second connection: attempt 0-RTT resumption
     let mut server2 =
-        Connection::new_quic(server_config, quic::Version::V1, server_params.to_vec()).unwrap();
+        LazyQuicConnection::new_quic(server_config, quic::Version::V1, server_params.to_vec())
+            .unwrap();
 
     let mut client2 = client_config
         .connect(server_name("localhost"))
-        .build_quic(quic::Version::V1, client_params.into())
+        .build_lazy_quic(quic::Version::V1, client_params.into())
         .unwrap();
 
     // Check negotiated cipher suite for potential 0-RTT
@@ -1513,10 +1521,10 @@ fn test_quic_exporter() {
         let server_config = make_server_config(kt, &provider);
 
         let mut server =
-            Connection::new_quic(server_config.into(), quic::Version::V2, vec![]).unwrap();
+            LazyQuicConnection::new_quic(server_config.into(), quic::Version::V2, vec![]).unwrap();
         let mut client = Arc::new(client_config)
             .connect(server_name("localhost"))
-            .build_quic(quic::Version::V2, vec![])
+            .build_lazy_quic(quic::Version::V2, vec![])
             .unwrap();
 
         assert_eq!(Some(Error::HandshakeNotComplete), client.exporter().err());
@@ -1555,7 +1563,7 @@ fn test_fragmented_append() {
     let client_config = Arc::new(client_config);
     let mut client = client_config
         .connect(server_name("localhost"))
-        .build_quic(quic::Version::V1, b"client params"[..].into())
+        .build_lazy_quic(quic::Version::V1, b"client params"[..].into())
         .unwrap();
 
     let fragment_len = 4096;
@@ -1582,7 +1590,7 @@ fn test_fragmented_append() {
 
 #[test]
 fn server_rejects_client_hello_with_trailing_fragment() {
-    let mut server = Connection::new_quic(
+    let mut server = LazyQuicConnection::new_quic(
         Arc::new(make_server_config(
             KeyType::default(),
             &provider::DEFAULT_TLS13_PROVIDER,
@@ -1609,7 +1617,7 @@ fn server_rejects_client_hello_with_trailing_fragment() {
 
 #[test]
 fn server_rejects_client_hello_spanning_spaces() {
-    let mut server = Connection::new_quic(
+    let mut server = LazyQuicConnection::new_quic(
         Arc::new(make_server_config(
             KeyType::default(),
             &provider::DEFAULT_TLS13_PROVIDER,
@@ -1643,7 +1651,7 @@ fn test_quic_acceptor_rejects_client_hello_spanning_spaces() {
         &provider::DEFAULT_TLS13_PROVIDER,
     ))
     .connect(server_name("localhost"))
-    .build_quic(quic::Version::V1, b"client params".into())
+    .build_lazy_quic(quic::Version::V1, b"client params".into())
     .unwrap();
     let mut client_initial = flatten_events(&mut client);
 
@@ -1676,7 +1684,7 @@ fn client_rejects_server_choosing_non_quic_suite() {
         &NO_QUIC_256_PROVIDER,
     ))
     .connect("hello.com".try_into().unwrap())
-    .build_quic(quic::Version::V2, vec![])
+    .build_lazy_quic(quic::Version::V2, vec![])
     .unwrap();
     let _ = client.events();
     assert_eq!(
@@ -1701,7 +1709,7 @@ fn client_rejects_server_choosing_non_quic_suite() {
 
 #[test]
 fn server_rejects_client_choosing_non_quic_suite() {
-    let mut server = Connection::new_quic(
+    let mut server = LazyQuicConnection::new_quic(
         Arc::new(make_server_config(
             KeyType::EcdsaP256,
             &NO_QUIC_256_PROVIDER,
@@ -1755,9 +1763,9 @@ fn quic_client_rejects_ticket_with_invalid_max_early_data_size() {
     ] {
         let mut client = client_config
             .connect(server_name("localhost"))
-            .build_quic(quic::Version::V1, b"client params".to_vec())
+            .build_lazy_quic(quic::Version::V1, b"client params".to_vec())
             .unwrap();
-        let mut server = Connection::new_quic(
+        let mut server = LazyQuicConnection::new_quic(
             server_config.clone(),
             quic::Version::V1,
             b"server params".to_vec(),
@@ -1826,9 +1834,9 @@ fn quic_client_ignores_stored_session_with_non_quic_suite() {
     client_config.resumption = Resumption::store(storage);
     let mut client = Arc::new(client_config)
         .connect("localhost".try_into().unwrap())
-        .build_quic(quic::Version::V2, vec![])
+        .build_lazy_quic(quic::Version::V2, vec![])
         .unwrap();
-    let mut server = Connection::new_quic(
+    let mut server = LazyQuicConnection::new_quic(
         Arc::new(make_server_config(
             KeyType::EcdsaP256,
             &provider::DEFAULT_TLS13_PROVIDER,

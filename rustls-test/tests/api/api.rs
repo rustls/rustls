@@ -29,16 +29,17 @@ use rustls::server::{
     ServerCredentialResolver, ServerHandshake,
 };
 use rustls::{
-    ClientConfig, ClientSide, Connection, HandshakeKind, KeyingMaterialExporter, ServerConfig,
-    ServerSide, SliceInput, SupportedCipherSuite, Tcp, VecInput,
+    ClientConfig, ClientSide, HandshakeKind, KeyingMaterialExporter, ServerConfig, ServerSide,
+    SliceInput, SupportedCipherSuite, VecInput,
 };
 use rustls_aws_lc_rs::hpke::ALL_SUPPORTED_SUITES;
 use rustls_test::{
-    Altered, ClientConfigExt, ClientStorage, ClientStorageOp, CountingSubscriber, ErrorFromPeer,
-    HandshakeBuffers, KeyType, MockServerVerifier, MultiTest, RawTls, ServerConfigExt,
-    do_suite_and_kx_test, encoding, make_client_config, make_pair, make_pair_for_arc_configs,
-    make_pair_for_configs, make_server_config, provider_with_one_suite, provider_with_suites,
-    server_name, transfer, transfer_altered, unsafe_plaintext_crypto_provider,
+    Altered, ClientConfigExt, ClientConnectionBuilderExt, ClientStorage, ClientStorageOp,
+    CountingSubscriber, ErrorFromPeer, HandshakeBuffers, KeyType, LazyConnection, LazyIoState,
+    MockServerVerifier, MultiTest, RawTls, ServerConfigExt, do_suite_and_kx_test, encoding,
+    make_client_config, make_pair, make_pair_for_arc_configs, make_pair_for_configs,
+    make_server_config, provider_with_one_suite, provider_with_suites, server_name, transfer,
+    transfer_altered, unsafe_plaintext_crypto_provider,
 };
 
 use super::{provider, provider_is_fips};
@@ -272,9 +273,9 @@ fn connection_level_alpn_protocols() {
     let mut buf = HandshakeBuffers::default();
     let mut client = client_config
         .connect(server_name("localhost"))
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
-    let mut server = Connection::new(server_config.clone()).unwrap();
+    let mut server = LazyConnection::new(server_config.clone()).unwrap();
     buf.handshake_until_error(&mut client, &mut server)
         .unwrap();
     assert_eq!(client.alpn_protocol(), Some(&ApplicationProtocol::Http2));
@@ -284,9 +285,9 @@ fn connection_level_alpn_protocols() {
     let mut client = client_config
         .connect(server_name("localhost"))
         .with_alpn(vec![ApplicationProtocol::Http11])
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
-    let mut server = Connection::new(server_config).unwrap();
+    let mut server = LazyConnection::new(server_config).unwrap();
     buf.handshake_until_error(&mut client, &mut server)
         .unwrap();
     assert_eq!(client.alpn_protocol(), Some(&ApplicationProtocol::Http11));
@@ -310,14 +311,14 @@ fn server_selects_unoffered_alpn_unchecked() {
     );
 }
 
-fn unoffered_alpn_test(policy: AlpnPolicy) -> Result<rustls::IoState, Error> {
+fn unoffered_alpn_test(policy: AlpnPolicy) -> Result<LazyIoState, Error> {
     let mut config = make_client_config(KeyType::default(), &provider::DEFAULT_PROVIDER);
     config.alpn_policy = policy;
     let mut client_output = Vec::new();
     let mut client = Arc::new(config)
         .connect(server_name("localhost"))
         .with_alpn(vec![ApplicationProtocol::Http11])
-        .build(&mut client_output)
+        .build_lazy(&mut client_output)
         .unwrap();
     client_output.clear();
 
@@ -956,10 +957,10 @@ fn server_exposes_offered_sni() {
         let mut buf = HandshakeBuffers::default();
         let mut client = client_config
             .connect(server_name("second.testserver.com"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
 
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
         assert_eq!(None, server.side().server_name());
 
         buf.handshake(&mut client, &mut server);
@@ -977,10 +978,10 @@ fn server_exposes_offered_sni_smashed_to_lowercase() {
         let mut buf = HandshakeBuffers::default();
         let mut client = client_config
             .connect(server_name("SECOND.TESTServer.com"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
 
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
 
         assert_eq!(None, server.side().server_name());
         buf.handshake(&mut client, &mut server);
@@ -1465,8 +1466,8 @@ fn assert_lt(left: usize, right: usize) {
 #[test]
 fn connection_types_are_not_huge() {
     // Arbitrary sizes
-    assert_lt(size_of::<Connection<ServerSide, Tcp>>(), 1600);
-    assert_lt(size_of::<Connection<ClientSide, Tcp>>(), 1600);
+    assert_lt(size_of::<LazyConnection<ServerSide>>(), 1600);
+    assert_lt(size_of::<LazyConnection<ClientSide>>(), 1600);
 }
 
 #[test]
@@ -1577,7 +1578,7 @@ fn test_client_construction_fails_if_random_source_fails_in_first_request() {
     assert_eq!(
         Arc::new(client_config)
             .connect(server_name("localhost"))
-            .build(&mut Vec::new())
+            .build_lazy(&mut Vec::new())
             .unwrap_err(),
         Error::FailedToGetRandomBytes
     );
@@ -1601,7 +1602,7 @@ fn test_client_construction_fails_if_random_source_fails_in_second_request() {
     assert_eq!(
         Arc::new(client_config)
             .connect(server_name("localhost"))
-            .build(&mut Vec::new())
+            .build_lazy(&mut Vec::new())
             .unwrap_err(),
         Error::FailedToGetRandomBytes
     );
@@ -1627,8 +1628,8 @@ fn test_client_construction_requires_66_bytes_of_random_material() {
 
     Arc::new(client_config)
         .connect(server_name("localhost"))
-        .build(&mut Vec::new())
-        .expect("check how much random material Connection<ClientSide, Tcp>::new consumes");
+        .build_lazy(&mut Vec::new())
+        .expect("check how much random material LazyConnection<ClientSide>::new consumes");
 }
 
 #[test]
@@ -1808,7 +1809,7 @@ fn test_client_fips_service_indicator_includes_ech_hpke_suite() {
         // config w.r.t the HPKE suite.
         let conn = config
             .connect(server_name("example.org"))
-            .build(&mut Vec::new())
+            .build_lazy(&mut Vec::new())
             .unwrap();
         assert_eq!(conn.fips(), suite.fips());
     }
@@ -1835,9 +1836,9 @@ fn test_client_sends_no_application_data_after_ech_rejection() {
     let mut buf = HandshakeBuffers::default();
     let mut client = Arc::new(client_config)
         .connect(server_name("private.example"))
-        .build(&mut buf.client_output)
+        .build_lazy(&mut buf.client_output)
         .unwrap();
-    let mut server = Connection::new(Arc::new(server_config)).unwrap();
+    let mut server = LazyConnection::new(Arc::new(server_config)).unwrap();
 
     let err = buf
         .handshake_until_error(&mut client, &mut server)
@@ -2068,7 +2069,7 @@ fn tls13_packed_handshake() {
     let mut client_output = Vec::new();
     let mut client = client_config
         .connect(server_name("localhost"))
-        .build(&mut client_output)
+        .build_lazy(&mut client_output)
         .unwrap();
     let mut first_flight = include_bytes!("../data/bug2040-message-1.bin").to_vec();
     // the recording predates this connection's `session_id`
@@ -2345,9 +2346,9 @@ fn server_invalid_sni_policy() {
         let mut client_output = Vec::new();
         let _client = Arc::new(client_config)
             .connect(server_name(SERVER_NAME_GOOD))
-            .build(&mut client_output)
+            .build_lazy(&mut client_output)
             .unwrap();
-        let mut server = Connection::new(Arc::new(server_config)).unwrap();
+        let mut server = LazyConnection::new(Arc::new(server_config)).unwrap();
         let mut server_input = VecInput::default();
         let mut server_output = Vec::new();
 

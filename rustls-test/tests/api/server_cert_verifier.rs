@@ -22,13 +22,13 @@ use rustls::error::{
 };
 use rustls::server::{ClientHello, ParsedCertificate, ServerCredentialResolver};
 use rustls::{
-    ClientConfig, Connection, DistinguishedName, RootCertStore, ServerConfig, ServerSide,
-    SliceInput, Tcp, VerifyPeerIdentity,
+    ClientConfig, DistinguishedName, RootCertStore, ServerConfig, ServerSide, SliceInput, Tcp,
+    VerifyPeerIdentity,
 };
 use rustls_test::{
-    ErrorFromPeer, HandshakeBuffers, KeyType, MockServerVerifier, MultiTest,
-    certificate_error_expecting_name, encoding, make_client_config, make_pair_for_arc_configs,
-    make_server_config, server_name, webpki_server_verifier_builder,
+    ClientConnectionBuilderExt, ErrorFromPeer, HandshakeBuffers, KeyType, LazyConnection,
+    MockServerVerifier, MultiTest, certificate_error_expecting_name, encoding, make_client_config,
+    make_pair_for_arc_configs, make_server_config, server_name, webpki_server_verifier_builder,
 };
 use webpki::anchor_from_trusted_cert;
 use x509_parser::prelude::FromDer;
@@ -247,7 +247,7 @@ fn client_external_verifier_test_setup(
 ) -> (
     VerifyPeerIdentity<ClientSide, Tcp>,
     Vec<u8>,
-    Connection<ServerSide, Tcp>,
+    LazyConnection<ServerSide>,
     Vec<u8>,
 ) {
     let mut client_output = Vec::new();
@@ -256,7 +256,7 @@ fn client_external_verifier_test_setup(
         .start_handshake(&mut client_output)
         .unwrap();
 
-    let mut server = Connection::new(server_config).unwrap();
+    let mut server = LazyConnection::new(server_config).unwrap();
     let mut server_output = Vec::new();
 
     // server's first flight
@@ -401,9 +401,9 @@ fn client_checks_server_certificate_with_given_ip_address() {
         let mut buf = HandshakeBuffers::default();
         let mut client = client_config
             .connect(server_name(name))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
         buf.handshake_until_error(&mut client, &mut server)
             .map(|_| ())
     }
@@ -445,9 +445,9 @@ fn client_checks_server_certificate_with_given_name() {
         let mut buf = HandshakeBuffers::default();
         let mut client = client_config
             .connect(server_name("not-the-right-hostname.com"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
 
         let err = buf.handshake_until_error(&mut client, &mut server);
         assert_eq!(
@@ -479,9 +479,9 @@ fn client_check_server_certificate_ee_revoked() {
         let mut buf = HandshakeBuffers::default();
         let mut client = Arc::new(client_config)
             .connect(server_name("localhost"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
 
         // We expect the handshake to fail since the server's EE certificate is revoked.
         let err = buf.handshake_until_error(&mut client, &mut server);
@@ -525,9 +525,9 @@ fn client_check_server_certificate_ee_unknown_revocation() {
         let mut buf = HandshakeBuffers::default();
         let mut client = Arc::new(client_config.clone())
             .connect(server_name("localhost"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
-        let mut server = Connection::new(server_config.clone()).unwrap();
+        let mut server = LazyConnection::new(server_config.clone()).unwrap();
 
         // We expect if we use the forbid_unknown_verifier that the handshake will fail since the
         // server's EE certificate's revocation status is unknown given the CRLs we've provided.
@@ -548,9 +548,9 @@ fn client_check_server_certificate_ee_unknown_revocation() {
         let mut buf = HandshakeBuffers::default();
         let mut client = Arc::new(client_config)
             .connect(server_name("localhost"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
         buf.handshake_until_error(&mut client, &mut server)
             .unwrap();
     }
@@ -592,9 +592,9 @@ fn client_check_server_certificate_intermediate_revoked() {
         let mut buf = HandshakeBuffers::default();
         let mut client = Arc::new(client_config.clone())
             .connect(server_name("localhost"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
-        let mut server = Connection::new(server_config.clone()).unwrap();
+        let mut server = LazyConnection::new(server_config.clone()).unwrap();
 
         // We expect the handshake to fail when using the full chain verifier since the intermediate's
         // EE certificate is revoked.
@@ -613,9 +613,9 @@ fn client_check_server_certificate_intermediate_revoked() {
         let mut buf = HandshakeBuffers::default();
         let mut client = Arc::new(client_config)
             .connect(server_name("localhost"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
         // We expect the handshake to succeed when we use the verifier that only checks the EE certificate
         // revocation status. The revoked intermediate status should not be checked.
         buf.handshake_until_error(&mut client, &mut server)
@@ -657,9 +657,9 @@ fn client_check_server_certificate_ee_crl_expired() {
         let mut buf = HandshakeBuffers::default();
         let mut client = Arc::new(client_config.clone())
             .connect(server_name("localhost"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
-        let mut server = Connection::new(server_config.clone()).unwrap();
+        let mut server = LazyConnection::new(server_config.clone()).unwrap();
 
         // We expect the handshake to fail since the CRL is expired.
         let err = buf.handshake_until_error(&mut client, &mut server);
@@ -681,9 +681,9 @@ fn client_check_server_certificate_ee_crl_expired() {
         let mut buf = HandshakeBuffers::default();
         let mut client = Arc::new(client_config)
             .connect(server_name("localhost"))
-            .build(&mut buf.client_output)
+            .build_lazy(&mut buf.client_output)
             .unwrap();
-        let mut server = Connection::new(server_config).unwrap();
+        let mut server = LazyConnection::new(server_config).unwrap();
 
         // We expect the handshake to succeed when CRL expiration is ignored.
         buf.handshake_until_error(&mut client, &mut server)
