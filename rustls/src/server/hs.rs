@@ -479,13 +479,7 @@ impl ChooseConfig {
         extra_exts: ServerExtensionsInput,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
-        ExpectClientHello::new(
-            config.clone(),
-            extra_exts,
-            self.resumption_data,
-            self.protocol,
-        )
-        .with_input(
+        ExpectClientHello::new(config, extra_exts, self.resumption_data, self.protocol).with_input(
             ClientHelloInput::from_input(&self.client_hello)?,
             config,
             output,
@@ -522,7 +516,6 @@ impl HandshakePhase for ChooseConfig {
 impl Sealed for ChooseConfig {}
 
 pub(crate) struct ExpectClientHello {
-    pub(super) config: Arc<ServerConfig>,
     pub(super) protocol: Protocol,
     pub(super) extra_exts: ServerExtensionsInput,
     pub(super) transcript: HandshakeHashBuffer,
@@ -534,7 +527,7 @@ pub(crate) struct ExpectClientHello {
 
 impl ExpectClientHello {
     pub(super) fn new(
-        config: Arc<ServerConfig>,
+        config: &ServerConfig,
         extra_exts: ServerExtensionsInput,
         resumption_data: Vec<u8>,
         protocol: Protocol,
@@ -546,7 +539,6 @@ impl ExpectClientHello {
         }
 
         Self {
-            config,
             protocol,
             extra_exts,
             transcript: transcript_buffer,
@@ -564,12 +556,8 @@ impl ExpectClientHello {
         config: &Arc<ServerConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
-        let tls13_enabled = self
-            .config
-            .supports_version(ProtocolVersion::TLSv1_3, self.protocol);
-        let tls12_enabled = self
-            .config
-            .supports_version(ProtocolVersion::TLSv1_2, self.protocol);
+        let tls13_enabled = config.supports_version(ProtocolVersion::TLSv1_3, self.protocol);
+        let tls12_enabled = config.supports_version(ProtocolVersion::TLSv1_2, self.protocol);
 
         // Are we doing TLS1.3?
         if let Some(versions) = &input.client_hello.supported_versions {
@@ -607,8 +595,7 @@ impl ExpectClientHello {
     {
         output.output(OutputEvent::ProtocolVersion(T::VERSION));
 
-        let sni = self
-            .config
+        let sni = config
             .invalid_sni_policy
             .accept(input.client_hello.server_name.as_ref())?;
         output.emit(Event::ReceivedServerName(sni.clone()));
@@ -618,7 +605,7 @@ impl ExpectClientHello {
         // orthogonally to offered ciphersuites (even though, in TLS1.2 it is not).
         // So: reduce the offered sigschemes to those compatible with the
         // intersection of ciphersuites.
-        let suites = <CryptoProvider as Borrow<[&'static T]>>::borrow(&self.config.provider);
+        let suites = <CryptoProvider as Borrow<[&'static T]>>::borrow(&config.provider);
 
         let mut sig_schemes = input.sig_schemes.to_owned();
         T::filter_signature_schemes(&mut sig_schemes, &input.client_hello.cipher_suites, suites);
@@ -630,8 +617,7 @@ impl ExpectClientHello {
             sni.as_ref().map(Cow::Borrowed),
             Some(T::VERSION),
         );
-        let credentials = self
-            .config
+        let credentials = config
             .cert_resolver
             .resolve(&client_hello)?;
         if !client_hello
@@ -656,6 +642,7 @@ impl ExpectClientHello {
                 .as_deref()
                 .unwrap_or_default(),
             &input.client_hello.cipher_suites,
+            config,
         )?;
 
         debug!("decided upon suite {suite:?}");
@@ -673,6 +660,7 @@ impl ExpectClientHello {
         client_groups: &[NamedGroup],
         client_shares: &[KeyShareEntry],
         client_suites: &[CipherSuite],
+        config: &ServerConfig,
     ) -> Result<(&'static T, &'static dyn SupportedKxGroup), Error>
     where
         SupportedCipherSuite: From<&'static T>,
@@ -685,8 +673,7 @@ impl ExpectClientHello {
         let mut ffdhe_offered = false;
 
         for offered_group in client_groups {
-            let supported = self
-                .config
+            let supported = config
                 .provider
                 .find_kx_group(*offered_group, T::VERSION)
                 .is_some();
@@ -704,8 +691,7 @@ impl ExpectClientHello {
 
         let first_supported_dhe_kxg = if T::VERSION == ProtocolVersion::TLSv1_2 {
             // https://www.rfc-editor.org/info/rfc7919#section-4 (paragraph 2)
-            let first_supported_dhe_kxg = self
-                .config
+            let first_supported_dhe_kxg = config
                 .provider
                 .kx_groups
                 .iter()
@@ -744,8 +730,7 @@ impl ExpectClientHello {
                 .then_some(suite)
             });
 
-        let suite = self
-            .config
+        let suite = config
             .cipher_suite_selector
             .select(&mut client_suites, suites)
             .ok_or(PeerIncompatible::NoCipherSuitesInCommon)?;
@@ -756,7 +741,7 @@ impl ExpectClientHello {
             client_groups
                 .iter()
                 .filter_map(|&name| {
-                    self.config
+                    config
                         .provider
                         .find_kx_group(name, T::VERSION)
                 })
@@ -772,10 +757,9 @@ impl ExpectClientHello {
                 })
         };
 
-        let selected = self
-            .config
+        let selected = config
             .kx_selector
-            .select_key_exchange(&mut offered(), &self.config.provider.kx_groups)
+            .select_key_exchange(&mut offered(), &config.provider.kx_groups)
             .filter(|chosen| offered().any(|offer| offer.group.name() == chosen.name()));
 
         match selected {
@@ -792,13 +776,6 @@ impl ExpectClientHello {
             }
             None => Err(PeerIncompatible::NoKxGroupsInCommon.into()),
         }
-    }
-
-    pub(super) fn randoms(&self, input: &ClientHelloInput<'_>) -> Result<ConnectionRandoms, Error> {
-        Ok(ConnectionRandoms::new(
-            input.client_hello.random,
-            Random::new(self.config.provider.secure_random)?,
-        ))
     }
 }
 
@@ -877,5 +854,12 @@ impl<'a> ClientHelloInput<'a> {
             sig_schemes,
             proof,
         })
+    }
+
+    pub(super) fn randoms(&self, config: &ServerConfig) -> Result<ConnectionRandoms, Error> {
+        Ok(ConnectionRandoms::new(
+            self.client_hello.random,
+            Random::new(config.provider.secure_random)?,
+        ))
     }
 }

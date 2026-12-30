@@ -72,10 +72,10 @@ mod client_hello {
             credentials: SelectedCredential,
             input: ClientHelloInput<'_>,
             mut st: ExpectClientHello,
-            _config: &Arc<ServerConfig>,
+            config: &Arc<ServerConfig>,
             output: &mut dyn Output<'_>,
         ) -> Result<Next<ServerSide>, Error> {
-            let mut randoms = st.randoms(&input)?;
+            let mut randoms = input.randoms(config)?;
             let mut transcript = st
                 .transcript
                 .start_hash(suite.common.hash_provider);
@@ -89,7 +89,7 @@ mod client_hello {
                 .is_some()
             {
                 st.using_ems = true;
-            } else if st.config.require_ems {
+            } else if config.require_ems {
                 return Err(PeerIncompatible::ExtendedMainSecretExtensionRequired.into());
             }
 
@@ -109,8 +109,7 @@ mod client_hello {
             }
 
             // -- If TLS1.3 is enabled, signal the downgrade in the server random
-            if !st
-                .config
+            if !config
                 .provider
                 .tls13_cipher_suites
                 .is_empty()
@@ -123,8 +122,8 @@ mod client_hello {
                 st.sni.as_ref(),
                 st.using_ems,
                 suite,
-                st.config.current_time()?,
-                &st.config,
+                config.current_time()?,
+                config,
             );
 
             if let Some(data) = resume_data {
@@ -139,7 +138,7 @@ mod client_hello {
                     transcript,
                     randoms,
                     st.extra_exts,
-                    st.config,
+                    config,
                     data,
                     proof,
                 );
@@ -148,10 +147,10 @@ mod client_hello {
             let mut ocsp_response = credentials.ocsp.as_deref();
 
             // If we're not offered a ticket or a potential session ID, allocate a session ID.
-            if !st.config.session_storage.can_cache() {
+            if !config.session_storage.can_cache() {
                 st.session_id = SessionId::empty();
             } else if st.session_id.is_empty() && !ticket_received {
-                st.session_id = SessionId::random(st.config.provider.secure_random)?;
+                st.session_id = SessionId::random(config.provider.secure_random)?;
             }
 
             output.output(OutputEvent::HandshakeKind(HandshakeKind::Full));
@@ -164,7 +163,7 @@ mod client_hello {
                 &mut ocsp_response,
                 false,
                 st.using_ems,
-                &st.config,
+                config,
             )?;
             let alpn_protocol = extensions
                 .common
@@ -184,12 +183,11 @@ mod client_hello {
                 Some(response) => emit_cert_status(&mut flight, response),
             }
             let server_kx = emit_server_kx(&mut flight, kx_group, credentials.signer, &randoms)?;
-            let doing_client_auth = emit_certificate_req(&mut flight, &st.config)?;
+            let doing_client_auth = emit_certificate_req(&mut flight, config)?;
             emit_server_hello_done(&mut flight);
 
             flight.finish(output)?;
             let hs = HandshakeState {
-                config: st.config,
                 suite,
                 transcript,
                 session_id: st.session_id,
@@ -319,7 +317,7 @@ mod client_hello {
         mut transcript: HandshakeHash,
         randoms: ConnectionRandoms,
         extra_exts: ServerExtensionsInput,
-        config: Arc<ServerConfig>,
+        config: &ServerConfig,
         resumedata: Tls12ServerSessionValue<'static>,
         proof: HandshakeAlignedProof,
     ) -> Result<Next<ServerSide>, Error> {
@@ -337,7 +335,7 @@ mod client_hello {
             &mut None,
             true,
             using_ems,
-            &config,
+            config,
         )?;
         let alpn_protocol = extensions
             .common
@@ -354,7 +352,6 @@ mod client_hello {
         flight.finish(output)?;
 
         let mut hs = HandshakeState {
-            config,
             suite,
             transcript,
             session_id,
@@ -367,7 +364,7 @@ mod client_hello {
 
         let secrets =
             ConnectionSecrets::new_resume(randoms, suite, resumedata.master_secret.as_ref());
-        hs.config.key_log.log(
+        config.key_log.log(
             "CLIENT_RANDOM",
             &secrets.randoms.client,
             secrets.master_secret(),
@@ -383,9 +380,9 @@ mod client_hello {
         ));
 
         if send_ticket {
-            let now = hs.config.current_time()?;
+            let now = config.current_time()?;
 
-            if let Some(ticketer) = hs.config.ticketer.as_deref() {
+            if let Some(ticketer) = config.ticketer.as_deref() {
                 emit_ticket(
                     &secrets,
                     &mut hs.transcript,
@@ -544,7 +541,7 @@ impl State<ServerSide> for ExpectCertificate {
     fn handle(
         mut self,
         Input { message, .. }: Input<'_>,
-        _config: &Arc<ServerConfig>,
+        config: &Arc<ServerConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
         self.hs.transcript.add_message(&message);
@@ -555,11 +552,7 @@ impl State<ServerSide> for ExpectCertificate {
         )?;
 
         // If we can't determine if the auth is mandatory, abort
-        let mandatory = self
-            .hs
-            .config
-            .verifier
-            .client_auth_mandatory();
+        let mandatory = config.verifier.client_auth_mandatory();
 
         trace!("certs {cert_chain:?}");
 
@@ -621,11 +614,11 @@ impl HandshakePhase for AwaitClientIdentityVerification {
 impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
     fn presented_identity(
         &self,
-        _config: &ServerConfig,
+        config: &ServerConfig,
     ) -> Result<ClientIdentity<'static, '_>, Error> {
         Ok(ClientIdentity {
             identity: &self.peer_identity,
-            now: self.hs.config.current_time()?,
+            now: config.current_time()?,
         })
     }
 
@@ -633,8 +626,7 @@ impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
         &self,
         config: &ServerConfig,
     ) -> Result<VerifiedIdentity<'static>, Error> {
-        self.hs
-            .config
+        config
             .verifier
             .verify_identity(&self.presented_identity(config)?)
     }
@@ -674,7 +666,7 @@ impl State<ServerSide> for ExpectClientKx {
     fn handle(
         mut self,
         Input { message, .. }: Input<'_>,
-        _config: &Arc<ServerConfig>,
+        config: &Arc<ServerConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
         let client_kx = require_handshake_msg!(
@@ -704,7 +696,7 @@ impl State<ServerSide> for ExpectClientKx {
         )?;
         output.output(OutputEvent::KeyExchangeGroup(self.server_kx.group));
 
-        self.hs.config.key_log.log(
+        config.key_log.log(
             "CLIENT_RANDOM",
             &secrets.randoms.client,
             secrets.master_secret(),
@@ -740,7 +732,7 @@ impl State<ServerSide> for ExpectCertificateVerify {
     fn handle(
         mut self,
         Input { message, .. }: Input<'_>,
-        _config: &Arc<ServerConfig>,
+        config: &Arc<ServerConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
         let signature = require_handshake_msg!(
@@ -758,8 +750,7 @@ impl State<ServerSide> for ExpectCertificateVerify {
             return Err(Error::Unreachable("client authentication not set up"));
         };
 
-        self.hs
-            .config
+        config
             .verifier
             .verify_tls12_signature(&SignatureVerificationInput {
                 message: &msgs,
@@ -1014,7 +1005,7 @@ impl State<ServerSide> for ExpectFinished {
     fn handle(
         mut self,
         input: Input<'_>,
-        _config: &Arc<ServerConfig>,
+        config: &Arc<ServerConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
         let finished = require_handshake_msg!(
@@ -1047,14 +1038,14 @@ impl State<ServerSide> for ExpectFinished {
                     self.peer_identity.clone(),
                     self.hs.alpn_protocol.clone(),
                     self.hs.resumption_data.to_vec(),
-                    self.hs.config.current_time()?,
+                    config.current_time()?,
                     STATEFUL_SESSION_LIFETIME,
                 ),
                 self.secrets.master_secret(),
                 self.hs.using_ems,
             ));
 
-            let worked = self.hs.config.session_storage.put(
+            let worked = config.session_storage.put(
                 ServerSessionKey::from(&self.hs.session_id),
                 value.encoding(),
             );
@@ -1072,8 +1063,8 @@ impl State<ServerSide> for ExpectFinished {
         if let Some(encrypter) = self.pending_encrypter {
             assert!(!self.resuming);
             if self.hs.send_ticket {
-                let now = self.hs.config.current_time()?;
-                if let Some(ticketer) = self.hs.config.ticketer.as_deref() {
+                let now = config.current_time()?;
+                if let Some(ticketer) = config.ticketer.as_deref() {
                     emit_ticket(
                         &self.secrets,
                         &mut self.hs.transcript,
@@ -1104,9 +1095,7 @@ impl State<ServerSide> for ExpectFinished {
             output.output(OutputEvent::PeerIdentity(identity));
         }
 
-        let extracted_secrets = self
-            .hs
-            .config
+        let extracted_secrets = config
             .enable_secret_extraction
             .then(|| {
                 self.secrets
@@ -1126,7 +1115,6 @@ impl State<ServerSide> for ExpectFinished {
 }
 
 struct HandshakeState {
-    config: Arc<ServerConfig>,
     suite: &'static Tls12CipherSuite,
     transcript: HandshakeHash,
     session_id: SessionId,

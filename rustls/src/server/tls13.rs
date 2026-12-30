@@ -93,10 +93,10 @@ mod client_hello {
             credential: SelectedCredential,
             input: ClientHelloInput<'_>,
             st: ExpectClientHello,
-            _config: &Arc<ServerConfig>,
+            config: &Arc<ServerConfig>,
             output: &mut dyn Output<'_>,
         ) -> Result<Next<ServerSide>, Error> {
-            let randoms = st.randoms(&input)?;
+            let randoms = input.randoms(config)?;
 
             let cert_compressor = input
                 .client_hello
@@ -105,7 +105,7 @@ mod client_hello {
                 .and_then(|offered|
                     // prefer server order when choosing a compression: the client's
                     // extension here does not denote any preference.
-                    st.config
+                    config
                         .cert_compressors
                         .iter()
                         .find(|compressor| offered.contains(&compressor.algorithm()))
@@ -116,7 +116,7 @@ mod client_hello {
                 st.extra_exts,
                 credential.identity.certificate_type(),
                 output,
-                &st.config,
+                config,
             )?;
 
             let first = FirstClientHello {
@@ -135,14 +135,13 @@ mod client_hello {
                 .transcript
                 .start_hash(suite.common.hash_provider);
             let context = ServerContext {
-                config: st.config,
                 protocol: st.protocol,
                 sni: st.sni,
                 resumption_data: st.resumption_data,
             };
 
             let hello = RetryableClientHello::new(input, context.protocol)?;
-            first.continue_client_hello(hello, transcript, context, false, output)
+            first.continue_client_hello(hello, transcript, context, false, config, output)
         }
 
         fn handle<'m>(
@@ -170,7 +169,6 @@ mod client_hello {
 
     /// Server state carried over from [`ExpectClientHello`] into the TLS 1.3 handshake.
     struct ServerContext {
-        config: Arc<ServerConfig>,
         protocol: Protocol,
         sni: Option<DnsName<'static>>,
         resumption_data: Vec<u8>,
@@ -236,7 +234,7 @@ mod client_hello {
         fn handle<'m>(
             self,
             input: Input<'m>,
-            _config: &Arc<ServerConfig>,
+            config: &Arc<ServerConfig>,
             output: &mut dyn Output<'m>,
         ) -> Result<Next<ServerSide>, Error> {
             let Self {
@@ -280,7 +278,7 @@ mod client_hello {
                 return Err(PeerMisbehaved::EarlyDataAttemptedInSecondClientHello.into());
             }
 
-            first.continue_client_hello(retry, transcript, context, true, output)
+            first.continue_client_hello(retry, transcript, context, true, config, output)
         }
     }
 
@@ -307,6 +305,7 @@ mod client_hello {
             mut transcript: HandshakeHash,
             cx: ServerContext,
             retried: bool,
+            config: &ServerConfig,
             output: &mut dyn Output<'_>,
         ) -> Result<Next<ServerSide>, Error> {
             // See if there is a KeyShare for the selected kx group.
@@ -335,7 +334,7 @@ mod client_hello {
                     emit_fake_ccs(output)?;
                 }
 
-                let skip_early_data = max_early_data_size(cx.config.max_early_data_size);
+                let skip_early_data = max_early_data_size(config.max_early_data_size);
 
                 let next = ExpectRetriedClientHello {
                     first: self,
@@ -365,7 +364,7 @@ mod client_hello {
                 &transcript,
                 cx.sni.as_ref(),
                 suite,
-                &cx.config,
+                config,
             )?;
 
             let send_tickets;
@@ -378,8 +377,7 @@ mod client_hello {
                 send_tickets = 0;
                 resuming = None;
             } else {
-                send_tickets = cx
-                    .config
+                send_tickets = config
                     .send_tls13_tickets
                     .resolve(self.ticket_request.as_ref(), resuming.is_some());
             }
@@ -405,7 +403,7 @@ mod client_hello {
                 (chosen_share, self.kx_group),
                 resuming.as_ref(),
                 &hello.proof,
-                &cx.config,
+                config,
             )?;
             if !retried && !cx.protocol.is_quic() {
                 emit_fake_ccs(output)?;
@@ -427,7 +425,7 @@ mod client_hello {
                 early_exporter,
                 self.extensions.common.alpn_protocol(),
                 suite.suite(),
-                &cx.config,
+                config,
             );
 
             let retryable = Tls13RetryableExtensions {
@@ -461,12 +459,12 @@ mod client_hello {
             );
 
             let doing_client_auth = if full_handshake {
-                let client_auth = emit_certificate_req_tls13(&mut flight, &cx.config)?;
+                let client_auth = emit_certificate_req_tls13(&mut flight, config)?;
 
                 if let Some(compressor) = self.cert_compressor {
                     emit_compressed_certificate_tls13(
                         &mut flight,
-                        &cx.config,
+                        config,
                         &credential,
                         ocsp_response,
                         compressor,
@@ -498,7 +496,7 @@ mod client_hello {
                         "Client requested early_data, but not accepted: switching to handshake keys with trial decryption"
                     );
                     key_schedule.set_handshake_decrypter(
-                        Some(max_early_data_size(cx.config.max_early_data_size)),
+                        Some(max_early_data_size(config.max_early_data_size)),
                         output.receive(),
                         &hello.proof,
                     );
@@ -518,11 +516,11 @@ mod client_hello {
                 &self.randoms,
                 output,
                 key_schedule,
-                &cx.config,
+                config,
                 &hello.proof,
             )?;
 
-            if !doing_client_auth && cx.config.send_half_rtt_data {
+            if !doing_client_auth && config.send_half_rtt_data {
                 // Application data can be sent immediately after Finished, in one
                 // flight.  However, if client auth is enabled, we don't want to send
                 // application data to an unauthenticated peer.
@@ -530,7 +528,6 @@ mod client_hello {
             }
 
             let hs = HandshakeState {
-                config: cx.config,
                 transcript,
                 suite: suite.suite(),
                 alpn_protocol,
@@ -540,7 +537,7 @@ mod client_hello {
             };
 
             if doing_client_auth {
-                if hs.config.cert_decompressors.is_empty() {
+                if config.cert_decompressors.is_empty() {
                     Ok(ExpectCertificate {
                         hs,
                         key_schedule: key_schedule_traffic,
@@ -1095,7 +1092,7 @@ impl State<ServerSide> for ExpectCertificateOrCompressedCertificate {
     fn handle(
         self,
         input: Input<'_>,
-        _config: &Arc<ServerConfig>,
+        config: &Arc<ServerConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
         match input.message.payload {
@@ -1107,7 +1104,7 @@ impl State<ServerSide> for ExpectCertificateOrCompressedCertificate {
                 key_schedule: self.key_schedule,
                 expected_certificate_type: self.expected_certificate_type,
             }
-            .handle_input(input),
+            .handle_input(input, config),
 
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::CompressedCertificate(..)),
@@ -1117,7 +1114,7 @@ impl State<ServerSide> for ExpectCertificateOrCompressedCertificate {
                 key_schedule: self.key_schedule,
                 expected_certificate_type: self.expected_certificate_type,
             }
-            .handle_input(input),
+            .handle_input(input, config),
 
             payload => Err(inappropriate_handshake_message(
                 &payload,
@@ -1138,7 +1135,11 @@ struct ExpectCompressedCertificate {
 }
 
 impl ExpectCompressedCertificate {
-    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<Next<ServerSide>, Error> {
+    fn handle_input(
+        mut self,
+        Input { message, .. }: Input<'_>,
+        config: &ServerConfig,
+    ) -> Result<Next<ServerSide>, Error> {
         self.hs.transcript.add_message(&message);
         let compressed_cert = require_handshake_msg_move!(
             message,
@@ -1146,9 +1147,7 @@ impl ExpectCompressedCertificate {
             HandshakePayload::CompressedCertificate
         )?;
 
-        let selected_decompressor = self
-            .hs
-            .config
+        let selected_decompressor = config
             .cert_decompressors
             .iter()
             .find(|item| item.algorithm() == compressed_cert.alg);
@@ -1181,7 +1180,7 @@ impl ExpectCompressedCertificate {
             key_schedule: self.key_schedule,
             expected_certificate_type: self.expected_certificate_type,
         }
-        .handle_certificate(cert_payload)
+        .handle_certificate(cert_payload, config)
     }
 }
 
@@ -1193,18 +1192,26 @@ pub struct ExpectCertificate {
 }
 
 impl ExpectCertificate {
-    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<Next<ServerSide>, Error> {
+    fn handle_input(
+        mut self,
+        Input { message, .. }: Input<'_>,
+        config: &ServerConfig,
+    ) -> Result<Next<ServerSide>, Error> {
         self.hs.transcript.add_message(&message);
-        self.handle_certificate(require_handshake_msg_move!(
-            message,
-            HandshakeType::Certificate,
-            HandshakePayload::CertificateTls13
-        )?)
+        self.handle_certificate(
+            require_handshake_msg_move!(
+                message,
+                HandshakeType::Certificate,
+                HandshakePayload::CertificateTls13
+            )?,
+            config,
+        )
     }
 
     fn handle_certificate(
         mut self,
         certp: CertificatePayloadTls13<'_>,
+        config: &ServerConfig,
     ) -> Result<Next<ServerSide>, Error> {
         // RFC 8446: the certificate_request_context in the client's Certificate
         // must match the one in our CertificateRequest, which we always send
@@ -1226,11 +1233,7 @@ impl ExpectCertificate {
 
         let client_cert = certp.into_certificate_chain();
 
-        let mandatory = self
-            .hs
-            .config
-            .verifier
-            .client_auth_mandatory();
+        let mandatory = config.verifier.client_auth_mandatory();
 
         let peer_identity = Identity::from_peer(client_cert.0, self.expected_certificate_type)?;
 
@@ -1262,10 +1265,10 @@ impl State<ServerSide> for ExpectCertificate {
     fn handle(
         self,
         input: Input<'_>,
-        _config: &Arc<ServerConfig>,
+        config: &Arc<ServerConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
-        self.handle_input(input)
+        self.handle_input(input, config)
     }
 }
 
@@ -1300,11 +1303,11 @@ impl HandshakePhase for AwaitClientIdentityVerification {
 impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
     fn presented_identity(
         &self,
-        _config: &ServerConfig,
+        config: &ServerConfig,
     ) -> Result<ClientIdentity<'static, '_>, Error> {
         Ok(ClientIdentity {
             identity: &self.peer_identity,
-            now: self.hs.config.current_time()?,
+            now: config.current_time()?,
         })
     }
 
@@ -1312,8 +1315,7 @@ impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
         &self,
         config: &ServerConfig,
     ) -> Result<VerifiedIdentity<'static>, Error> {
-        self.hs
-            .config
+        config
             .verifier
             .verify_identity(&self.presented_identity(config)?)
     }
@@ -1351,7 +1353,7 @@ impl State<ServerSide> for ExpectCertificateVerify {
     fn handle(
         mut self,
         Input { message, .. }: Input<'_>,
-        _config: &Arc<ServerConfig>,
+        config: &Arc<ServerConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
         let signature = require_handshake_msg!(
@@ -1362,8 +1364,7 @@ impl State<ServerSide> for ExpectCertificateVerify {
         let handshake_hash = self.hs.transcript.current_hash();
         self.hs.transcript.abandon_client_auth();
 
-        self.hs
-            .config
+        config
             .verifier
             .verify_tls13_signature(&SignatureVerificationInput {
                 message: construct_client_verify_message(&handshake_hash).as_ref(),
@@ -1667,7 +1668,7 @@ impl State<ServerSide> for ExpectFinished {
     fn handle(
         mut self,
         input: Input<'_>,
-        _config: &Arc<ServerConfig>,
+        config: &Arc<ServerConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
         let finished = require_handshake_msg!(
@@ -1707,7 +1708,7 @@ impl State<ServerSide> for ExpectFinished {
                 self.hs.sni.as_ref(),
                 &self.hs.resumption_data,
                 &resumption,
-                &self.hs.config,
+                config,
             )?;
         }
         flight.finish(output)?;
@@ -1727,7 +1728,7 @@ impl State<ServerSide> for ExpectFinished {
         Ok(match key_schedule_recv.is_quic() {
             true => Box::new(ExpectQuicTraffic { _fin_verified: fin }).into(),
             false => Box::new(ExpectTraffic {
-                enable_secret_extraction: self.hs.config.enable_secret_extraction,
+                enable_secret_extraction: config.enable_secret_extraction,
                 counters: TrafficTemperCounters::default(),
                 key_schedule_recv,
                 _fin_verified: fin,
@@ -1738,7 +1739,6 @@ impl State<ServerSide> for ExpectFinished {
 }
 
 struct HandshakeState {
-    config: Arc<ServerConfig>,
     transcript: HandshakeHash,
     suite: &'static Tls13CipherSuite,
     alpn_protocol: Option<ApplicationProtocol<'static>>,
