@@ -9,6 +9,7 @@ rustls = { path = "../rustls", default-features = false, features = ["tracing", 
 
 [dev-dependencies]
 rustls = { path = "../rustls", default-features = false, features = ["std"] }
+rustls-test = { workspace = true, default-features = false }
 tracing-subscriber = { workspace = true }
 
 [lints]

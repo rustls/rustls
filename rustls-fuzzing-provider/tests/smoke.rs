@@ -2,7 +2,8 @@ use std::fs;
 use std::sync::Arc;
 
 use rustls::crypto::CryptoProvider;
-use rustls::{ClientConfig, Connection, ServerConfig, SliceInput};
+use rustls::{ClientConfig, ServerConfig, SliceInput};
+use rustls_test::{ClientConnectionBuilderExt, LazyConnection};
 
 // These tests exercise rustls_fuzzing_provider and makes sure it can
 // handshake with itself without errors.
@@ -78,7 +79,7 @@ fn test_version(provider: CryptoProvider) -> Transcript {
         .with_no_client_auth()
         .with_server_credential_resolver(rustls_fuzzing_provider::server_cert_resolver())
         .unwrap();
-    let mut server = Connection::new(server_config.into()).unwrap();
+    let mut server = LazyConnection::new(server_config.into()).unwrap();
 
     let client_config = Arc::new(
         ClientConfig::builder(provider.into())
@@ -91,7 +92,7 @@ fn test_version(provider: CryptoProvider) -> Transcript {
     let mut client_output = Vec::new();
     let mut client = client_config
         .connect(hostname)
-        .build(&mut client_output)
+        .build_lazy(&mut client_output)
         .unwrap();
 
     let mut transcript = Transcript::default();

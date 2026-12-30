@@ -1823,6 +1823,7 @@ name = "rustls-fuzzing-provider"
 version = "0.1.0"
 dependencies = [
  "rustls 0.24.0-dev.4",
+ "rustls-test",
  "tracing-subscriber",
 ]
 
