@@ -42,11 +42,6 @@ impl CommonState {
     pub fn send_close_notify(&mut self, tls: &mut Vec<u8>) -> Result<(), Error> {
         self.send.send_close_notify(tls)
     }
-
-    /// Returns true if the connection is currently performing the TLS handshake.
-    pub fn is_handshaking(&self) -> bool {
-        !(self.send.may_send_application_data && self.recv.may_receive_application_data)
-    }
 }
 
 impl Deref for CommonState {

@@ -22,31 +22,7 @@ use crate::sync::Arc;
 use crate::tracing::trace;
 use crate::verify::ServerIdentity;
 
-impl Connection<ClientSide, Tcp> {
-    /// Allows writing TLS1.3 0RTT/"early" data.
-    ///
-    /// This returns None in many circumstances when the capability to
-    /// send early data is not available, including but not limited to:
-    ///
-    /// - The server hasn't been talked to previously.
-    /// - The server does not support resumption.
-    /// - The server does not support early data.
-    /// - The resumption data for the server has expired.
-    ///
-    /// The server specifies a maximum amount of early data.  You can
-    /// learn this limit through the returned object, and writes through
-    /// it will process only this many bytes.
-    ///
-    /// The server can choose not to accept any sent early data --
-    /// in this case the data is lost but the connection continues.  You
-    /// can tell this happened using [`ClientSide::is_early_data_accepted()`].
-    pub fn early_data(&mut self) -> Option<WriteEarlyData<'_>> {
-        let Self { side, common, .. } = self;
-        WriteEarlyData::new(&mut side.early_data, common)
-    }
-}
-
-/// Builder for client [`Connection`] values.
+/// Builder for client handshakes.
 ///
 /// Create one with [`ClientConfig::connect()`].
 pub struct ClientConnectionBuilder {
@@ -60,62 +36,6 @@ impl ClientConnectionBuilder {
     pub fn with_alpn(mut self, alpn_protocols: Vec<ApplicationProtocol<'static>>) -> Self {
         self.alpn_protocols = Some(alpn_protocols);
         self
-    }
-
-    /// Finalize the builder and create the [`Connection`].
-    pub fn build(self, tls: &mut Vec<u8>) -> Result<Connection<ClientSide, Tcp>, Error> {
-        let Self {
-            config,
-            name,
-            alpn_protocols,
-        } = self;
-
-        let alpn_protocols = alpn_protocols.unwrap_or_else(|| config.alpn_protocols.clone());
-        Connection::for_client(
-            config,
-            name,
-            ClientExtensionsInput::from_alpn(alpn_protocols),
-            Tcp,
-            tls,
-        )
-    }
-
-    /// Finalize the builder and create a QUIC [`Connection`].
-    ///
-    /// This differs from `ClientConnectionBuilder::build()` in that it takes an extra `params`
-    /// argument, which contains the TLS-encoded transport parameters to send, and an extra
-    /// `version` argument, specifying the QUIC protocol version.
-    pub fn build_quic(
-        self,
-        version: quic::Version,
-        params: Vec<u8>,
-    ) -> Result<Connection<ClientSide, Quic>, Error> {
-        self.config.check_quic()?;
-
-        let exts = ClientExtensionsInput {
-            transport_parameters: Some(match version {
-                quic::Version::V1 | quic::Version::V2 => {
-                    TransportParameters::Quic(Payload::new(params))
-                }
-            }),
-
-            ..ClientExtensionsInput::from_alpn(
-                self.alpn_protocols
-                    .unwrap_or_else(|| self.config.alpn_protocols.clone()),
-            )
-        };
-
-        let quic = Quic {
-            version,
-            ..Quic::default()
-        };
-
-        let mut tls = Vec::new();
-        let conn = Connection::for_client(self.config, self.name, exts, quic, &mut tls)?;
-
-        // In QUIC mode, handshake output is emitted via `QuicEvent`s, not `tls`.
-        debug_assert!(tls.is_empty());
-        Ok(conn)
     }
 
     /// Finalize the builder and create a [`quic::ClientHandshake`].
@@ -137,7 +57,31 @@ impl ClientConnectionBuilder {
         params: Vec<u8>,
         output: &mut Vec<quic::QuicEvent>,
     ) -> Result<quic::NeedsInput<ClientSide>, Error> {
-        let mut conn = self.build_quic(version, params)?;
+        self.config.check_quic()?;
+
+        let exts = ClientExtensionsInput {
+            transport_parameters: Some(match version {
+                quic::Version::V1 | quic::Version::V2 => {
+                    TransportParameters::Quic(Payload::new(params))
+                }
+            }),
+
+            ..ClientExtensionsInput::from_alpn(
+                self.alpn_protocols
+                    .unwrap_or_else(|| self.config.alpn_protocols.clone()),
+            )
+        };
+
+        let quic = Quic {
+            version,
+            ..Quic::default()
+        };
+
+        let mut tls = Vec::new();
+        let mut conn = Connection::for_client(self.config, self.name, exts, quic, &mut tls)?;
+
+        // In QUIC mode, handshake output is emitted via `QuicEvent`s, not `tls`.
+        debug_assert!(tls.is_empty());
         output.extend(conn.events());
         Ok(quic::NeedsInput(conn))
     }

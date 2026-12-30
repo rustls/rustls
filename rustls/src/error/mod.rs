@@ -1789,15 +1789,9 @@ pub enum ApiMisuse {
         maximum: usize,
     },
 
-    /// Calling [`Connection::set_resumption_data()`] must be done before
-    /// any resumption is offered.
+    /// [`Accepted::set_resumption_data()`] is limited to 32KB of data.
     ///
-    /// [`Connection::set_resumption_data()`]: crate::Connection::set_resumption_data()
-    ResumptionDataProvidedTooLate,
-
-    /// [`Connection::set_resumption_data()`] is limited to 32KB of data.
-    ///
-    /// [`Connection::set_resumption_data()`]: crate::Connection::set_resumption_data()
+    /// [`Accepted::set_resumption_data()`]: crate::server::Accepted::set_resumption_data()
     ResumptionDataTooLarge,
 
     /// [`StoresServerSessions::lifetime()`] returned more than seven days.
@@ -1816,9 +1810,6 @@ pub enum ApiMisuse {
     ///
     /// [`KernelConnection::handle_new_session_ticket()`]: crate::conn::kernel::KernelConnection::handle_new_session_ticket()
     KernelSessionTicketHandlingNotAvailableForTls12,
-
-    /// [`Connection::split()`][crate::Connection::split()] called during handshake.
-    SplitDuringHandshake,
 
     /// Plaintext cannot be encrypted before the handshake is complete.
     WriteBeforeHandshakeComplete,

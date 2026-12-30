@@ -17,7 +17,7 @@ use super::{
 use crate::client::{ClientSide, ClientState};
 use crate::common_state::{Protocol, maybe_send_fatal_alert};
 use crate::crypto::VerifiedIdentity;
-use crate::error::Error;
+use crate::error::{ApiMisuse, Error};
 use crate::msgs::ServerExtensionsInput;
 use crate::quic::{FromConn, Quic, QuicEvent, QuicOutput};
 use crate::server::{
@@ -140,14 +140,21 @@ impl<T: Transport> Accepted<T> {
         ch
     }
 
-    /// Set the application data to embed in future resumption tickets before choosing a config.
+    /// Set the resumption data to embed in future resumption tickets supplied to the client.
     ///
-    /// See [`Connection::set_resumption_data()`] for the size limit and confidentiality
-    /// considerations.
+    /// Defaults to the empty byte string. Must be less than 2^15 bytes to allow room for other
+    /// data.
+    ///
+    /// Integrity will be assured by rustls, but the data will be visible to the client. If secrecy
+    /// from the client is desired, encrypt the data separately.
     pub fn set_resumption_data(&mut self, data: &[u8]) -> Result<(), Error> {
-        super::check_resumption_data(data)?;
+        if data.len() >= (1 << 15) {
+            return Err(ApiMisuse::ResumptionDataTooLarge.into());
+        }
+
         self.choose_config
-            .set_resumption_data(data)
+            .set_resumption_data(data);
+        Ok(())
     }
 
     pub(crate) fn partial_choose_config(

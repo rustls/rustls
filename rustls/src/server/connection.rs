@@ -1,9 +1,9 @@
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 
 use pki_types::{DnsName, FipsStatus};
 
+#[cfg(doc)]
 use super::config::ServerConfig;
 use crate::common_state::{CommonState, Event, Side};
 use crate::conn::private::SideOutput;
@@ -11,50 +11,13 @@ use crate::conn::{
     Accepted, Connection, DataKind, KeyingMaterialExporter, NeedsInput, Processed, SendPath,
     ServerNext, SideData, Tcp, Transport, VerifyPeerIdentity,
 };
-#[cfg(doc)]
-use crate::crypto;
 use crate::crypto::cipher::OutboundPlain;
 use crate::error::Error;
-use crate::msgs::ServerExtensionsInput;
 use crate::quic::ServerHandshake as QuicServerHandshake;
-use crate::server::hs::{ExpectClientHello, ReadClientHello, ServerState};
-use crate::sync::Arc;
+use crate::server::hs::{ReadClientHello, ServerState};
 use crate::verify::ClientIdentity;
 
-impl Connection<ServerSide, Tcp> {
-    /// Make a new [`ServerSide`] [`Connection`].
-    ///
-    /// `config` controls how we behave in the TLS protocol.
-    pub fn new(config: Arc<ServerConfig>) -> Result<Self, Error> {
-        Self::for_server(config, ServerExtensionsInput::default(), Tcp)
-    }
-}
-
 impl<T: Transport> Connection<ServerSide, T> {
-    pub(crate) fn for_server(
-        config: Arc<ServerConfig>,
-        extra_exts: ServerExtensionsInput,
-        transport: T,
-    ) -> Result<Self, Error> {
-        let mut common = CommonState::new(Side::Server, config.fips());
-        common
-            .send
-            .set_max_fragment_size(config.max_fragment_size)?;
-        let protocol = transport.protocol();
-        Ok(Self {
-            state: Ok(Box::new(ExpectClientHello::new(
-                config,
-                extra_exts,
-                Vec::new(),
-                protocol,
-            ))
-            .into()),
-            side: ServerSide::default(),
-            transport,
-            common,
-        })
-    }
-
     pub(crate) fn for_acceptor(transport: T) -> Self {
         Self {
             state: Ok(ReadClientHello::new(transport.protocol()).into()),

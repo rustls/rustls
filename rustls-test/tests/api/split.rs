@@ -216,19 +216,6 @@ fn split_client_tickets_received() {
 }
 
 #[test]
-fn split_fails_during_handshake() {
-    let (client, server, _) = make_pair(KeyType::default(), &super::provider::DEFAULT_PROVIDER);
-    assert_eq!(
-        client.split().err(),
-        Some(Error::ApiMisuse(ApiMisuse::SplitDuringHandshake))
-    );
-    assert_eq!(
-        server.split().err(),
-        Some(Error::ApiMisuse(ApiMisuse::SplitDuringHandshake))
-    );
-}
-
-#[test]
 fn key_update() {
     let (mut client, mut server, mut buf) =
         make_pair(KeyType::default(), &super::provider::DEFAULT_PROVIDER);

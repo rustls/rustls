@@ -37,14 +37,11 @@ pub(crate) enum ServerState {
     /// Reading an entire ClientHello
     ///
     /// Validations that do not rely on a config can be performed here, but most are
-    /// deferred until [`ServerState::ClientHello`].
+    /// deferred until a config has been chosen.
     ReadClientHello(ReadClientHello),
 
     /// Choose a [`ServerConfig`] based on the received ClientHello.
     ChooseConfig(Box<ChooseConfig>),
-
-    /// Processing the received ClientHello.
-    ClientHello(Box<ExpectClientHello>),
 
     /// Verifying the client's present certificate chain.
     VerifyClientIdentity(Box<dyn VerifySidePeerIdentity<ServerSide>>),
@@ -56,17 +53,6 @@ pub(crate) enum ServerState {
     Traffic(Box<dyn TrafficState>),
 }
 
-impl ServerState {
-    pub(crate) fn set_resumption_data(&mut self, resumption_data: &[u8]) -> Result<(), Error> {
-        match self {
-            Self::ReadClientHello(e) => e.set_resumption_data(resumption_data),
-            Self::ChooseConfig(e) => e.set_resumption_data(resumption_data),
-            Self::ClientHello(e) => e.set_resumption_data(resumption_data),
-            _ => Err(ApiMisuse::ResumptionDataProvidedTooLate.into()),
-        }
-    }
-}
-
 impl crate::conn::StateMachine for ServerState {
     fn handle<'m>(self, input: Input<'m>, output: &mut dyn Output<'m>) -> Result<Self, Error> {
         match self {
@@ -74,7 +60,6 @@ impl crate::conn::StateMachine for ServerState {
             Self::ChooseConfig(_) | Self::VerifyClientIdentity(_) => {
                 Err(Error::Unreachable("state cannot process a message"))
             }
-            Self::ClientHello(e) => e.handle(input, output),
             Self::Tls12(sm) => sm.handle(input, output),
             Self::Tls13(sm) => sm.handle(input, output),
             Self::Traffic(sm) => Ok(Self::Traffic(sm.handle(input, output)?)),
@@ -426,15 +411,11 @@ pub(super) struct CertificateTypes {
 
 pub(crate) struct ReadClientHello {
     protocol: Protocol,
-    resumption_data: Vec<u8>,
 }
 
 impl ReadClientHello {
     pub(crate) fn new(protocol: Protocol) -> Self {
-        Self {
-            protocol,
-            resumption_data: Vec::new(),
-        }
+        Self { protocol }
     }
 
     pub(crate) fn handle<'m>(
@@ -448,15 +429,10 @@ impl ReadClientHello {
                 message: input.message.into_owned(),
                 aligned_handshake: input.aligned_handshake,
             },
-            resumption_data: self.resumption_data,
+            resumption_data: Vec::new(),
             protocol: self.protocol,
         })
         .into())
-    }
-
-    fn set_resumption_data(&mut self, resumption_data: &[u8]) -> Result<(), Error> {
-        self.resumption_data = resumption_data.to_vec();
-        Ok(())
     }
 }
 
@@ -501,9 +477,8 @@ impl ChooseConfig {
         ClientHello::new(client_hello, None, server_name, None)
     }
 
-    pub(crate) fn set_resumption_data(&mut self, resumption_data: &[u8]) -> Result<(), Error> {
+    pub(crate) fn set_resumption_data(&mut self, resumption_data: &[u8]) {
         self.resumption_data = resumption_data.to_vec();
-        Ok(())
     }
 }
 
@@ -789,27 +764,6 @@ impl ExpectClientHello {
             input.client_hello.random,
             Random::new(self.config.provider.secure_random)?,
         ))
-    }
-}
-
-impl ExpectClientHello {
-    pub(crate) fn handle<'m>(
-        self,
-        input: Input<'m>,
-        output: &mut dyn Output<'_>,
-    ) -> Result<ServerState, Error> {
-        self.with_input(ClientHelloInput::from_input(&input)?, output)
-    }
-
-    fn set_resumption_data(&mut self, resumption_data: &[u8]) -> Result<(), Error> {
-        self.resumption_data = resumption_data.to_vec();
-        Ok(())
-    }
-}
-
-impl From<Box<ExpectClientHello>> for ServerState {
-    fn from(value: Box<ExpectClientHello>) -> Self {
-        Self::ClientHello(value)
     }
 }
 

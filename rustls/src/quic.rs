@@ -23,33 +23,6 @@ use crate::tls13::key_schedule::{
     hkdf_expand_label, hkdf_expand_label_aead_key, hkdf_expand_label_block,
 };
 use crate::{ClientSide, TlsInputBuffer};
-impl Connection<ServerSide, Quic> {
-    /// Make a new QUIC server [`Connection`]
-    ///
-    /// This differs from `Connection::new()` in that it takes an extra `params` argument,
-    /// which contains the TLS-encoded transport parameters to send.
-    pub fn new_quic(
-        config: Arc<ServerConfig>,
-        version: Version,
-        params: Vec<u8>,
-    ) -> Result<Self, Error> {
-        config.check_quic()?;
-        let exts = ServerExtensionsInput {
-            transport_parameters: Some(match version {
-                Version::V1 | Version::V2 => TransportParameters::Quic(Payload::new(params)),
-            }),
-        };
-
-        Self::for_server(
-            config,
-            exts,
-            Quic {
-                version,
-                ..Quic::default()
-            },
-        )
-    }
-}
 
 /// An in-progress QUIC client handshake.
 ///

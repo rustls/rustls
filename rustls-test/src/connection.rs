@@ -72,7 +72,7 @@ impl<S: LazySide> LazyConnection<S> {
     pub fn early_exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
         match &mut self.state {
             State::Handshaking(handshake) => handshake.early_exporter(),
-            State::Connected(conn) => conn.early_exporter(),
+            State::Connected(_) => Err(ApiMisuse::ExporterNotAvailable.into()),
             State::Failed(error) => Err(error.clone()),
         }
     }

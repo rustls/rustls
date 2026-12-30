@@ -99,11 +99,6 @@ impl<Side: SideData> TryFrom<Connection<Side, Tcp>> for SplitConnection<Side> {
     type Error = Error;
 
     fn try_from(conn: Connection<Side, Tcp>) -> Result<Self, Error> {
-        // `SplitConnection` cannot be used to progress a handshake.
-        if conn.is_handshaking() {
-            return Err(ApiMisuse::SplitDuringHandshake.into());
-        }
-
         let send = Arc::new(Mutex::new(SendInner {
             send: conn.common.send,
             aside_buffer: Vec::new(),

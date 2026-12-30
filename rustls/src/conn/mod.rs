@@ -92,22 +92,12 @@ impl<Side: SideData, T: Transport> Connection<Side, T> {
 
     #[doc = include_str!("../doc/exporter.md")]
     pub fn exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
-        match self.common.is_handshaking() {
-            true => Err(Error::HandshakeNotComplete),
-            false => self.common.outputs.exporter(),
-        }
+        self.common.outputs.exporter()
     }
 
     /// Returns data learned during the connection.
     pub fn side(&self) -> &Side {
         &self.side
-    }
-
-    /// Returns true if the connection is currently performing the TLS handshake.
-    ///
-    /// During this time, [`Self::write()`] will return an error.
-    pub fn is_handshaking(&self) -> bool {
-        self.common.is_handshaking()
     }
 }
 
@@ -127,9 +117,7 @@ impl<Side: SideData> Connection<Side, Tcp> {
     ///
     /// Any data appended to `tls` should be sent to the peer.
     ///
-    /// This will fail if either the handshake is not complete yet (because we don't yet have the
-    /// keys to encrypt application data) or if the send path has been closed by sending a
-    /// `close_notify` alert.
+    /// This will fail if the send path has been closed by sending a `close_notify` alert.
     ///
     /// For TLS 1.2, this also fails with [`Error::EncryptError`] if encrypting `plaintext` would
     /// exceed the negotiated cipher suite's
@@ -168,8 +156,7 @@ impl<Side: SideData> Connection<Side, Tcp> {
     /// Once we receive that response, we refresh our decryption keys to match.
     /// At the end of this process, keys in both directions have been refreshed.
     ///
-    /// This fails with [`Error::HandshakeNotComplete`] if called before the initial
-    /// handshake is complete, or if a version prior to TLS1.3 is negotiated.
+    /// This fails if a version prior to TLS1.3 is negotiated.
     ///
     /// # Usage advice
     /// Note that other implementations (including rustls) may enforce limits on
@@ -194,15 +181,10 @@ impl<Side: SideData> Connection<Side, Tcp> {
     /// It also separates out the [`ConnectionOutputs`] which gives the application direct control
     /// of how long this is kept.
     ///
-    /// This fails if the handshake is not complete. Check with [`Connection::is_handshaking()`].
+    /// This fails if the connection previously encountered a fatal error.
     #[cfg(feature = "std")]
     pub fn split(self) -> Result<SplitConnection<Side>, Error> {
         SplitConnection::try_from(self)
-    }
-
-    #[doc = include_str!("../doc/early_exporter.md")]
-    pub fn early_exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
-        self.common.early_exporter()
     }
 
     /// Extract secrets, so they can be used when configuring kTLS, for example.
@@ -224,9 +206,6 @@ impl<Side: SideData> Connection<Side, Tcp> {
     pub(crate) fn dangerous_into_kernel_connection(
         self,
     ) -> Result<(ExtractedSecrets, KernelConnection<Side>), Error> {
-        if self.common.is_handshaking() {
-            return Err(Error::HandshakeNotComplete);
-        }
         Self::from_parts_into_kernel_connection(
             self.common.send,
             self.common.recv,
@@ -301,30 +280,6 @@ impl<T: Transport> Connection<ServerSide, T> {
         self.state = Ok(choose.use_config(config, exts, &mut output)?);
         Ok(())
     }
-
-    /// Set the resumption data to embed in future resumption tickets supplied to the client.
-    ///
-    /// Defaults to the empty byte string. Must be less than 2^15 bytes to allow room for other
-    /// data. Should be called before the `ClientHello` is fully processed to ensure all transmitted
-    /// resumption tickets are affected (it returns [`ApiMisuse::ResumptionDataProvidedTooLate`]
-    /// otherwise.)
-    ///
-    /// Integrity will be assured by rustls, but the data will be visible to the client. If secrecy
-    /// from the client is desired, encrypt the data separately.
-    pub fn set_resumption_data(&mut self, data: &[u8]) -> Result<(), Error> {
-        check_resumption_data(data)?;
-        match &mut self.state {
-            Ok(st) => st.set_resumption_data(data),
-            Err(e) => Err(e.clone()),
-        }
-    }
-}
-
-fn check_resumption_data(data: &[u8]) -> Result<(), Error> {
-    if data.len() >= (1 << 15) {
-        return Err(ApiMisuse::ResumptionDataTooLarge.into());
-    }
-    Ok(())
 }
 
 impl<Side: SideData> Connection<Side, Tcp> {
@@ -407,11 +362,6 @@ impl<'a, 'm, Side: SideData> MessageHandler<'a, 'm, Side> {
     ///
     /// Should be called repeatedly until it returns `None`, at which point the input buffer no
     /// longer contains any complete messages and should be refilled by the application.
-    ///
-    /// Early ("0-RTT") data received by a server while the handshake is still in progress
-    /// is not yielded here; it is only available from
-    /// [`next_early_data()`][MessageHandler::next_early_data] and is dropped if
-    /// encountered by this method.
     pub fn next_payload(&mut self) -> Option<Result<Payload<'_>, Error>> {
         if self.done {
             return None;
@@ -438,53 +388,6 @@ impl<'a, 'm, Side: SideData> MessageHandler<'a, 'm, Side> {
     /// The I/O state of the connection after processing the last message.
     pub fn state(self) -> IoState {
         IoState::new(self.iter.recv)
-    }
-}
-
-impl<'a, 'm> MessageHandler<'a, 'm, ServerSide> {
-    /// Yields the next payload application data received from the client.
-    ///
-    /// Early data is only received during the handshake, from clients resuming an earlier
-    /// session, and only if the connection was configured with a non-zero
-    /// [`ServerConfig::max_early_data_size`][crate::ServerConfig::max_early_data_size].
-    ///
-    /// **Beware** that early data is subject to replay by an attacker; see [RFC 8446
-    /// appendix E.5][] for more detail.
-    ///
-    /// Call this until it returns `None` before processing regular application data with
-    /// [`next_payload()`][MessageHandler::next_payload] or
-    /// [`handle_all()`][MessageHandler::handle_all]: early data encountered by those
-    /// methods is dropped.
-    ///
-    /// `None` means no early data is currently available: the early data phase may have
-    /// ended, or processing may require further input.
-    ///
-    /// If this yields an error, stop calling it: the same error will also be reported by
-    /// [`next_payload()`][MessageHandler::next_payload] and
-    /// [`handle_all()`][MessageHandler::handle_all], so it can be ignored here.
-    ///
-    /// [RFC 8446 appendix E.5]: https://www.rfc-editor.org/info/rfc8446#appendix-E.5
-    pub fn next_early_data(&mut self) -> Option<Result<Payload<'_>, Error>> {
-        if self.done {
-            return None;
-        }
-
-        if let Ok(state) = &self.iter.state {
-            if state.is_traffic() {
-                return None; // early data phase has ended
-            }
-        }
-
-        // Not marking the handler as done: traffic data may still follow in the input buffer.
-        let result = self.iter.next(true)?;
-        let payload = match result {
-            Ok(payload) => payload,
-            Err(err) => return Some(Err(err)),
-        };
-
-        Some(Ok(
-            payload.reborrow(&Delocator::new(self.iter.input.slice_mut()))
-        ))
     }
 }
 

@@ -87,13 +87,13 @@ pub struct ServerConfig {
     /// the default.
     ///
     /// rustls enforces an arbitrary minimum of 32 bytes for this field.
-    /// Out of range values are reported as errors from [Connection::new].
+    /// Out of range values are reported as errors from [`Accepted::choose_config()`].
     ///
     /// Setting this value to a little less than the TCP MSS may improve latency
     /// for stream-y workloads.
     ///
     /// [TLS maximum]: https://www.rfc-editor.org/info/rfc9846#section-5.1
-    /// [Connection::new]: crate::Connection::new
+    /// [`Accepted::choose_config()`]: super::Accepted::choose_config()
     pub max_fragment_size: Option<usize>,
 
     /// How to store client sessions.
@@ -147,11 +147,8 @@ pub struct ServerConfig {
     /// this config.  Specify 0 to disable early data.  The
     /// default is 0.
     ///
-    /// Read the early data via
-    /// [`MessageHandler::next_early_data()`][crate::conn::MessageHandler::next_early_data()]
-    /// when using [`Connection`][crate::conn::Connection], or as
-    /// [`ServerHandshake::EarlyData`][super::ServerHandshake::EarlyData] when using
-    /// [`ServerHandshake`][super::ServerHandshake].
+    /// The early data is received as
+    /// [`ServerHandshake::EarlyData`][super::ServerHandshake::EarlyData].
     ///
     /// The units for this are _both_ plaintext bytes, _and_ ciphertext
     /// bytes, depending on whether the server accepts a client's early_data
