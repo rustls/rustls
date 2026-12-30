@@ -774,7 +774,8 @@ fn test_client_stream_write(stream_kind: StreamKind) {
                 assert_eq!(&pipe.received, data);
             }
             StreamKind::Owned => {
-                let mut stream = StreamOwned::new(client, pipe, buf.client_output);
+                let mut stream =
+                    StreamOwned::new(client, pipe, VecInput::default(), buf.client_output);
                 assert_eq!(stream.write(data).unwrap(), 5);
                 let (_, pipe) = stream.into_parts();
                 assert_eq!(&pipe.received, data);
@@ -807,7 +808,7 @@ fn test_server_stream_write(stream_kind: StreamKind) {
                 assert_eq!(&pipe.received, data);
             }
             StreamKind::Owned => {
-                let mut stream = StreamOwned::new(server, pipe, server_output);
+                let mut stream = StreamOwned::new(server, pipe, VecInput::default(), server_output);
                 assert_eq!(stream.write(data).unwrap(), 5);
                 let (_, pipe) = stream.into_parts();
                 assert_eq!(&pipe.received, data);
@@ -876,7 +877,12 @@ fn test_client_stream_read(stream_kind: StreamKind, read_kind: ReadKind) {
                     &mut client,
                     &mut pipe,
                 )),
-                StreamKind::Owned => Box::new(StreamOwned::new(client, pipe, buf.client_output)),
+                StreamKind::Owned => Box::new(StreamOwned::new(
+                    client,
+                    pipe,
+                    VecInput::default(),
+                    buf.client_output,
+                )),
             };
 
             test_stream_read(read_kind, stream, data)
@@ -909,7 +915,12 @@ fn test_server_stream_read(stream_kind: StreamKind, read_kind: ReadKind) {
                     &mut server,
                     &mut pipe,
                 )),
-                StreamKind::Owned => Box::new(StreamOwned::new(server, pipe, buf.server_output)),
+                StreamKind::Owned => Box::new(StreamOwned::new(
+                    server,
+                    pipe,
+                    VecInput::default(),
+                    buf.server_output,
+                )),
             };
 
             test_stream_read(read_kind, stream, data)
@@ -1172,7 +1183,12 @@ fn test_client_stream_read_after_renegotiation_refusal(
             &mut client,
             &mut pipe,
         )),
-        StreamKind::Owned => Box::new(StreamOwned::new(client, pipe, buf.client_output)),
+        StreamKind::Owned => Box::new(StreamOwned::new(
+            client,
+            pipe,
+            VecInput::default(),
+            buf.client_output,
+        )),
     };
 
     test_stream_read(read_kind, stream, data)
@@ -1653,7 +1669,7 @@ fn client_streamowned_handshake_error() {
     let mut server_input = VecInput::default();
 
     let pipe = OtherSession::new_fails(&mut server_input, &mut server_output, &mut server);
-    let mut client_stream = StreamOwned::new(client, pipe, buf.client_output);
+    let mut client_stream = StreamOwned::new(client, pipe, VecInput::default(), buf.client_output);
     let rc = client_stream.write(b"hello");
     assert!(rc.is_err());
     assert_eq!(
@@ -1707,7 +1723,7 @@ fn server_streamowned_handshake_error() {
     let mut client_input = VecInput::default();
 
     let pipe = OtherSession::new_fails(&mut client_input, &mut buf.client_output, &mut client);
-    let mut server_stream = StreamOwned::new(server, pipe, Vec::new());
+    let mut server_stream = StreamOwned::new(server, pipe, VecInput::default(), Vec::new());
     let mut bytes = [0u8; 5];
     let rc = server_stream.read(&mut bytes);
     assert!(rc.is_err());
