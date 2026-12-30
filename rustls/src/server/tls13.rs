@@ -8,14 +8,14 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use super::config::ServerConfig;
-use super::hs::{ApplicationState, VerifyClientIdentity};
+use super::hs::ApplicationState;
 use super::{CommonServerSessionValue, ServerSessionKey, ServerSessionValue};
 use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
 use crate::conn::{
     ConnectionRandoms, DataKind, Input, Next, State, TrafficState, TrafficTemperCounters,
-    VerifySidePeerIdentity, peer_states,
+    VerifySidePeerIdentity, VerifyState, peer_states,
 };
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::NamedGroup;
@@ -32,7 +32,7 @@ use crate::msgs::{
     SizedPayload,
 };
 use crate::server::ServerSide;
-use crate::suites::PartiallyExtractedSecrets;
+use crate::suites::{PartiallyExtractedSecrets, Suite};
 use crate::sync::Arc;
 use crate::tls13::key_schedule::{
     KeyScheduleResumption, KeyScheduleTrafficReceive, KeyScheduleTrafficSend,
@@ -156,7 +156,7 @@ mod client_hello {
             verified: VerifiedIdentity<'static>,
             output: &mut dyn Output<'_>,
         ) -> Result<Next<ServerSide>, Error> {
-            state.continue_with(verified, output)
+            state.handle_verified(verified, output)
         }
     }
 
@@ -1257,15 +1257,25 @@ impl State<ServerSide> for ExpectCertificate {
 }
 
 // --- Verify the client's identity
-pub(crate) struct AwaitClientIdentityVerification {
+/// The client's identity must be verified.
+pub struct AwaitClientIdentityVerification {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     peer_identity: Identity<'static>,
 }
 
 impl AwaitClientIdentityVerification {
-    pub(super) fn suite(&self) -> &'static Tls13CipherSuite {
-        self.hs.suite
+    fn handle_verified(
+        self,
+        peer_identity: VerifiedIdentity<'static>,
+        _output: &mut dyn Output<'_>,
+    ) -> Result<Next<ServerSide>, Error> {
+        Ok(ExpectCertificateVerify {
+            hs: self.hs,
+            key_schedule: self.key_schedule,
+            peer_identity,
+        }
+        .into())
     }
 }
 
@@ -1286,23 +1296,22 @@ impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
 
     fn continue_with(
         self,
-        peer_identity: VerifiedIdentity<'static>,
-        _output: &mut dyn Output<'_>,
+        verified: VerifiedIdentity<'static>,
+        output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
-        Ok(ExpectCertificateVerify {
-            hs: self.hs,
-            key_schedule: self.key_schedule,
-            peer_identity,
-        }
-        .into())
+        // Dispatch via the handler, to maintain static unreachability of `handle_verified()`.
+        self.hs
+            .suite
+            .server_handler()
+            .continue_with(self, verified, output)
     }
 }
 
 impl From<AwaitClientIdentityVerification> for Next<ServerSide> {
     fn from(value: AwaitClientIdentityVerification) -> Self {
-        Self::Application(ApplicationState::VerifyClientIdentity(
-            VerifyClientIdentity::Tls13(value),
-        ))
+        Self::Application(ApplicationState::VerifyClientIdentity(VerifyState::Tls13(
+            value,
+        )))
     }
 }
 

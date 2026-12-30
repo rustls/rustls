@@ -4,6 +4,7 @@ use core::fmt;
 use pki_types::{DnsName, FipsStatus};
 
 use super::config::{ClientHello, ServerConfig};
+use super::{tls12, tls13};
 use crate::common_state::{Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
@@ -14,9 +15,7 @@ use crate::crypto::cipher::OutboundPlain;
 use crate::error::{ApiMisuse, Error};
 use crate::msgs::ServerExtensionsInput;
 use crate::quic::ServerHandshake as QuicServerHandshake;
-use crate::server::hs::{
-    ApplicationState, ChooseConfig, PeerState, ReadClientHello, VerifyClientIdentity,
-};
+use crate::server::hs::{ApplicationState, ChooseConfig, PeerState, ReadClientHello};
 use crate::sync::Arc;
 use crate::tracing::trace;
 use crate::verify::ClientIdentity;
@@ -249,6 +248,9 @@ impl SideData for ServerSide {
     type Handshake = ServerHandshake;
     type QuicHandshake = QuicServerHandshake;
 
+    type Tls12VerifyState = tls12::AwaitClientIdentityVerification;
+    type Tls13VerifyState = tls13::AwaitClientIdentityVerification;
+
     type PeerIdentity<'a> = ClientIdentity<'static, 'a>;
 }
 
@@ -265,7 +267,6 @@ impl SideOutput for ServerSide {
 impl crate::conn::private::Side for ServerSide {
     type PeerState = PeerState;
     type ApplicationState = ApplicationState;
-    type VerifyState = VerifyClientIdentity;
 }
 
 impl fmt::Debug for ServerSide {

@@ -3,13 +3,14 @@ use alloc::vec::Vec;
 use pki_types::ServerName;
 
 use super::config::ClientConfig;
-use super::hs::{ClientHelloInput, PeerState, VerifyServerIdentity};
+use super::hs::{ClientHelloInput, PeerState};
+use super::{tls12, tls13};
 use crate::client::EchStatus;
 use crate::common_state::{EarlyDataEvent, Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
     ClientNext, CompletedHandshake, Context, DataKind, Handshaking, NeedsInput, Next, Processed,
-    SendPath, SideData, Tcp, Transport, VerifyPeerIdentity,
+    SendPath, SideData, Tcp, Transport, VerifyPeerIdentity, VerifyState,
 };
 #[cfg(doc)]
 use crate::crypto;
@@ -288,6 +289,9 @@ impl SideData for ClientSide {
     type Handshake = ClientHandshake;
     type QuicHandshake = quic::ClientHandshake;
 
+    type Tls12VerifyState = tls12::AwaitServerIdentityVerification;
+    type Tls13VerifyState = tls13::AwaitServerIdentityVerification;
+
     type PeerIdentity<'a> = ServerIdentity<'static, 'a>;
 }
 
@@ -323,8 +327,7 @@ impl SideOutput for ClientSide {
 
 impl crate::conn::private::Side for ClientSide {
     type PeerState = PeerState;
-    type ApplicationState = VerifyServerIdentity;
-    type VerifyState = VerifyServerIdentity;
+    type ApplicationState = VerifyState<Self>;
 }
 
 #[derive(Debug)]

@@ -11,7 +11,7 @@ use super::config::{CipherSuiteSelector, OfferedKxGroup, VersionSuiteSelector};
 use super::{AlpnPolicy, ClientHello, ServerConfig, tls12, tls13};
 use crate::SupportedCipherSuite;
 use crate::common_state::{Event, Output, OutputEvent, Protocol};
-use crate::conn::{ConnectionRandoms, Input, Next, StateMachine, VerifySidePeerIdentity};
+use crate::conn::{ConnectionRandoms, Input, Next, StateMachine, VerifyState};
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::{KeyExchangeAlgorithm, NamedGroup, SupportedKxGroup};
 use crate::crypto::{CipherSuite, CryptoProvider, SelectedCredential, SignatureScheme};
@@ -31,7 +31,7 @@ use crate::sync::Arc;
 use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
 use crate::tracing::{debug, trace};
-use crate::verify::{ClientIdentity, VerifiedIdentity};
+use crate::verify::VerifiedIdentity;
 
 /// Handshake states that need input from the client.
 pub(crate) enum PeerState {
@@ -73,46 +73,7 @@ pub(crate) enum ApplicationState {
     ChooseConfig(ChooseConfig),
 
     /// Verifying the client's present certificate chain.
-    VerifyClientIdentity(VerifyClientIdentity),
-}
-
-/// Awaiting verification of the client's identity by the application.
-pub(crate) enum VerifyClientIdentity {
-    Tls12(tls12::AwaitClientIdentityVerification),
-    Tls13(tls13::AwaitClientIdentityVerification),
-}
-
-impl VerifySidePeerIdentity<ServerSide> for VerifyClientIdentity {
-    fn presented_identity(&self) -> Result<ClientIdentity<'static, '_>, Error> {
-        match self {
-            Self::Tls12(st) => st.presented_identity(),
-            Self::Tls13(st) => st.presented_identity(),
-        }
-    }
-
-    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error> {
-        match self {
-            Self::Tls12(st) => st.verify_with_config(),
-            Self::Tls13(st) => st.verify_with_config(),
-        }
-    }
-
-    fn continue_with(
-        self,
-        verified: VerifiedIdentity<'static>,
-        output: &mut dyn Output<'_>,
-    ) -> Result<Next<ServerSide>, Error> {
-        match self {
-            Self::Tls12(st) => st
-                .suite()
-                .server_handler()
-                .continue_with(st, verified, output),
-            Self::Tls13(st) => st
-                .suite()
-                .server_handler()
-                .continue_with(st, verified, output),
-        }
-    }
+    VerifyClientIdentity(VerifyState<ServerSide>),
 }
 
 pub(super) struct Tls12Extensions {

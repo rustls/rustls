@@ -8,8 +8,7 @@ use subtle::ConstantTimeEq;
 use super::config::{ClientConfig, ClientSessionKey, ClientSessionStore};
 use super::ech::EchStatus;
 use super::hs::{
-    ClientHandler, ClientHelloInput, ClientSessionValue, ExpectServerHello, VerifyServerIdentity,
-    process_alpn_protocol,
+    ClientHandler, ClientHelloInput, ClientSessionValue, ExpectServerHello, process_alpn_protocol,
 };
 use super::{
     ClientAuthDetails, ClientHelloDetails, ClientSide, Retrieved, ServerCertDetails,
@@ -23,7 +22,7 @@ use crate::common_state::{
 use crate::conn::kernel::KernelState;
 use crate::conn::{
     ConnectionRandoms, DataKind, Input, Next, State, TrafficState, TrafficTemperCounters,
-    VerifySidePeerIdentity, peer_states,
+    VerifySidePeerIdentity, VerifyState, peer_states,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::hash::Hash;
@@ -48,7 +47,7 @@ use crate::msgs::{
     ServerHelloPayload, SizedPayload,
 };
 use crate::sealed::Sealed;
-use crate::suites::{ConnectionTrafficSecrets, PartiallyExtractedSecrets};
+use crate::suites::{ConnectionTrafficSecrets, PartiallyExtractedSecrets, Suite};
 use crate::sync::Arc;
 use crate::tls13::key_schedule::{
     ClientHandshakeSecrets, ClientTrafficSecrets, EarlyTrafficEncrypter, KeyScheduleEarlyClient,
@@ -327,7 +326,7 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
         verified: VerifiedIdentity<'static>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
-        state.continue_with(verified, output)
+        state.handle_verified(verified, output)
     }
 }
 
@@ -1268,8 +1267,8 @@ impl State<ClientSide> for ExpectCertificateVerify {
     }
 }
 
-// --- Verify the server's identity
-pub(crate) struct AwaitServerIdentityVerification {
+/// The server's identity must be verified.
+pub struct AwaitServerIdentityVerification {
     hs: HandshakeState,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     ocsp_response: Vec<u8>,
@@ -1281,29 +1280,7 @@ pub(crate) struct AwaitServerIdentityVerification {
 }
 
 impl AwaitServerIdentityVerification {
-    pub(super) fn suite(&self) -> Tls13ProtocolSuite {
-        self.hs.suite
-    }
-}
-
-impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
-    fn presented_identity(&self) -> Result<ServerIdentity<'static, '_>, Error> {
-        Ok(ServerIdentity {
-            identity: &self.peer_identity,
-            server_name: &self.hs.session_key.server_name,
-            ocsp_response: &self.ocsp_response,
-            now: self.hs.config.current_time()?,
-        })
-    }
-
-    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error> {
-        self.hs
-            .config
-            .verifier()
-            .verify_identity(&self.presented_identity()?)
-    }
-
-    fn continue_with(
+    fn handle_verified(
         self,
         peer_identity: VerifiedIdentity<'static>,
         _output: &mut dyn Output<'_>,
@@ -1337,9 +1314,40 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
     }
 }
 
+impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
+    fn presented_identity(&self) -> Result<ServerIdentity<'static, '_>, Error> {
+        Ok(ServerIdentity {
+            identity: &self.peer_identity,
+            server_name: &self.hs.session_key.server_name,
+            ocsp_response: &self.ocsp_response,
+            now: self.hs.config.current_time()?,
+        })
+    }
+
+    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error> {
+        self.hs
+            .config
+            .verifier()
+            .verify_identity(&self.presented_identity()?)
+    }
+
+    fn continue_with(
+        self,
+        verified: VerifiedIdentity<'static>,
+        output: &mut dyn Output<'_>,
+    ) -> Result<Next<ClientSide>, Error> {
+        // Dispatch via the handler, to maintain static unreachability of `handle_verified()`.
+        self.hs
+            .suite
+            .suite()
+            .client_handler()
+            .continue_with(self, verified, output)
+    }
+}
+
 impl From<AwaitServerIdentityVerification> for Next<ClientSide> {
     fn from(value: AwaitServerIdentityVerification) -> Self {
-        Self::Application(VerifyServerIdentity::Tls13(value))
+        Self::Application(VerifyState::Tls13(value))
     }
 }
 

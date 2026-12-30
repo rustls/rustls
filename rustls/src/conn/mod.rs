@@ -22,7 +22,9 @@ use crate::tls13::key_schedule::KeyScheduleTrafficSend;
 pub mod kernel;
 
 mod handshake;
-pub(crate) use handshake::{ClientNext, Context, Processed, ServerNext, peer_states, sealed};
+pub(crate) use handshake::{
+    ClientNext, Context, Processed, ServerNext, VerifyState, peer_states, sealed,
+};
 pub use handshake::{CompletedHandshake, Handshaking, Tcp, Transport, VerifyPeerIdentity};
 
 mod receive;
@@ -580,6 +582,11 @@ pub trait SideData: SideOutput + fmt::Debug + private::Side + Sized + 'static {
     /// Type representing an in-progress QUIC handshake.
     type QuicHandshake: From<Handshaking<Next<Self>, Self, Quic>>;
 
+    /// State of a TLS1.2 handshake that needs the peer's identity to be verified.
+    type Tls12VerifyState: VerifySidePeerIdentity<Self>;
+    /// State of a TLS1.3 handshake that needs the peer's identity to be verified.
+    type Tls13VerifyState: VerifySidePeerIdentity<Self>;
+
     /// Type representing the peer's identity.
     type PeerIdentity<'a>;
 }
@@ -592,10 +599,6 @@ pub(crate) mod private {
         type PeerState: StateMachine<Output = Next<Self>>;
         /// Handshake states that need input from the application.
         type ApplicationState;
-        /// Handshake states that need the peer's identity to be verified.
-        type VerifyState: VerifySidePeerIdentity<Self>
-        where
-            Self: SideData;
     }
 
     pub(crate) trait SideOutput {

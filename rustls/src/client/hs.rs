@@ -16,7 +16,7 @@ use super::{
 use crate::check::inappropriate_handshake_message;
 use crate::client::config::AlpnPolicy;
 use crate::common_state::{EarlyDataEvent, Event, Output, OutputEvent, Protocol};
-use crate::conn::{Input, Next, StateMachine, VerifySidePeerIdentity};
+use crate::conn::{Input, Next, StateMachine};
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::kx::KeyExchangeAlgorithm;
 use crate::crypto::{CipherSuite, CryptoProvider, rand};
@@ -39,7 +39,7 @@ use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::KeyScheduleEarlyClient;
 use crate::tracing::{debug, trace};
-use crate::verify::{ServerIdentity, VerifiedIdentity};
+use crate::verify::VerifiedIdentity;
 use crate::{ClientConfig, bs_debug};
 
 /// Handshake states that need input from the server.
@@ -80,46 +80,6 @@ impl StateMachine for PeerState {
             st.suite()
                 .client_handler()
                 .handle_decrypt_error(st);
-        }
-    }
-}
-
-/// Awaiting verification of the server's identity by the application.
-pub(crate) enum VerifyServerIdentity {
-    Tls12(tls12::AwaitServerIdentityVerification),
-    Tls13(tls13::AwaitServerIdentityVerification),
-}
-
-impl VerifySidePeerIdentity<ClientSide> for VerifyServerIdentity {
-    fn presented_identity(&self) -> Result<ServerIdentity<'static, '_>, Error> {
-        match self {
-            Self::Tls12(st) => st.presented_identity(),
-            Self::Tls13(st) => st.presented_identity(),
-        }
-    }
-
-    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error> {
-        match self {
-            Self::Tls12(st) => st.verify_with_config(),
-            Self::Tls13(st) => st.verify_with_config(),
-        }
-    }
-
-    fn continue_with(
-        self,
-        verified: VerifiedIdentity<'static>,
-        output: &mut dyn Output<'_>,
-    ) -> Result<Next<ClientSide>, Error> {
-        match self {
-            Self::Tls12(st) => st
-                .suite()
-                .client_handler()
-                .continue_with(st, verified, output),
-            Self::Tls13(st) => st
-                .suite()
-                .suite()
-                .client_handler()
-                .continue_with(st, verified, output),
         }
     }
 }

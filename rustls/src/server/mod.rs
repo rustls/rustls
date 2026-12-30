@@ -36,11 +36,13 @@ mod hs;
 pub use hs::ChooseConfig;
 pub(crate) use hs::{ApplicationState, PeerState, ServerHandler};
 
-pub(crate) mod tls12;
+/// States of TLS1.2 server handshakes.
+pub mod tls12;
 pub(crate) use tls12::TLS12_HANDLER;
 use tls12::Tls12ServerSessionValue;
 
-pub(crate) mod tls13;
+/// States of TLS1.3 server handshakes.
+pub mod tls13;
 pub(crate) use tls13::TLS13_HANDLER;
 use tls13::Tls13ServerSessionValue;
 

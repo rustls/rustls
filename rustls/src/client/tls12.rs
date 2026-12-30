@@ -9,7 +9,6 @@ pub(crate) use server_hello::TLS12_HANDLER;
 use subtle::ConstantTimeEq;
 
 use super::config::{ClientConfig, ClientSessionKey};
-use super::hs::VerifyServerIdentity;
 use super::{ClientAuthDetails, ClientSide, ServerCertDetails, Tls12Session};
 use crate::ConnectionTrafficSecrets;
 use crate::check::{inappropriate_handshake_message, inappropriate_message};
@@ -17,7 +16,7 @@ use crate::common_state::{HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
 use crate::conn::{
     ConnectionRandoms, DataKind, Encrypter, Input, Next, State, TrafficState,
-    VerifySidePeerIdentity, peer_states,
+    VerifySidePeerIdentity, VerifyState, peer_states,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload, RecordDecrypter, RecordEncrypter};
 use crate::crypto::kx::KeyExchangeAlgorithm;
@@ -259,7 +258,7 @@ mod server_hello {
             verified: VerifiedIdentity<'static>,
             output: &mut dyn Output<'_>,
         ) -> Result<Next<ClientSide>, Error> {
-            state.continue_with(verified, output)
+            state.handle_verified(verified, output)
         }
 
         fn handle_decrypt_error(&self, state: &mut PeerState) {
@@ -755,8 +754,8 @@ impl State<ClientSide> for ExpectServerDone {
     }
 }
 
-// --- Verify the server's identity
-pub(crate) struct AwaitServerIdentityVerification {
+/// The server's identity must be verified.
+pub struct AwaitServerIdentityVerification {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
     ocsp_response: Vec<u8>,
@@ -768,29 +767,7 @@ pub(crate) struct AwaitServerIdentityVerification {
 }
 
 impl AwaitServerIdentityVerification {
-    pub(super) fn suite(&self) -> &'static Tls12CipherSuite {
-        self.hs.suite
-    }
-}
-
-impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
-    fn presented_identity(&self) -> Result<ServerIdentity<'static, '_>, Error> {
-        Ok(ServerIdentity {
-            identity: &self.peer_identity,
-            server_name: &self.hs.session_key.server_name,
-            ocsp_response: &self.ocsp_response,
-            now: self.hs.config.current_time()?,
-        })
-    }
-
-    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error> {
-        self.hs
-            .config
-            .verifier()
-            .verify_identity(&self.presented_identity()?)
-    }
-
-    fn continue_with(
+    fn handle_verified(
         mut self,
         peer_identity: VerifiedIdentity<'static>,
         output: &mut dyn Output<'_>,
@@ -957,9 +934,39 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
     }
 }
 
+impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
+    fn presented_identity(&self) -> Result<ServerIdentity<'static, '_>, Error> {
+        Ok(ServerIdentity {
+            identity: &self.peer_identity,
+            server_name: &self.hs.session_key.server_name,
+            ocsp_response: &self.ocsp_response,
+            now: self.hs.config.current_time()?,
+        })
+    }
+
+    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error> {
+        self.hs
+            .config
+            .verifier()
+            .verify_identity(&self.presented_identity()?)
+    }
+
+    fn continue_with(
+        self,
+        verified: VerifiedIdentity<'static>,
+        output: &mut dyn Output<'_>,
+    ) -> Result<Next<ClientSide>, Error> {
+        // Dispatch via the handler, to maintain static unreachability of `handle_verified()`.
+        self.hs
+            .suite
+            .client_handler()
+            .continue_with(self, verified, output)
+    }
+}
+
 impl From<AwaitServerIdentityVerification> for Next<ClientSide> {
     fn from(value: AwaitServerIdentityVerification) -> Self {
-        Self::Application(VerifyServerIdentity::Tls12(value))
+        Self::Application(VerifyState::Tls12(value))
     }
 }
 
