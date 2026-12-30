@@ -32,8 +32,8 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, SubjectPublicKeyInfoDer};
 use rustls::server::ServerConfig;
 use rustls::{
-    ClientSide, Connection, DistinguishedName, HandshakeKind, IoState, RootCertStore, ServerSide,
-    SideData, Tcp, TlsInputBuffer, VecInput,
+    ClientSide, DistinguishedName, HandshakeKind, RootCertStore, ServerSide, TlsInputBuffer,
+    VecInput,
 };
 use rustls_aws_lc_rs::{
     ECDSA_P256_SHA256, ECDSA_P256_SHA384, ECDSA_P256_SHA512, ECDSA_P384_SHA256, ECDSA_P384_SHA384,
@@ -44,6 +44,7 @@ use rustls_aws_lc_rs::{
     RSA_PSS_2048_8192_SHA256_LEGACY_KEY, RSA_PSS_2048_8192_SHA384_LEGACY_KEY,
     RSA_PSS_2048_8192_SHA512_LEGACY_KEY, hpke, kx_group,
 };
+use rustls_test::{ClientConnectionBuilderExt, LazyConnection, LazyIoState, LazySide};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, fmt};
@@ -117,12 +118,12 @@ pub fn main() {
                 let mut output = Vec::new();
                 let sess = config
                     .connect(server_name)
-                    .build(&mut output)
+                    .build_lazy(&mut output)
                     .unwrap();
                 exec(&opts, sess, output, &key_log, &choice, i);
             }
             SideConfig::Server(config) => {
-                let sess = Connection::new(config.clone()).unwrap();
+                let sess = LazyConnection::new(config.clone()).unwrap();
                 exec(&opts, sess, Vec::new(), &key_log, &choice, i);
             }
         }
@@ -152,7 +153,7 @@ pub fn main() {
 
 fn exec(
     opts: &Options,
-    mut sess: Connection<impl SideData, Tcp>,
+    mut sess: LazyConnection<impl LazySide>,
     mut output: Vec<u8>,
     key_log: &KeyLogMemo,
     choice: &CredentialChoice,
@@ -478,13 +479,13 @@ enum SideConfig {
     Server(Arc<ServerConfig>),
 }
 
-fn client(conn: &mut dyn Any) -> &mut Connection<ClientSide, Tcp> {
-    conn.downcast_mut::<Connection<ClientSide, Tcp>>()
+fn client(conn: &mut dyn Any) -> &mut LazyConnection<ClientSide> {
+    conn.downcast_mut::<LazyConnection<ClientSide>>()
         .unwrap()
 }
 
-fn server(conn: &mut dyn Any) -> &mut Connection<ServerSide, Tcp> {
-    conn.downcast_mut::<Connection<ServerSide, Tcp>>()
+fn server(conn: &mut dyn Any) -> &mut LazyConnection<ServerSide> {
+    conn.downcast_mut::<LazyConnection<ServerSide>>()
         .unwrap()
 }
 
@@ -493,7 +494,7 @@ fn server(conn: &mut dyn Any) -> &mut Connection<ServerSide, Tcp> {
 ///
 /// Queued plaintext is sent by `after_read()` once the handshake completes.
 fn write_or_queue(
-    sess: &mut Connection<impl SideData, Tcp>,
+    sess: &mut LazyConnection<impl LazySide>,
     plaintext: &[u8],
     pending: &mut Vec<u8>,
     output: &mut Vec<u8>,
@@ -517,10 +518,10 @@ fn read_n_bytes(
     input: &mut VecInput,
     output: &mut Vec<u8>,
     pending: &mut Vec<u8>,
-    sess: &mut Connection<impl SideData, Tcp>,
+    sess: &mut LazyConnection<impl LazySide>,
     conn: &mut net::TcpStream,
     n: usize,
-) -> Option<IoState> {
+) -> Option<LazyIoState> {
     let mut bytes = [0u8; MAX_MESSAGE_SIZE];
     match conn.read(&mut bytes[..n]) {
         Ok(count) => {
@@ -542,9 +543,9 @@ fn read_all_bytes(
     input: &mut VecInput,
     output: &mut Vec<u8>,
     pending: &mut Vec<u8>,
-    sess: &mut Connection<impl SideData, Tcp>,
+    sess: &mut LazyConnection<impl LazySide>,
     conn: &mut net::TcpStream,
-) -> Option<IoState> {
+) -> Option<LazyIoState> {
     match input.read(conn) {
         Ok(_) => {}
         Err(err) if err.kind() == io::ErrorKind::ConnectionReset => {}
@@ -560,9 +561,9 @@ fn after_read(
     input: &mut VecInput,
     output: &mut Vec<u8>,
     pending: &mut Vec<u8>,
-    sess: &mut Connection<impl SideData, Tcp>,
+    sess: &mut LazyConnection<impl LazySide>,
     conn: &mut net::TcpStream,
-) -> Option<IoState> {
+) -> Option<LazyIoState> {
     let mut early_data = Vec::new();
     let result = if opts.side == Side::Server && opts.enable_early_data {
         let mut handler = server(sess).read_tls(input, output);

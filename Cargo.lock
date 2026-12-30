@@ -278,6 +278,7 @@ dependencies = [
  "nix",
  "rustls 0.24.0-dev.4",
  "rustls-aws-lc-rs",
+ "rustls-test",
  "rustls-webpki 0.104.0-alpha.9",
  "tracing-subscriber",
 ]
