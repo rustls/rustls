@@ -1,15 +1,16 @@
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use pki_types::ServerName;
 
 use super::config::ClientConfig;
-use super::hs::{ClientHelloInput, ClientState};
+use super::hs::{ClientHelloInput, PeerState};
 use crate::client::EchStatus;
 use crate::common_state::{EarlyDataEvent, Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
-    ClientNext, CompletedHandshake, Context, DataKind, Handshaking, NeedsInput, Processed,
-    SendPath, SideData, Tcp, Transport, VerifyPeerIdentity,
+    ClientNext, CompletedHandshake, Context, DataKind, Handshaking, NeedsInput, Next, Processed,
+    SendPath, SideData, Tcp, Transport, VerifyPeerIdentity, VerifySidePeerIdentity,
 };
 #[cfg(doc)]
 use crate::crypto;
@@ -141,8 +142,8 @@ impl TryFrom<Processed<ClientSide, Tcp>> for ClientHandshake {
     }
 }
 
-impl From<Handshaking<ClientState, ClientSide, Tcp>> for ClientHandshake {
-    fn from(handshaking: Handshaking<ClientState, ClientSide, Tcp>) -> Self {
+impl From<Handshaking<Next<ClientSide>, ClientSide, Tcp>> for ClientHandshake {
+    fn from(handshaking: Handshaking<Next<ClientSide>, ClientSide, Tcp>) -> Self {
         match ClientNext::from(handshaking) {
             ClientNext::NeedsInput(next) => Self::NeedsInput(NeedsInput(next)),
             ClientNext::VerifyServerIdentity(verify) => Self::VerifyServerIdentity(verify),
@@ -230,7 +231,7 @@ impl<'a> WriteEarlyData<'a> {
     }
 }
 
-impl<T: Transport> Handshaking<ClientState, ClientSide, T> {
+impl<T: Transport> Handshaking<PeerState, ClientSide, T> {
     fn for_client(
         config: Arc<ClientConfig>,
         name: ServerName<'static>,
@@ -322,7 +323,8 @@ impl SideOutput for ClientSide {
 }
 
 impl crate::conn::private::Side for ClientSide {
-    type State = ClientState;
+    type PeerState = PeerState;
+    type ApplicationState = Box<dyn VerifySidePeerIdentity<Self>>;
 }
 
 #[derive(Debug)]

@@ -1,8 +1,9 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::convert::Infallible;
 use core::fmt;
 use core::marker::PhantomData;
-use core::ops::Deref;
+use core::ops::{ControlFlow, Deref};
 
 use kernel::KernelConnection;
 
@@ -26,7 +27,7 @@ pub(crate) use handshake::{ClientNext, Context, Handshaking, Processed, ServerNe
 
 mod receive;
 pub(crate) use receive::{
-    DataKind, Input, JoinOutput, MessageIter, ReceivePath, TrafficTemperCounters,
+    DataKind, Input, JoinOutput, MessageIter, ReceivePath, Received, TrafficTemperCounters,
 };
 pub use receive::{SliceInput, TlsInputBuffer, VecInput};
 
@@ -286,7 +287,8 @@ impl MessageHandler<'_, '_> {
         };
 
         let payload = match result {
-            Ok(payload) => payload,
+            Ok(Received::Plaintext(payload)) => payload,
+            Ok(Received::Output(never)) => match never {},
             Err(err) => {
                 self.done = true;
                 return Some(Err(err));
@@ -325,7 +327,7 @@ impl fmt::Debug for MessageHandler<'_, '_> {
 ///
 /// This type dereferences to [`ConnectionOutputs`]. Individual outputs are `None`
 /// until they are learned during the handshake.
-pub struct NeedsInput<Side: SideData>(pub(crate) Handshaking<Side::State, Side, Tcp>);
+pub struct NeedsInput<Side: SideData>(pub(crate) Handshaking<Side::PeerState, Side, Tcp>);
 
 impl<Side: SideData> NeedsInput<Side> {
     /// Progress the handshake by receiving further data.
@@ -382,7 +384,7 @@ pub(crate) trait State<Side: SideData>: Send + Sync {
         self: Box<Self>,
         input: Input<'m>,
         output: &mut dyn Output<'m>,
-    ) -> Result<Side::State, Error>;
+    ) -> Result<Next<Side>, Error>;
 
     fn handle_decrypt_error(&mut self) {}
 }
@@ -411,7 +413,7 @@ pub(crate) trait VerifySidePeerIdentity<Side: SideData>: Send + Sync {
         self: Box<Self>,
         verified: VerifiedIdentity<'static>,
         output: &mut dyn Output<'_>,
-    ) -> Result<Side::State, Error>;
+    ) -> Result<Next<Side>, Error>;
 }
 
 /// An object of this type can export keying material.
@@ -577,9 +579,9 @@ impl<'q> Output<'_> for SideCommonOutput<'_, 'q> {
 pub trait SideData: SideOutput + fmt::Debug + private::Side + Sized + 'static {
     /// Type representing an in-progress TCP handshake.
     type Handshake: TryFrom<Processed<Self, Tcp>, Error = Error>
-        + From<Handshaking<Self::State, Self, Tcp>>;
+        + From<Handshaking<Next<Self>, Self, Tcp>>;
     /// Type representing an in-progress QUIC handshake.
-    type QuicHandshake: From<Handshaking<Self::State, Self, Quic>>;
+    type QuicHandshake: From<Handshaking<Next<Self>, Self, Quic>>;
 
     /// Type representing the peer's identity.
     type PeerIdentity<'a>;
@@ -588,9 +590,11 @@ pub trait SideData: SideOutput + fmt::Debug + private::Side + Sized + 'static {
 pub(crate) mod private {
     use super::*;
 
-    pub(crate) trait Side: fmt::Debug {
-        /// State machine type.
-        type State: StateMachine;
+    pub(crate) trait Side: fmt::Debug + Sized {
+        /// Handshake states that need input from the peer.
+        type PeerState: StateMachine<Output = Next<Self>>;
+        /// Handshake states that need input from the application.
+        type ApplicationState;
     }
 
     pub(crate) trait SideOutput {
@@ -600,26 +604,51 @@ pub(crate) mod private {
 
 use private::SideOutput;
 
+/// What is needed to progress after handling a handshake message.
+pub(crate) enum Next<Side: private::Side> {
+    /// The handshake needs input from the application.
+    Application(Side::ApplicationState),
+    /// The handshake needs input from the peer.
+    Peer(Side::PeerState),
+    /// The handshake is complete.
+    Traffic(Box<dyn TrafficState>),
+}
+
+impl<Side: private::Side> Next<Side> {
+    /// Continues with states that need input from the peer.
+    pub(crate) fn into_control_flow(self) -> ControlFlow<Self, Side::PeerState> {
+        match self {
+            Self::Peer(state) => ControlFlow::Continue(state),
+            next => ControlFlow::Break(next),
+        }
+    }
+}
+
+/// States that progress by processing messages from the peer.
 pub(crate) trait StateMachine: Sized {
+    /// What this yields once it no longer needs messages from the peer.
+    type Output;
+
     /// Advance the state machine using `input` and emitting data to `output`.
-    fn handle<'m>(self, input: Input<'m>, output: &mut dyn Output<'m>) -> Result<Self, Error>;
+    fn handle<'m>(
+        self,
+        input: Input<'m>,
+        output: &mut dyn Output<'m>,
+    ) -> Result<ControlFlow<Self::Output, Self>, Error>;
 
-    /// Return true if the current state requires input to be provided via `handle()`.
-    fn wants_input(&self) -> bool;
-
-    fn handle_decrypt_error(&mut self);
+    fn handle_decrypt_error(&mut self) {}
 }
 
 impl StateMachine for Box<dyn TrafficState> {
-    fn handle<'m>(self, input: Input<'m>, output: &mut dyn Output<'m>) -> Result<Self, Error> {
-        TrafficState::handle(self, input, output)
-    }
+    type Output = Infallible;
 
-    fn wants_input(&self) -> bool {
-        true
+    fn handle<'m>(
+        self,
+        input: Input<'m>,
+        output: &mut dyn Output<'m>,
+    ) -> Result<ControlFlow<Self::Output, Self>, Error> {
+        TrafficState::handle(self, input, output).map(ControlFlow::Continue)
     }
-
-    fn handle_decrypt_error(&mut self) {}
 }
 
 /// When to take action to avoid sequence space exhaustion.

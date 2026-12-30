@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
-use core::ops::Range;
+use core::ops::{ControlFlow, Range};
 use core::{fmt, mem};
 #[cfg(feature = "std")]
 use std::io::{self, Read};
@@ -31,7 +31,10 @@ pub(crate) struct MessageIter<'a, 'm, St, Send: SendOutput + 'a> {
 }
 
 impl<St: StateMachine, Send: SendOutput> MessageIter<'_, '_, St, Send> {
-    pub(crate) fn next(&mut self) -> Option<Result<UnborrowedPayload, Error>> {
+    /// Process messages until there is something to act on, or more input is needed.
+    ///
+    /// `self.state` is unusable after this yields [`Received::Output`].
+    pub(crate) fn next(&mut self) -> Option<Result<Received<St::Output>, Error>> {
         let mut st = match mem::replace(self.state, Err(Error::HandshakeNotComplete)) {
             Ok(state) => state,
             Err(e) => {
@@ -41,7 +44,7 @@ impl<St: StateMachine, Send: SendOutput> MessageIter<'_, '_, St, Send> {
         };
 
         let mut plaintext = None;
-        while st.wants_input() {
+        loop {
             let buffer = self.input.slice_mut();
             let locator = Locator::new(buffer);
             let res = self.recv.deframe(buffer);
@@ -104,12 +107,13 @@ impl<St: StateMachine, Send: SendOutput> MessageIter<'_, '_, St, Send> {
                     .receive_record(record, hs_aligned, output.tls, output.other.send)
                 {
                     Ok(Some(input)) => st.handle(input, &mut output),
-                    Ok(None) => Ok(st),
+                    Ok(None) => Ok(ControlFlow::Continue(st)),
                     Err(e) => Err(e),
                 };
 
             match result {
-                Ok(new) => st = new,
+                Ok(ControlFlow::Continue(new)) => st = new,
+                Ok(ControlFlow::Break(output)) => return Some(Ok(Received::Output(output))),
                 Err(e) => {
                     let _ = maybe_send_fatal_alert(output.other.send, &e, output.tls);
                     *self.state = Err(e.clone());
@@ -134,13 +138,21 @@ impl<St: StateMachine, Send: SendOutput> MessageIter<'_, '_, St, Send> {
 
             if let Some(DataKind::Early(payload) | DataKind::Traffic(payload)) = plaintext.take() {
                 *self.state = Ok(st);
-                return Some(Ok(payload));
+                return Some(Ok(Received::Plaintext(payload)));
             }
         }
 
         *self.state = Ok(st);
         None
     }
+}
+
+/// What [`MessageIter::next()`] yields.
+pub(crate) enum Received<T> {
+    /// The state machine no longer needs messages from the peer.
+    Output(T),
+    /// Decrypted data was received.
+    Plaintext(UnborrowedPayload),
 }
 
 pub(crate) struct ReceivePath {

@@ -6,18 +6,18 @@ use core::{fmt, mem};
 use pki_types::FipsStatus;
 
 use crate::TlsInputBuffer;
-use crate::client::{ClientSide, ClientState};
+use crate::client::ClientSide;
 pub use crate::common_state::Side;
 use crate::common_state::{ConnectionOutputs, Protocol};
 use crate::conn::{
-    Accepted, ClientNext, CompletedHandshake, Connection, Context, Handshaking, ReceivePath,
+    Accepted, ClientNext, CompletedHandshake, Connection, Context, Handshaking, Next, ReceivePath,
     ServerNext, SideData, Transport, VerifyPeerIdentity, sealed,
 };
 use crate::crypto::cipher::{AeadKey, Iv, Payload};
 use crate::crypto::tls13::{Hkdf, HkdfExpander, Label, OkmBlock};
 use crate::error::{ApiMisuse, Error, PeerMisbehaved};
 use crate::msgs::{Message, MessagePayload, ServerExtensionsInput, TransportParameters};
-use crate::server::{ServerConfig, ServerSide, ServerState};
+use crate::server::{ServerConfig, ServerSide};
 use crate::suites::SupportedCipherSuite;
 use crate::sync::Arc;
 use crate::tls13::Tls13CipherSuite;
@@ -45,8 +45,8 @@ pub enum ClientHandshake {
     Complete(CompletedHandshake<ClientSide, Quic>),
 }
 
-impl From<Handshaking<ClientState, ClientSide, Quic>> for ClientHandshake {
-    fn from(handshaking: Handshaking<ClientState, ClientSide, Quic>) -> Self {
+impl From<Handshaking<Next<ClientSide>, ClientSide, Quic>> for ClientHandshake {
+    fn from(handshaking: Handshaking<Next<ClientSide>, ClientSide, Quic>) -> Self {
         match ClientNext::from(handshaking) {
             ClientNext::NeedsInput(next) => Self::NeedsInput(NeedsInput(next)),
             ClientNext::VerifyServerIdentity(verify) => Self::VerifyServerIdentity(verify),
@@ -95,8 +95,8 @@ impl ServerHandshake {
     }
 }
 
-impl From<Handshaking<ServerState, ServerSide, Quic>> for ServerHandshake {
-    fn from(handshaking: Handshaking<ServerState, ServerSide, Quic>) -> Self {
+impl From<Handshaking<Next<ServerSide>, ServerSide, Quic>> for ServerHandshake {
+    fn from(handshaking: Handshaking<Next<ServerSide>, ServerSide, Quic>) -> Self {
         match ServerNext::from(handshaking) {
             ServerNext::NeedsInput(next) => Self::NeedsInput(NeedsInput(next)),
             ServerNext::ChooseConfig(accepted) => Self::Accepted(accepted),
@@ -146,7 +146,7 @@ impl Accepted<Quic> {
 ///
 /// This type dereferences to [`ConnectionOutputs`]. Individual outputs are `None`
 /// until they are learned during the handshake.
-pub struct NeedsInput<Side: SideData>(pub(crate) Handshaking<Side::State, Side, Quic>);
+pub struct NeedsInput<Side: SideData>(pub(crate) Handshaking<Side::PeerState, Side, Quic>);
 
 impl<Side: SideData> NeedsInput<Side> {
     /// Return the TLS-encoded transport parameters received from the peer.

@@ -3,7 +3,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::borrow::Borrow;
 use core::fmt;
-use core::ops::Deref;
+use core::ops::{ControlFlow, Deref};
 
 use pki_types::ServerName;
 
@@ -16,7 +16,7 @@ use super::{
 use crate::check::inappropriate_handshake_message;
 use crate::client::config::AlpnPolicy;
 use crate::common_state::{EarlyDataEvent, Event, Output, OutputEvent, Protocol};
-use crate::conn::{Input, State, StateMachine, TrafficState, VerifySidePeerIdentity};
+use crate::conn::{Input, Next, State, StateMachine};
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::kx::KeyExchangeAlgorithm;
 use crate::crypto::{CipherSuite, CryptoProvider, rand};
@@ -41,36 +41,30 @@ use crate::tls13::key_schedule::KeyScheduleEarlyClient;
 use crate::tracing::{debug, trace};
 use crate::{ClientConfig, bs_debug};
 
+/// Handshake states that need input from the server.
 #[expect(private_interfaces)]
-pub(crate) enum ClientState {
+pub(crate) enum PeerState {
     ServerHello(Box<ExpectServerHello>),
     ServerHelloOrHelloRetryRequest(Box<ExpectServerHelloOrHelloRetryRequest>),
-
-    /// Verifying the server's presented certificate chain.
-    VerifyServerIdentity(Box<dyn VerifySidePeerIdentity<ClientSide>>),
-
     Tls12(Box<dyn State<ClientSide>>),
     Tls13(Box<dyn State<ClientSide>>),
-
-    /// The handshake is complete.
-    Traffic(Box<dyn TrafficState>),
 }
 
-impl StateMachine for ClientState {
-    fn handle<'m>(self, input: Input<'m>, output: &mut dyn Output<'m>) -> Result<Self, Error> {
+impl StateMachine for PeerState {
+    type Output = Next<ClientSide>;
+
+    fn handle<'m>(
+        self,
+        input: Input<'m>,
+        output: &mut dyn Output<'m>,
+    ) -> Result<ControlFlow<Self::Output, Self>, Error> {
         match self {
             Self::ServerHello(e) => e.handle(input, output),
             Self::ServerHelloOrHelloRetryRequest(e) => e.handle(input, output),
-            Self::VerifyServerIdentity(_) | Self::Traffic(_) => {
-                Err(Error::Unreachable("state cannot process a message"))
-            }
             Self::Tls12(sm) => sm.handle(input, output),
             Self::Tls13(sm) => sm.handle(input, output),
         }
-    }
-
-    fn wants_input(&self) -> bool {
-        !matches!(self, Self::VerifyServerIdentity(_) | Self::Traffic(_))
+        .map(Next::into_control_flow)
     }
 
     fn handle_decrypt_error(&mut self) {
@@ -104,7 +98,7 @@ impl ExpectServerHello {
         server_hello: &ServerHelloPayload,
         input: &Input<'_>,
         output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error>
+    ) -> Result<Next<ClientSide>, Error>
     where
         CryptoProvider: Borrow<[&'static T]>,
         SupportedCipherSuite: From<&'static T>,
@@ -183,7 +177,7 @@ impl ExpectServerHello {
         self: Box<Self>,
         input: Input<'_>,
         output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         let server_hello = require_handshake_msg!(
             &input.message,
             HandshakeType::ServerHello,
@@ -256,15 +250,11 @@ struct ExpectServerHelloOrHelloRetryRequest {
 }
 
 impl ExpectServerHelloOrHelloRetryRequest {
-    fn into_expect_server_hello(self) -> ClientState {
-        ClientState::ServerHello(self.next)
-    }
-
     fn handle_hello_retry_request(
         mut self,
         input: Input<'_>,
         output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         let hrr = require_handshake_msg!(
             input.message,
             HandshakeType::HelloRetryRequest,
@@ -418,6 +408,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
             self.next.ech_state,
             self.next.ech_status,
         )
+        .map(Next::Peer)
     }
 }
 
@@ -426,14 +417,12 @@ impl ExpectServerHelloOrHelloRetryRequest {
         self,
         input: Input<'m>,
         output: &mut dyn Output<'m>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         match input.message.payload {
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::ServerHello(..)),
                 ..
-            } => self
-                .into_expect_server_hello()
-                .handle(input, output),
+            } => self.next.handle(input, output),
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::HelloRetryRequest(..)),
                 ..
@@ -540,7 +529,7 @@ impl ClientHelloInput {
         self,
         extra_exts: ClientExtensionsInput,
         output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<PeerState, Error> {
         let mut transcript_buffer = HandshakeHashBuffer::new();
         if !self
             .config
@@ -596,7 +585,7 @@ fn emit_client_hello_for_retry(
     output: &mut dyn Output<'_>,
     mut ech_state: Option<EchState>,
     mut ech_status: EchStatus,
-) -> Result<ClientState, Error> {
+) -> Result<PeerState, Error> {
     let config = &input.config;
     // Defense in depth: the ECH state should be None if ECH is disabled based on config
     // builder semantics.
@@ -968,12 +957,13 @@ fn emit_client_hello_for_retry(
     });
 
     Ok(if supported_versions.tls13 && retryreq.is_none() {
-        ClientState::ServerHelloOrHelloRetryRequest(Box::new(
-            ExpectServerHelloOrHelloRetryRequest { next, extra_exts },
-        ))
+        PeerState::ServerHelloOrHelloRetryRequest(Box::new(ExpectServerHelloOrHelloRetryRequest {
+            next,
+            extra_exts,
+        }))
     } else {
         next.done_retry = retryreq.is_some();
-        ClientState::ServerHello(next)
+        PeerState::ServerHello(next)
     })
 }
 
@@ -1171,5 +1161,5 @@ pub(crate) trait ClientHandler<T>: fmt::Debug + Sealed + Send + Sync {
         input: &Input<'_>,
         st: ExpectServerHello,
         output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error>;
+    ) -> Result<Next<ClientSide>, Error>;
 }

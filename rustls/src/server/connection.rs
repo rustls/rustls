@@ -9,18 +9,19 @@ use crate::common_state::{Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
     Accepted, CompletedHandshake, Context, DataKind, Handshaking, KeyingMaterialExporter,
-    NeedsInput, Processed, SendPath, ServerNext, SideData, Tcp, Transport, VerifyPeerIdentity,
+    NeedsInput, Next, Processed, SendPath, ServerNext, SideData, Tcp, Transport,
+    VerifyPeerIdentity,
 };
 use crate::crypto::cipher::OutboundPlain;
 use crate::error::Error;
 use crate::quic::ServerHandshake as QuicServerHandshake;
-use crate::server::hs::{ReadClientHello, ServerState};
+use crate::server::hs::{ApplicationState, PeerState, ReadClientHello};
 use crate::verify::ClientIdentity;
 
-impl<T: Transport> Handshaking<ServerState, ServerSide, T> {
+impl<T: Transport> Handshaking<PeerState, ServerSide, T> {
     pub(crate) fn for_acceptor(transport: T) -> Self {
         Self {
-            state: ReadClientHello::new(transport.protocol()).into(),
+            state: PeerState::ReadClientHello(ReadClientHello::new(transport.protocol())),
             cx: Context::new(
                 ServerSide::default(),
                 Side::Server,
@@ -86,8 +87,8 @@ impl TryFrom<Processed<ServerSide, Tcp>> for ServerHandshake {
     }
 }
 
-impl From<Handshaking<ServerState, ServerSide, Tcp>> for ServerHandshake {
-    fn from(handshaking: Handshaking<ServerState, ServerSide, Tcp>) -> Self {
+impl From<Handshaking<Next<ServerSide>, ServerSide, Tcp>> for ServerHandshake {
+    fn from(handshaking: Handshaking<Next<ServerSide>, ServerSide, Tcp>) -> Self {
         match ServerNext::from(handshaking) {
             ServerNext::NeedsInput(next) => Self::NeedsInput(NeedsInput(next)),
             ServerNext::ChooseConfig(accepted) => Self::Accepted(accepted),
@@ -199,7 +200,8 @@ impl SideOutput for ServerSide {
 }
 
 impl crate::conn::private::Side for ServerSide {
-    type State = ServerState;
+    type PeerState = PeerState;
+    type ApplicationState = ApplicationState;
 }
 
 impl fmt::Debug for ServerSide {
@@ -223,7 +225,7 @@ impl fmt::Debug for ServerSide {
 /// [RFC 9846 appendix F.5]: https://www.rfc-editor.org/info/rfc9846#appendix-F.5
 pub struct ReceivedEarlyData {
     data: Vec<u8>,
-    next: Handshaking<ServerState, ServerSide, Tcp>,
+    next: Handshaking<PeerState, ServerSide, Tcp>,
 }
 
 impl ReceivedEarlyData {

@@ -8,7 +8,7 @@ use subtle::ConstantTimeEq;
 use super::config::{ClientConfig, ClientSessionKey, ClientSessionStore};
 use super::ech::EchStatus;
 use super::hs::{
-    ClientHandler, ClientHelloInput, ClientSessionValue, ClientState, ExpectServerHello,
+    ClientHandler, ClientHelloInput, ClientSessionValue, ExpectServerHello, PeerState,
     process_alpn_protocol,
 };
 use super::{
@@ -22,7 +22,7 @@ use crate::common_state::{
 };
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, DataKind, Input, State, TrafficState, TrafficTemperCounters,
+    ConnectionRandoms, DataKind, Input, Next, State, TrafficState, TrafficTemperCounters,
     VerifySidePeerIdentity,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload};
@@ -81,7 +81,7 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
         input: &Input<'_>,
         mut st: ExpectServerHello,
         output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         // Start our handshake hash, and input the server-hello.
         let mut transcript = st
             .transcript_buffer
@@ -606,7 +606,7 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
         mut self: Box<Self>,
         Input { message, .. }: Input<'_>,
         output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         let exts = require_handshake_msg!(
             message,
             HandshakeType::EncryptedExtensions,
@@ -768,9 +768,9 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
     }
 }
 
-impl From<Box<ExpectEncryptedExtensions>> for ClientState {
+impl From<Box<ExpectEncryptedExtensions>> for Next<ClientSide> {
     fn from(value: Box<ExpectEncryptedExtensions>) -> Self {
-        Self::Tls13(value)
+        Self::Peer(PeerState::Tls13(value))
     }
 }
 
@@ -804,7 +804,7 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificateOrCertReq {
         self: Box<Self>,
         input: Input<'_>,
         _output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         match input.message.payload {
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::CertificateTls13(..)),
@@ -856,9 +856,9 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificateOrCertReq {
     }
 }
 
-impl From<Box<ExpectCertificateOrCompressedCertificateOrCertReq>> for ClientState {
+impl From<Box<ExpectCertificateOrCompressedCertificateOrCertReq>> for Next<ClientSide> {
     fn from(value: Box<ExpectCertificateOrCompressedCertificateOrCertReq>) -> Self {
-        Self::Tls13(value)
+        Self::Peer(PeerState::Tls13(value))
     }
 }
 
@@ -875,7 +875,7 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificate {
         self: Box<Self>,
         input: Input<'_>,
         _output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         match input.message.payload {
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::CertificateTls13(..)),
@@ -913,9 +913,9 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificate {
     }
 }
 
-impl From<Box<ExpectCertificateOrCompressedCertificate>> for ClientState {
+impl From<Box<ExpectCertificateOrCompressedCertificate>> for Next<ClientSide> {
     fn from(value: Box<ExpectCertificateOrCompressedCertificate>) -> Self {
-        Self::Tls13(value)
+        Self::Peer(PeerState::Tls13(value))
     }
 }
 
@@ -932,7 +932,7 @@ impl State<ClientSide> for ExpectCertificateOrCertReq {
         self: Box<Self>,
         input: Input<'_>,
         _output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         match input.message.payload {
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::CertificateTls13(..)),
@@ -971,9 +971,9 @@ impl State<ClientSide> for ExpectCertificateOrCertReq {
     }
 }
 
-impl From<Box<ExpectCertificateOrCertReq>> for ClientState {
+impl From<Box<ExpectCertificateOrCertReq>> for Next<ClientSide> {
     fn from(value: Box<ExpectCertificateOrCertReq>) -> Self {
-        Self::Tls13(value)
+        Self::Peer(PeerState::Tls13(value))
     }
 }
 
@@ -990,7 +990,7 @@ struct ExpectCertificateRequest {
 }
 
 impl ExpectCertificateRequest {
-    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<ClientState, Error> {
+    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<Next<ClientSide>, Error> {
         let certreq = &require_handshake_msg!(
             message,
             HandshakeType::CertificateRequest,
@@ -1092,7 +1092,7 @@ struct ExpectCompressedCertificate {
 }
 
 impl ExpectCompressedCertificate {
-    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<ClientState, Error> {
+    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<Next<ClientSide>, Error> {
         self.hs.transcript.add_message(&message);
         let compressed_cert = require_handshake_msg_move!(
             message,
@@ -1150,7 +1150,7 @@ struct ExpectCertificate {
 }
 
 impl ExpectCertificate {
-    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<ClientState, Error> {
+    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<Next<ClientSide>, Error> {
         self.hs.transcript.add_message(&message);
 
         self.handle_cert_payload(require_handshake_msg_move!(
@@ -1163,7 +1163,7 @@ impl ExpectCertificate {
     fn handle_cert_payload(
         self,
         cert_chain: CertificatePayloadTls13<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         // This is only non-empty for client auth.
         if !cert_chain.context.is_empty() {
             return Err(InvalidMessage::InvalidCertRequest.into());
@@ -1208,14 +1208,14 @@ impl State<ClientSide> for ExpectCertificate {
         self: Box<Self>,
         input: Input<'_>,
         _output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         self.handle_input(input)
     }
 }
 
-impl From<Box<ExpectCertificate>> for ClientState {
+impl From<Box<ExpectCertificate>> for Next<ClientSide> {
     fn from(value: Box<ExpectCertificate>) -> Self {
-        Self::Tls13(value)
+        Self::Peer(PeerState::Tls13(value))
     }
 }
 
@@ -1234,7 +1234,7 @@ impl State<ClientSide> for ExpectCertificateVerify {
         mut self: Box<Self>,
         Input { message, .. }: Input<'_>,
         _output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         let cert_verify = require_handshake_msg!(
             message,
             HandshakeType::CertificateVerify,
@@ -1269,9 +1269,9 @@ impl State<ClientSide> for ExpectCertificateVerify {
     }
 }
 
-impl From<Box<ExpectCertificateVerify>> for ClientState {
+impl From<Box<ExpectCertificateVerify>> for Next<ClientSide> {
     fn from(value: Box<ExpectCertificateVerify>) -> Self {
-        Self::Tls13(value)
+        Self::Peer(PeerState::Tls13(value))
     }
 }
 
@@ -1308,7 +1308,7 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
         self: Box<Self>,
         peer_identity: VerifiedIdentity<'static>,
         _output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         // 2. Verify their signature on the handshake.
         let sig_verified = self
             .hs
@@ -1338,9 +1338,9 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
     }
 }
 
-impl From<Box<AwaitServerIdentityVerification>> for ClientState {
+impl From<Box<AwaitServerIdentityVerification>> for Next<ClientSide> {
     fn from(value: Box<AwaitServerIdentityVerification>) -> Self {
-        Self::VerifyServerIdentity(value as Box<dyn VerifySidePeerIdentity<ClientSide>>)
+        Self::Application(value)
     }
 }
 
@@ -1448,7 +1448,7 @@ impl State<ClientSide> for ExpectFinished {
         self: Box<Self>,
         input: Input<'_>,
         output: &mut dyn Output<'_>,
-    ) -> Result<ClientState, Error> {
+    ) -> Result<Next<ClientSide>, Error> {
         let mut st = *self;
         let finished = require_handshake_msg!(
             input.message,
@@ -1622,9 +1622,9 @@ impl State<ClientSide> for ExpectFinished {
     }
 }
 
-impl From<Box<ExpectFinished>> for ClientState {
+impl From<Box<ExpectFinished>> for Next<ClientSide> {
     fn from(value: Box<ExpectFinished>) -> Self {
-        Self::Tls13(value)
+        Self::Peer(PeerState::Tls13(value))
     }
 }
 
@@ -1806,7 +1806,7 @@ impl KernelState for ExpectTraffic {
     }
 }
 
-impl From<Box<ExpectTraffic>> for ClientState {
+impl From<Box<ExpectTraffic>> for Next<ClientSide> {
     fn from(value: Box<ExpectTraffic>) -> Self {
         Self::Traffic(value)
     }
@@ -1864,7 +1864,7 @@ impl KernelState for ExpectQuicTraffic {
     }
 }
 
-impl From<Box<ExpectQuicTraffic>> for ClientState {
+impl From<Box<ExpectQuicTraffic>> for Next<ClientSide> {
     fn from(value: Box<ExpectQuicTraffic>) -> Self {
         Self::Traffic(value)
     }

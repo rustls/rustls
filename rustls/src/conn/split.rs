@@ -6,7 +6,7 @@ use core::ops::Range;
 use std::sync::MutexGuard;
 
 use super::kernel::KernelConnection;
-use super::receive::JoinOutput;
+use super::receive::{JoinOutput, Received};
 use super::{
     Connection, DataKind, Encrypter, MessageIter, ReceivePath, SendOutput, SendPath, SideData, Tcp,
     TlsInputBuffer, TrafficState,
@@ -274,7 +274,8 @@ impl<Side: SideData> ReceiveTraffic<Side> {
             output,
         };
         let received_plain = match iter.next() {
-            Some(Ok(payload)) => Some(payload),
+            Some(Ok(Received::Plaintext(payload))) => Some(payload),
+            Some(Ok(Received::Output(never))) => match never {},
             Some(Err(error)) => return Err(error),
             None => None,
         };

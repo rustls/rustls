@@ -35,7 +35,7 @@ pub use handy::ServerNameResolver;
 pub use handy::ServerSessionMemoryCache;
 
 mod hs;
-pub(crate) use hs::{ChooseConfig, ServerHandler, ServerState};
+pub(crate) use hs::{ApplicationState, ChooseConfig, PeerState, ServerHandler};
 
 mod tls12;
 pub(crate) use tls12::TLS12_HANDLER;

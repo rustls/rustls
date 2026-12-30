@@ -3,6 +3,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::borrow::Borrow;
 use core::fmt;
+use core::ops::ControlFlow;
 
 use pki_types::DnsName;
 
@@ -10,7 +11,7 @@ use super::config::{CipherSuiteSelector, OfferedKxGroup, VersionSuiteSelector};
 use super::{AlpnPolicy, ClientHello, ServerConfig};
 use crate::SupportedCipherSuite;
 use crate::common_state::{Event, Output, OutputEvent, Protocol};
-use crate::conn::{ConnectionRandoms, Input, State, TrafficState, VerifySidePeerIdentity};
+use crate::conn::{ConnectionRandoms, Input, Next, State, StateMachine, VerifySidePeerIdentity};
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::{KeyExchangeAlgorithm, NamedGroup, SupportedKxGroup};
 use crate::crypto::{CipherSuite, CryptoProvider, SelectedCredential, SignatureScheme};
@@ -31,43 +32,31 @@ use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
 use crate::tracing::{debug, trace};
 
-pub(crate) enum ServerState {
+/// Handshake states that need input from the client.
+pub(crate) enum PeerState {
     /// Reading an entire ClientHello
     ///
     /// Validations that do not rely on a config can be performed here, but most are
     /// deferred until a config has been chosen.
     ReadClientHello(ReadClientHello),
-
-    /// Choose a [`ServerConfig`] based on the received ClientHello.
-    ChooseConfig(Box<ChooseConfig>),
-
-    /// Verifying the client's present certificate chain.
-    VerifyClientIdentity(Box<dyn VerifySidePeerIdentity<ServerSide>>),
-
     Tls12(Box<dyn State<ServerSide>>),
     Tls13(Box<dyn State<ServerSide>>),
-
-    /// The handshake is complete.
-    Traffic(Box<dyn TrafficState>),
 }
 
-impl crate::conn::StateMachine for ServerState {
-    fn handle<'m>(self, input: Input<'m>, output: &mut dyn Output<'m>) -> Result<Self, Error> {
+impl StateMachine for PeerState {
+    type Output = Next<ServerSide>;
+
+    fn handle<'m>(
+        self,
+        input: Input<'m>,
+        output: &mut dyn Output<'m>,
+    ) -> Result<ControlFlow<Self::Output, Self>, Error> {
         match self {
             Self::ReadClientHello(r) => r.handle(input, output),
-            Self::ChooseConfig(_) | Self::VerifyClientIdentity(_) | Self::Traffic(_) => {
-                Err(Error::Unreachable("state cannot process a message"))
-            }
             Self::Tls12(sm) => sm.handle(input, output),
             Self::Tls13(sm) => sm.handle(input, output),
         }
-    }
-
-    fn wants_input(&self) -> bool {
-        !matches!(
-            self,
-            Self::ChooseConfig(_) | Self::VerifyClientIdentity(_) | Self::Traffic(_)
-        )
+        .map(Next::into_control_flow)
     }
 
     fn handle_decrypt_error(&mut self) {
@@ -75,6 +64,15 @@ impl crate::conn::StateMachine for ServerState {
             sm.handle_decrypt_error();
         }
     }
+}
+
+/// Handshake states that need input from the application.
+pub(crate) enum ApplicationState {
+    /// Choose a [`ServerConfig`] based on the received ClientHello.
+    ChooseConfig(Box<ChooseConfig>),
+
+    /// Verifying the client's present certificate chain.
+    VerifyClientIdentity(Box<dyn VerifySidePeerIdentity<ServerSide>>),
 }
 
 pub(super) struct Tls12Extensions {
@@ -398,7 +396,7 @@ impl ReadClientHello {
         self,
         input: Input<'m>,
         _output: &mut dyn Output<'_>,
-    ) -> Result<ServerState, Error> {
+    ) -> Result<Next<ServerSide>, Error> {
         ClientHelloInput::from_input(&input)?;
         Ok(Box::new(ChooseConfig {
             client_hello: Input {
@@ -412,9 +410,9 @@ impl ReadClientHello {
     }
 }
 
-impl From<ReadClientHello> for ServerState {
+impl From<ReadClientHello> for Next<ServerSide> {
     fn from(value: ReadClientHello) -> Self {
-        Self::ReadClientHello(value)
+        Self::Peer(PeerState::ReadClientHello(value))
     }
 }
 
@@ -430,7 +428,7 @@ impl ChooseConfig {
         config: Arc<ServerConfig>,
         extra_exts: ServerExtensionsInput,
         output: &mut dyn Output<'_>,
-    ) -> Result<ServerState, Error> {
+    ) -> Result<Next<ServerSide>, Error> {
         ExpectClientHello::new(config, extra_exts, self.resumption_data, self.protocol)
             .with_input(ClientHelloInput::from_input(&self.client_hello)?, output)
     }
@@ -458,9 +456,9 @@ impl ChooseConfig {
     }
 }
 
-impl From<Box<ChooseConfig>> for ServerState {
+impl From<Box<ChooseConfig>> for Next<ServerSide> {
     fn from(value: Box<ChooseConfig>) -> Self {
-        Self::ChooseConfig(value)
+        Self::Application(ApplicationState::ChooseConfig(value))
     }
 }
 
@@ -505,7 +503,7 @@ impl ExpectClientHello {
         self,
         input: ClientHelloInput<'_>,
         output: &mut dyn Output<'_>,
-    ) -> Result<ServerState, Error> {
+    ) -> Result<Next<ServerSide>, Error> {
         let tls13_enabled = self
             .config
             .supports_version(ProtocolVersion::TLSv1_3, self.protocol);
@@ -540,7 +538,7 @@ impl ExpectClientHello {
         mut self,
         input: ClientHelloInput<'_>,
         output: &mut dyn Output<'_>,
-    ) -> Result<ServerState, Error>
+    ) -> Result<Next<ServerSide>, Error>
     where
         CryptoProvider: Borrow<[&'static T]>,
         SupportedCipherSuite: From<&'static T>,
@@ -752,7 +750,7 @@ pub(crate) trait ServerHandler<T>: fmt::Debug + Sealed + Send + Sync {
         input: ClientHelloInput<'_>,
         st: ExpectClientHello,
         output: &mut dyn Output<'_>,
-    ) -> Result<ServerState, Error>;
+    ) -> Result<Next<ServerSide>, Error>;
 }
 
 pub(crate) struct ClientHelloInput<'a> {
