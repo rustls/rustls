@@ -506,6 +506,9 @@ impl<S: SideData> fmt::Debug for MessageHandler<'_, '_, S> {
 /// More data needs to be supplied to make progress.
 ///
 /// Provide the data to [`Self::process()`].
+///
+/// This type dereferences to [`ConnectionOutputs`]. Individual outputs are `None`
+/// until they are learned during the handshake.
 pub struct NeedsInput<Side: SideData>(pub(crate) Connection<Side, Tcp>);
 
 impl<Side: SideData> NeedsInput<Side> {
@@ -536,6 +539,19 @@ impl<Side: SideData> NeedsInput<Side> {
     #[doc = include_str!("../doc/early_exporter.md")]
     pub fn early_exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
         self.0.common.early_exporter()
+    }
+
+    /// Returns data learned during the connection, specific to this side.
+    pub fn side(&self) -> &Side {
+        &self.0.side
+    }
+}
+
+impl<Side: SideData> Deref for NeedsInput<Side> {
+    type Target = ConnectionOutputs;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.common.outputs
     }
 }
 

@@ -9,7 +9,7 @@ use std::io::{self, BufRead, IoSlice, Read, Write};
 use std::sync::Arc;
 
 use pki_types::DnsName;
-use rustls::client::ClientHandshake;
+use rustls::client::{ClientHandshake, EchStatus};
 use rustls::crypto::cipher::{EncodableVersion, Payload, Record};
 use rustls::enums::{ContentType, HandshakeType, ProtocolVersion};
 use rustls::error::{
@@ -2136,6 +2136,30 @@ fn server_handshake_half_rtt_data_unavailable() {
         ServerHandshake::start()
             .half_rtt_data()
             .is_none()
+    );
+}
+
+#[test]
+fn handshake_outputs_available_from_needs_input() {
+    let server = ServerHandshake::start();
+    assert_eq!(server.protocol_version(), None);
+    assert_eq!(server.side().server_name(), None);
+
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let (client, server, _, _) = server_needs_input(
+        make_client_config(KeyType::default(), &provider),
+        make_server_config(KeyType::default(), &provider),
+    );
+
+    assert_eq!(client.protocol_version(), None);
+    assert_eq!(client.handshake_kind(), None);
+    assert_eq!(client.side().ech_status(), EchStatus::NotOffered);
+
+    assert_eq!(server.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+    assert_eq!(server.handshake_kind(), Some(HandshakeKind::Full));
+    assert_eq!(
+        server.side().server_name(),
+        Some(&DnsName::try_from("localhost").unwrap())
     );
 }
 
