@@ -23,7 +23,7 @@ pub use config::{
 };
 
 mod connection;
-pub use connection::{ReceivedEarlyData, ServerHandshake, ServerSide};
+pub use connection::{ReceivedEarlyData, ServerHandshake, ServerSide, WriteHalfRttData};
 
 pub use crate::conn::Accepted;
 

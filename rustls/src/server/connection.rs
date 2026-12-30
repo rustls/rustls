@@ -8,11 +8,12 @@ use super::config::ServerConfig;
 use crate::common_state::{CommonState, Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
-    Accepted, Connection, KeyingMaterialExporter, NeedsInput, Processed, ServerNext, SideData, Tcp,
-    Transport, VerifyPeerIdentity,
+    Accepted, Connection, DataKind, KeyingMaterialExporter, NeedsInput, Processed, SendPath,
+    ServerNext, SideData, Tcp, Transport, VerifyPeerIdentity,
 };
 #[cfg(doc)]
 use crate::crypto;
+use crate::crypto::cipher::OutboundPlain;
 use crate::error::Error;
 use crate::msgs::ServerExtensionsInput;
 use crate::quic::ServerHandshake as QuicServerHandshake;
@@ -132,6 +133,56 @@ impl TryFrom<Connection<ServerSide, Tcp>> for ServerHandshake {
 
             ServerNext::Complete(conn) => Self::Complete(conn),
         })
+    }
+}
+
+impl NeedsInput<ServerSide> {
+    /// Returns an object you can use to send TLS1.3 half-RTT (a.k.a. "0.5-RTT") data to the client.
+    ///
+    /// This is application data sent before the client has completed the handshake.
+    ///
+    /// This returns `None` if half-RTT data cannot be sent, which is the case unless all of these
+    /// are true:
+    ///
+    /// - [`ServerConfig::send_half_rtt_data`] is enabled.
+    /// - TLS1.3 was negotiated.
+    /// - Client authentication was not requested.
+    /// - The server has sent its first flight of handshake messages.
+    pub fn half_rtt_data(&mut self) -> Option<WriteHalfRttData<'_>> {
+        let send = &mut self.0.common.send;
+        send.may_send_application_data
+            .then_some(WriteHalfRttData { send })
+    }
+}
+
+/// Allows writing of half-RTT data in TLS 1.3 connections.
+///
+/// Half-RTT data is also known as "0.5-RTT data".
+///
+/// **Beware** that the client's `Finished` message has not been received yet at this point; see
+/// [`ServerConfig::send_half_rtt_data`] for the security implications.
+///
+/// Use [`Self::write()`] to encrypt half-RTT data into TLS records.
+pub struct WriteHalfRttData<'a> {
+    send: &'a mut SendPath,
+}
+
+impl WriteHalfRttData<'_> {
+    /// Encrypt half-RTT data as TLS records and append them to `tls`.
+    ///
+    /// Any data appended to `tls` should be sent to the peer, after any data that was appended by
+    /// earlier handshake steps.
+    pub fn write(&mut self, plaintext: OutboundPlain<'_>, tls: &mut Vec<u8>) -> Result<(), Error> {
+        self.send
+            .send_appdata_encrypt(DataKind::Traffic(plaintext), tls)
+            .map(|_| ())
+    }
+}
+
+impl fmt::Debug for WriteHalfRttData<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WriteHalfRttData")
+            .finish_non_exhaustive()
     }
 }
 

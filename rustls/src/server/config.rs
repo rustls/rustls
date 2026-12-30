@@ -179,6 +179,9 @@ pub struct ServerConfig {
     /// This defaults to false.  This means the first application data
     /// sent by the server comes after receiving and validating the client's
     /// handshake up to the `Finished` message.  This is the safest option.
+    ///
+    /// When using [`ServerHandshake`][crate::server::ServerHandshake], send this data with
+    /// [`NeedsInput::half_rtt_data()`][crate::NeedsInput::half_rtt_data].
     pub send_half_rtt_data: bool,
 
     /// How many TLS1.3 tickets to send immediately after a successful

@@ -17,7 +17,10 @@ use rustls::error::{
 };
 use rustls::server::ServerHandshake;
 use rustls::split::ReceiveTrafficState;
-use rustls::{ClientConfig, Connection, HandshakeKind, ServerConfig, SliceInput, VecInput};
+use rustls::{
+    ClientConfig, ClientSide, Connection, HandshakeKind, NeedsInput, ServerConfig, ServerSide,
+    SliceInput, VecInput,
+};
 use rustls_test::{
     ClientConfigExt, KeyType, MultiTest, OtherSession, RawTls, ServerConfigExt, TestNonBlockIo,
     check_fill_buf, check_fill_buf_err, check_iter, check_read, check_read_err, encoding,
@@ -2035,6 +2038,142 @@ fn client_handshake_receives_half_rtt_data() {
         panic!("expected second application data record, got {state:?}");
     };
     assert_eq!(second.data(), b"second half-rtt message");
+}
+
+#[test]
+fn server_handshake_sends_half_rtt_data() {
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let mut server_config = make_server_config(KeyType::default(), &provider);
+    server_config.send_half_rtt_data = true;
+
+    let (client, mut server, mut client_output, mut server_output) = server_needs_input(
+        make_client_config(KeyType::default(), &provider),
+        server_config,
+    );
+
+    let mut half_rtt = server
+        .half_rtt_data()
+        .expect("half-RTT data not available");
+    assert_eq!(format!("{half_rtt:?}"), "WriteHalfRttData { .. }");
+    half_rtt
+        .write(b"half-".into(), &mut server_output)
+        .unwrap();
+    half_rtt
+        .write(b"rtt".into(), &mut server_output)
+        .unwrap();
+
+    let mut client_input = VecInput::default();
+    transfer(&mut server_output, &mut client_input);
+    let ClientHandshake::VerifyServerIdentity(verify) = client
+        .process(&mut client_input, &mut client_output)
+        .unwrap()
+    else {
+        panic!("unexpected state");
+    };
+    let ClientHandshake::NeedsInput(client) = verify
+        .with_config(&mut client_output)
+        .unwrap()
+    else {
+        panic!("unexpected state");
+    };
+    let ClientHandshake::Complete(mut client) = client
+        .process(&mut client_input, &mut client_output)
+        .unwrap()
+    else {
+        panic!("unexpected state");
+    };
+
+    let mut received = Vec::new();
+    client
+        .read_tls(&mut client_input, &mut client_output)
+        .handle_all(&mut received)
+        .unwrap();
+    assert_eq!(received, b"half-rtt");
+
+    let ServerHandshake::Complete(mut server) = server
+        .process(&mut SliceInput::new(&mut client_output), &mut server_output)
+        .unwrap()
+    else {
+        panic!("unexpected state");
+    };
+
+    server
+        .write(b"full".into(), &mut server_output)
+        .unwrap();
+    transfer(&mut server_output, &mut client_input);
+    received.clear();
+    client
+        .read_tls(&mut client_input, &mut client_output)
+        .handle_all(&mut received)
+        .unwrap();
+    assert_eq!(received, b"full");
+}
+
+#[test]
+fn server_handshake_half_rtt_data_unavailable() {
+    let tls13 = provider::DEFAULT_TLS13_PROVIDER;
+    let tls12 = provider::DEFAULT_TLS12_PROVIDER;
+
+    let mut requires_client_auth =
+        make_server_config_with_mandatory_client_auth(KeyType::default(), &tls13);
+    requires_client_auth.send_half_rtt_data = true;
+    let mut only_tls12 = make_server_config(KeyType::default(), &tls12);
+    only_tls12.send_half_rtt_data = true;
+
+    for (provider, server_config) in [
+        (&tls13, make_server_config(KeyType::default(), &tls13)),
+        (&tls13, requires_client_auth),
+        (&tls12, only_tls12),
+    ] {
+        let (_, mut server, _, _) = server_needs_input(
+            make_client_config_with_auth(KeyType::default(), provider),
+            server_config,
+        );
+        assert!(server.half_rtt_data().is_none());
+    }
+
+    assert!(
+        ServerHandshake::start()
+            .half_rtt_data()
+            .is_none()
+    );
+}
+
+/// Progress a handshake until the server has sent its first flight.
+///
+/// Returns the client, the server and their respective outputs.
+fn server_needs_input(
+    client_config: ClientConfig,
+    server_config: ServerConfig,
+) -> (
+    NeedsInput<ClientSide>,
+    NeedsInput<ServerSide>,
+    Vec<u8>,
+    Vec<u8>,
+) {
+    let mut client_output = Vec::new();
+    let client = Arc::new(client_config)
+        .connect(server_name("localhost"))
+        .start_handshake(&mut client_output)
+        .unwrap();
+
+    let mut server_output = Vec::new();
+    let ServerHandshake::Accepted(accepted) = ServerHandshake::start()
+        .process(&mut SliceInput::new(&mut client_output), &mut server_output)
+        .unwrap()
+    else {
+        panic!("unexpected state");
+    };
+    client_output.clear();
+
+    let ServerHandshake::NeedsInput(server) = accepted
+        .choose_config(Arc::new(server_config), &mut server_output)
+        .unwrap()
+    else {
+        panic!("unexpected state");
+    };
+
+    (client, server, client_output, server_output)
 }
 
 #[test]
