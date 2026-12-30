@@ -6,9 +6,9 @@ use pki_types::FipsStatus;
 use crate::common_state::Protocol;
 use crate::crypto::{self, CipherSuite, SignatureScheme, hash};
 use crate::enums::ProtocolVersion;
-use crate::quic;
 use crate::suites::{CipherSuiteCommon, Suite, SupportedCipherSuite};
 use crate::version::Tls13Version;
+use crate::{client, quic, server};
 
 pub(crate) mod key_schedule;
 
@@ -102,11 +102,16 @@ impl Tls13CipherSuite {
 }
 
 impl Suite for Tls13CipherSuite {
-    fn client_handler(&self) -> &'static dyn crate::client::ClientHandler<Self> {
+    type ClientPeerState = client::tls13::PeerState;
+    type AwaitServerIdentityVerification = client::tls13::AwaitServerIdentityVerification;
+    type ServerPeerState = server::tls13::PeerState;
+    type AwaitClientIdentityVerification = server::tls13::AwaitClientIdentityVerification;
+
+    fn client_handler(&self) -> &'static dyn client::ClientHandler<Self> {
         self.protocol_version.client
     }
 
-    fn server_handler(&self) -> &'static dyn crate::server::ServerHandler<Self> {
+    fn server_handler(&self) -> &'static dyn server::ServerHandler<Self> {
         self.protocol_version.server
     }
 

@@ -8,7 +8,7 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
 use super::config::ServerConfig;
-use super::hs::{ApplicationState, PeerState};
+use super::hs::{ApplicationState, VerifyClientIdentity};
 use super::{
     CommonServerSessionValue, STATEFUL_SESSION_LIFETIME, ServerSessionKey, ServerSessionValue,
 };
@@ -18,7 +18,7 @@ use crate::common_state::{Event, HandshakeFlightTls12, HandshakeKind, Output, Ou
 use crate::conn::kernel::KernelState;
 use crate::conn::{
     ConnectionRandoms, DataKind, Encrypter, Input, Next, State, TrafficState,
-    VerifySidePeerIdentity,
+    VerifySidePeerIdentity, peer_states,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload, RecordDecrypter, RecordEncrypter};
 use crate::crypto::kx::{ActiveKeyExchange, SupportedKxGroup};
@@ -198,21 +198,39 @@ mod client_hello {
             };
 
             if doing_client_auth {
-                Ok(Box::new(ExpectCertificate {
+                Ok(ExpectCertificate {
                     hs,
                     randoms,
                     server_kx,
-                })
+                }
                 .into())
             } else {
-                Ok(Box::new(ExpectClientKx {
+                Ok(ExpectClientKx {
                     hs,
                     randoms,
                     server_kx,
                     peer_identity: None,
-                })
+                }
                 .into())
             }
+        }
+
+        fn handle<'m>(
+            &self,
+            state: PeerState,
+            input: Input<'m>,
+            output: &mut dyn Output<'m>,
+        ) -> Result<Next<ServerSide>, Error> {
+            state.handle(input, output)
+        }
+
+        fn continue_with(
+            &self,
+            state: AwaitClientIdentityVerification,
+            verified: VerifiedIdentity<'static>,
+            output: &mut dyn Output<'_>,
+        ) -> Result<Next<ServerSide>, Error> {
+            state.continue_with(verified, output)
         }
     }
 
@@ -389,12 +407,12 @@ mod client_hello {
         });
         emit_finished(&secrets, &mut hs.transcript, output, &proof)?;
 
-        Ok(Box::new(ExpectCcs {
+        Ok(ExpectCcs {
             hs,
             secrets,
             peer_identity: resumedata.common.peer_identity,
             resuming_decrypter: Some(dec),
-        })
+        }
         .into())
     }
 
@@ -500,8 +518,17 @@ mod client_hello {
     }
 }
 
+peer_states! {
+    Tls12, ServerSide, &'static Tls12CipherSuite;
+    Ccs(ExpectCcs): hs.suite,
+    Certificate(ExpectCertificate): hs.suite,
+    CertificateVerify(ExpectCertificateVerify): hs.suite,
+    ClientKx(ExpectClientKx): hs.suite,
+    Finished(ExpectFinished): hs.suite,
+}
+
 // --- Process client's Certificate for client auth ---
-struct ExpectCertificate {
+pub(crate) struct ExpectCertificate {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
     server_kx: GroupAndKeyExchange,
@@ -509,7 +536,7 @@ struct ExpectCertificate {
 
 impl State<ServerSide> for ExpectCertificate {
     fn handle(
-        mut self: Box<Self>,
+        mut self,
         Input { message, .. }: Input<'_>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
@@ -535,37 +562,37 @@ impl State<ServerSide> for ExpectCertificate {
                 debug!("client auth requested but no certificate supplied");
                 self.hs.transcript.abandon_client_auth();
 
-                Ok(Box::new(ExpectClientKx {
+                Ok(ExpectClientKx {
                     hs: self.hs,
                     randoms: self.randoms,
                     server_kx: self.server_kx,
                     peer_identity: None,
-                })
+                }
                 .into())
             }
-            Some(identity) => Ok(Box::new(AwaitClientIdentityVerification {
+            Some(identity) => Ok(AwaitClientIdentityVerification {
                 hs: self.hs,
                 randoms: self.randoms,
                 server_kx: self.server_kx,
                 peer_identity: identity.into_owned(),
-            })
+            }
             .into()),
         }
     }
 }
 
-impl From<Box<ExpectCertificate>> for Next<ServerSide> {
-    fn from(value: Box<ExpectCertificate>) -> Self {
-        Self::Peer(PeerState::Tls12(value))
-    }
-}
-
 // --- Verify the client's identity
-struct AwaitClientIdentityVerification {
+pub(crate) struct AwaitClientIdentityVerification {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
     server_kx: GroupAndKeyExchange,
     peer_identity: Identity<'static>,
+}
+
+impl AwaitClientIdentityVerification {
+    pub(super) fn suite(&self) -> &'static Tls12CipherSuite {
+        self.hs.suite
+    }
 }
 
 impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
@@ -584,28 +611,30 @@ impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
     }
 
     fn continue_with(
-        self: Box<Self>,
+        self,
         peer_identity: VerifiedIdentity<'static>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
-        Ok(Box::new(ExpectClientKx {
+        Ok(ExpectClientKx {
             hs: self.hs,
             randoms: self.randoms,
             server_kx: self.server_kx,
             peer_identity: Some(peer_identity),
-        })
+        }
         .into())
     }
 }
 
-impl From<Box<AwaitClientIdentityVerification>> for Next<ServerSide> {
-    fn from(value: Box<AwaitClientIdentityVerification>) -> Self {
-        Self::Application(ApplicationState::VerifyClientIdentity(value))
+impl From<AwaitClientIdentityVerification> for Next<ServerSide> {
+    fn from(value: AwaitClientIdentityVerification) -> Self {
+        Self::Application(ApplicationState::VerifyClientIdentity(
+            VerifyClientIdentity::Tls12(value),
+        ))
     }
 }
 
 // --- Process client's KeyExchange ---
-struct ExpectClientKx {
+pub(crate) struct ExpectClientKx {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
     server_kx: GroupAndKeyExchange,
@@ -614,7 +643,7 @@ struct ExpectClientKx {
 
 impl State<ServerSide> for ExpectClientKx {
     fn handle(
-        mut self: Box<Self>,
+        mut self,
         Input { message, .. }: Input<'_>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
@@ -652,31 +681,25 @@ impl State<ServerSide> for ExpectClientKx {
         );
 
         match self.peer_identity {
-            Some(peer_identity) => Ok(Box::new(ExpectCertificateVerify {
+            Some(peer_identity) => Ok(ExpectCertificateVerify {
                 hs: self.hs,
                 secrets,
                 peer_identity,
-            })
+            }
             .into()),
-            None => Ok(Box::new(ExpectCcs {
+            None => Ok(ExpectCcs {
                 hs: self.hs,
                 secrets,
                 peer_identity: None,
                 resuming_decrypter: None,
-            })
+            }
             .into()),
         }
     }
 }
 
-impl From<Box<ExpectClientKx>> for Next<ServerSide> {
-    fn from(value: Box<ExpectClientKx>) -> Self {
-        Self::Peer(PeerState::Tls12(value))
-    }
-}
-
 // --- Process client's certificate proof ---
-struct ExpectCertificateVerify {
+pub(crate) struct ExpectCertificateVerify {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
     peer_identity: VerifiedIdentity<'static>,
@@ -684,7 +707,7 @@ struct ExpectCertificateVerify {
 
 impl State<ServerSide> for ExpectCertificateVerify {
     fn handle(
-        mut self: Box<Self>,
+        mut self,
         Input { message, .. }: Input<'_>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
@@ -715,24 +738,18 @@ impl State<ServerSide> for ExpectCertificateVerify {
         trace!("client CertificateVerify OK");
 
         self.hs.transcript.add_message(&message);
-        Ok(Box::new(ExpectCcs {
+        Ok(ExpectCcs {
             hs: self.hs,
             secrets: self.secrets,
             peer_identity: Some(self.peer_identity),
             resuming_decrypter: None,
-        })
+        }
         .into())
     }
 }
 
-impl From<Box<ExpectCertificateVerify>> for Next<ServerSide> {
-    fn from(value: Box<ExpectCertificateVerify>) -> Self {
-        Self::Peer(PeerState::Tls12(value))
-    }
-}
-
 // --- Process client's ChangeCipherSpec ---
-struct ExpectCcs {
+pub(crate) struct ExpectCcs {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
     peer_identity: Option<VerifiedIdentity<'static>>,
@@ -741,7 +758,7 @@ struct ExpectCcs {
 
 impl State<ServerSide> for ExpectCcs {
     fn handle(
-        self: Box<Self>,
+        self,
         input: Input<'_>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
@@ -774,20 +791,14 @@ impl State<ServerSide> for ExpectCcs {
             .decrypt_state
             .set_record_decrypter(decrypter, &proof);
 
-        Ok(Box::new(ExpectFinished {
+        Ok(ExpectFinished {
             hs: self.hs,
             secrets: self.secrets,
             peer_identity: self.peer_identity,
             resuming: pending_encrypter.is_none(),
             pending_encrypter,
-        })
+        }
         .into())
-    }
-}
-
-impl From<Box<ExpectCcs>> for Next<ServerSide> {
-    fn from(value: Box<ExpectCcs>) -> Self {
-        Self::Peer(PeerState::Tls12(value))
     }
 }
 
@@ -956,7 +967,7 @@ fn emit_finished(
     output.send_msg(f, true)
 }
 
-pub(super) struct ExpectFinished {
+pub(crate) struct ExpectFinished {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
     peer_identity: Option<VerifiedIdentity<'static>>,
@@ -966,7 +977,7 @@ pub(super) struct ExpectFinished {
 
 impl State<ServerSide> for ExpectFinished {
     fn handle(
-        mut self: Box<Self>,
+        mut self,
         input: Input<'_>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
@@ -1075,12 +1086,6 @@ impl State<ServerSide> for ExpectFinished {
             _fin_verified: fin_verified,
         })
         .into())
-    }
-}
-
-impl From<Box<ExpectFinished>> for Next<ServerSide> {
-    fn from(value: Box<ExpectFinished>) -> Self {
-        Self::Peer(PeerState::Tls12(value))
     }
 }
 

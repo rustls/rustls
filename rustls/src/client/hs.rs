@@ -11,12 +11,12 @@ use super::config::{ClientSessionKey, Tls12Resumption};
 use super::ech::{EchMode, EchState, EchStatus};
 use super::{
     ClientHelloDetails, ClientSessionCommon, ClientSide, Retrieved, Tls12Session, Tls13Session,
-    tls13,
+    tls12, tls13,
 };
 use crate::check::inappropriate_handshake_message;
 use crate::client::config::AlpnPolicy;
 use crate::common_state::{EarlyDataEvent, Event, Output, OutputEvent, Protocol};
-use crate::conn::{Input, Next, State, StateMachine};
+use crate::conn::{Input, Next, StateMachine, VerifySidePeerIdentity};
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::kx::KeyExchangeAlgorithm;
 use crate::crypto::{CipherSuite, CryptoProvider, rand};
@@ -39,15 +39,16 @@ use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::KeyScheduleEarlyClient;
 use crate::tracing::{debug, trace};
+use crate::verify::{ServerIdentity, VerifiedIdentity};
 use crate::{ClientConfig, bs_debug};
 
 /// Handshake states that need input from the server.
 #[expect(private_interfaces)]
 pub(crate) enum PeerState {
-    ServerHello(Box<ExpectServerHello>),
-    ServerHelloOrHelloRetryRequest(Box<ExpectServerHelloOrHelloRetryRequest>),
-    Tls12(Box<dyn State<ClientSide>>),
-    Tls13(Box<dyn State<ClientSide>>),
+    ServerHello(ExpectServerHello),
+    ServerHelloOrHelloRetryRequest(ExpectServerHelloOrHelloRetryRequest),
+    Tls12(tls12::PeerState),
+    Tls13(tls13::PeerState),
 }
 
 impl StateMachine for PeerState {
@@ -61,15 +62,64 @@ impl StateMachine for PeerState {
         match self {
             Self::ServerHello(e) => e.handle(input, output),
             Self::ServerHelloOrHelloRetryRequest(e) => e.handle(input, output),
-            Self::Tls12(sm) => sm.handle(input, output),
-            Self::Tls13(sm) => sm.handle(input, output),
+            Self::Tls12(st) => st
+                .suite()
+                .client_handler()
+                .handle(st, input, output),
+            Self::Tls13(st) => st
+                .suite()
+                .suite()
+                .client_handler()
+                .handle(st, input, output),
         }
         .map(Next::into_control_flow)
     }
 
     fn handle_decrypt_error(&mut self) {
-        if let Self::Tls12(sm) | Self::Tls13(sm) = self {
-            sm.handle_decrypt_error();
+        if let Self::Tls12(st) = self {
+            st.suite()
+                .client_handler()
+                .handle_decrypt_error(st);
+        }
+    }
+}
+
+/// Awaiting verification of the server's identity by the application.
+pub(crate) enum VerifyServerIdentity {
+    Tls12(tls12::AwaitServerIdentityVerification),
+    Tls13(tls13::AwaitServerIdentityVerification),
+}
+
+impl VerifySidePeerIdentity<ClientSide> for VerifyServerIdentity {
+    fn presented_identity(&self) -> Result<ServerIdentity<'static, '_>, Error> {
+        match self {
+            Self::Tls12(st) => st.presented_identity(),
+            Self::Tls13(st) => st.presented_identity(),
+        }
+    }
+
+    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error> {
+        match self {
+            Self::Tls12(st) => st.verify_with_config(),
+            Self::Tls13(st) => st.verify_with_config(),
+        }
+    }
+
+    fn continue_with(
+        self,
+        verified: VerifiedIdentity<'static>,
+        output: &mut dyn Output<'_>,
+    ) -> Result<Next<ClientSide>, Error> {
+        match self {
+            Self::Tls12(st) => st
+                .suite()
+                .client_handler()
+                .continue_with(st, verified, output),
+            Self::Tls13(st) => st
+                .suite()
+                .suite()
+                .client_handler()
+                .continue_with(st, verified, output),
         }
     }
 }
@@ -174,7 +224,7 @@ impl ExpectServerHello {
 
 impl ExpectServerHello {
     fn handle(
-        self: Box<Self>,
+        self,
         input: Input<'_>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
@@ -245,7 +295,7 @@ impl ExpectServerHello {
 }
 
 struct ExpectServerHelloOrHelloRetryRequest {
-    next: Box<ExpectServerHello>,
+    next: ExpectServerHello,
     extra_exts: ClientExtensionsInput,
 }
 
@@ -945,7 +995,7 @@ fn emit_client_hello_for_retry(
         })
         .transpose()?;
 
-    let mut next = Box::new(ExpectServerHello {
+    let mut next = ExpectServerHello {
         input,
         transcript_buffer,
         early_data_key_schedule,
@@ -954,13 +1004,13 @@ fn emit_client_hello_for_retry(
         ech_state,
         ech_status,
         done_retry: false,
-    });
+    };
 
     Ok(if supported_versions.tls13 && retryreq.is_none() {
-        PeerState::ServerHelloOrHelloRetryRequest(Box::new(ExpectServerHelloOrHelloRetryRequest {
+        PeerState::ServerHelloOrHelloRetryRequest(ExpectServerHelloOrHelloRetryRequest {
             next,
             extra_exts,
-        }))
+        })
     } else {
         next.done_retry = retryreq.is_some();
         PeerState::ServerHello(next)
@@ -1153,7 +1203,7 @@ impl Deref for ClientSessionValue {
     }
 }
 
-pub(crate) trait ClientHandler<T>: fmt::Debug + Sealed + Send + Sync {
+pub(crate) trait ClientHandler<T: Suite>: fmt::Debug + Sealed + Send + Sync {
     fn handle_server_hello(
         &self,
         suite: &'static T,
@@ -1162,4 +1212,22 @@ pub(crate) trait ClientHandler<T>: fmt::Debug + Sealed + Send + Sync {
         st: ExpectServerHello,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error>;
+
+    /// Progress `state` using a message from the server.
+    fn handle<'m>(
+        &self,
+        state: T::ClientPeerState,
+        input: Input<'m>,
+        output: &mut dyn Output<'m>,
+    ) -> Result<Next<ClientSide>, Error>;
+
+    /// Progress `state` with the verified identity of the server.
+    fn continue_with(
+        &self,
+        state: T::AwaitServerIdentityVerification,
+        verified: VerifiedIdentity<'static>,
+        output: &mut dyn Output<'_>,
+    ) -> Result<Next<ClientSide>, Error>;
+
+    fn handle_decrypt_error(&self, _state: &mut T::ClientPeerState) {}
 }

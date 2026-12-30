@@ -2,20 +2,20 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-pub(crate) use client_hello::TLS13_HANDLER;
+pub(crate) use client_hello::{ExpectRetriedClientHello, TLS13_HANDLER};
 use pki_types::{DnsName, UnixTime};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use super::config::ServerConfig;
-use super::hs::{ApplicationState, PeerState};
+use super::hs::{ApplicationState, VerifyClientIdentity};
 use super::{CommonServerSessionValue, ServerSessionKey, ServerSessionValue};
 use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
 use crate::conn::{
     ConnectionRandoms, DataKind, Input, Next, State, TrafficState, TrafficTemperCounters,
-    VerifySidePeerIdentity,
+    VerifySidePeerIdentity, peer_states,
 };
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::NamedGroup;
@@ -140,6 +140,24 @@ mod client_hello {
             let hello = RetryableClientHello::new(input, context.protocol)?;
             first.continue_client_hello(hello, transcript, context, false, output)
         }
+
+        fn handle<'m>(
+            &self,
+            state: PeerState,
+            input: Input<'m>,
+            output: &mut dyn Output<'m>,
+        ) -> Result<Next<ServerSide>, Error> {
+            state.handle(input, output)
+        }
+
+        fn continue_with(
+            &self,
+            state: AwaitClientIdentityVerification,
+            verified: VerifiedIdentity<'static>,
+            output: &mut dyn Output<'_>,
+        ) -> Result<Next<ServerSide>, Error> {
+            state.continue_with(verified, output)
+        }
     }
 
     impl Sealed for Handler {}
@@ -202,15 +220,15 @@ mod client_hello {
     ///
     /// Only the fields in [`RetryableClientHello`] are taken from it; everything
     /// else was decided from the first `ClientHello`.
-    pub(super) struct ExpectRetriedClientHello {
-        first: FirstClientHello,
+    pub(crate) struct ExpectRetriedClientHello {
+        pub(super) first: FirstClientHello,
         context: ServerContext,
         transcript: HandshakeHash,
     }
 
     impl State<ServerSide> for ExpectRetriedClientHello {
         fn handle<'m>(
-            self: Box<Self>,
+            self,
             input: Input<'m>,
             output: &mut dyn Output<'m>,
         ) -> Result<Next<ServerSide>, Error> {
@@ -218,7 +236,7 @@ mod client_hello {
                 first,
                 context,
                 transcript,
-            } = *self;
+            } = self;
             let input = ClientHelloInput::from_input(&input)?;
 
             if !input
@@ -259,18 +277,12 @@ mod client_hello {
         }
     }
 
-    impl From<Box<ExpectRetriedClientHello>> for Next<ServerSide> {
-        fn from(value: Box<ExpectRetriedClientHello>) -> Self {
-            Self::Peer(PeerState::Tls13(value))
-        }
-    }
-
     /// Everything the server decides from the first `ClientHello`.
     ///
     /// If a HelloRetryRequest is sent, this is retained in [`ExpectRetriedClientHello`]
     /// and the second `ClientHello` only contributes a [`RetryableClientHello`].
-    struct FirstClientHello {
-        suite: &'static Tls13CipherSuite,
+    pub(super) struct FirstClientHello {
+        pub(super) suite: &'static Tls13CipherSuite,
         kx_group: &'static dyn SupportedKxGroup,
         credential: SelectedCredential,
         extensions: Tls13Extensions,
@@ -318,16 +330,16 @@ mod client_hello {
 
                 let skip_early_data = max_early_data_size(cx.config.max_early_data_size);
 
-                let next = Box::new(ExpectRetriedClientHello {
+                let next = ExpectRetriedClientHello {
                     first: self,
                     context: cx,
                     transcript,
-                });
+                };
                 return if hello.early_data_requested {
-                    Ok(Box::new(ExpectAndSkipRejectedEarlyData {
+                    Ok(ExpectAndSkipRejectedEarlyData {
                         skip_data_left: skip_early_data,
                         next,
-                    })
+                    }
                     .into())
                 } else {
                     Ok(next.into())
@@ -522,18 +534,18 @@ mod client_hello {
 
             if doing_client_auth {
                 if hs.config.cert_decompressors.is_empty() {
-                    Ok(Box::new(ExpectCertificate {
+                    Ok(ExpectCertificate {
                         hs,
                         key_schedule: key_schedule_traffic,
                         expected_certificate_type,
-                    })
+                    }
                     .into())
                 } else {
-                    Ok(Box::new(ExpectCertificateOrCompressedCertificate {
+                    Ok(ExpectCertificateOrCompressedCertificate {
                         hs,
                         key_schedule: key_schedule_traffic,
                         expected_certificate_type,
-                    })
+                    }
                     .into())
                 }
             } else if let (Some(max_length), false) = (early_data_max_length, cx.protocol.is_quic())
@@ -541,19 +553,19 @@ mod client_hello {
                 // Not used for QUIC: RFC 9001 §8.3: Clients MUST NOT send the EndOfEarlyData
                 // message. A server MUST treat receipt of a CRYPTO frame in a 0-RTT packet as a
                 // connection error of type PROTOCOL_VIOLATION.
-                Ok(Box::new(ExpectEarlyData {
+                Ok(ExpectEarlyData {
                     hs,
                     key_schedule: key_schedule_traffic,
                     peer_identity: resuming.and_then(|psk| psk.session.common.peer_identity),
                     remaining_length: max_length as usize,
-                })
+                }
                 .into())
             } else {
-                Ok(Box::new(ExpectFinished {
+                Ok(ExpectFinished {
                     hs,
                     key_schedule: key_schedule_traffic,
                     peer_identity: resuming.and_then(|psk| psk.session.common.peer_identity),
-                })
+                }
                 .into())
             }
         }
@@ -1026,14 +1038,25 @@ mod client_hello {
     }
 }
 
-struct ExpectAndSkipRejectedEarlyData {
+peer_states! {
+    Tls13, ServerSide, &'static Tls13CipherSuite;
+    Certificate(ExpectCertificate): hs.suite,
+    CertificateOrCompressedCertificate(ExpectCertificateOrCompressedCertificate): hs.suite,
+    CertificateVerify(ExpectCertificateVerify): hs.suite,
+    EarlyData(ExpectEarlyData): hs.suite,
+    Finished(ExpectFinished): hs.suite,
+    RejectedEarlyData(ExpectAndSkipRejectedEarlyData): next.first.suite,
+    RetriedClientHello(ExpectRetriedClientHello): first.suite,
+}
+
+pub(crate) struct ExpectAndSkipRejectedEarlyData {
     skip_data_left: usize,
-    next: Box<client_hello::ExpectRetriedClientHello>,
+    next: ExpectRetriedClientHello,
 }
 
 impl State<ServerSide> for ExpectAndSkipRejectedEarlyData {
     fn handle<'m>(
-        mut self: Box<Self>,
+        mut self,
         input: Input<'m>,
         output: &mut dyn Output<'m>,
     ) -> Result<Next<ServerSide>, Error> {
@@ -1052,13 +1075,7 @@ impl State<ServerSide> for ExpectAndSkipRejectedEarlyData {
     }
 }
 
-impl From<Box<ExpectAndSkipRejectedEarlyData>> for Next<ServerSide> {
-    fn from(value: Box<ExpectAndSkipRejectedEarlyData>) -> Self {
-        Self::Peer(PeerState::Tls13(value))
-    }
-}
-
-struct ExpectCertificateOrCompressedCertificate {
+pub(crate) struct ExpectCertificateOrCompressedCertificate {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     expected_certificate_type: CertificateType,
@@ -1066,7 +1083,7 @@ struct ExpectCertificateOrCompressedCertificate {
 
 impl State<ServerSide> for ExpectCertificateOrCompressedCertificate {
     fn handle(
-        self: Box<Self>,
+        self,
         input: Input<'_>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
@@ -1100,12 +1117,6 @@ impl State<ServerSide> for ExpectCertificateOrCompressedCertificate {
                 ],
             )),
         }
-    }
-}
-
-impl From<Box<ExpectCertificateOrCompressedCertificate>> for Next<ServerSide> {
-    fn from(value: Box<ExpectCertificateOrCompressedCertificate>) -> Self {
-        Self::Peer(PeerState::Tls13(value))
     }
 }
 
@@ -1163,7 +1174,7 @@ impl ExpectCompressedCertificate {
     }
 }
 
-struct ExpectCertificate {
+pub(crate) struct ExpectCertificate {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     expected_certificate_type: CertificateType,
@@ -1215,29 +1226,29 @@ impl ExpectCertificate {
             if !mandatory {
                 debug!("client auth requested but no certificate supplied");
                 self.hs.transcript.abandon_client_auth();
-                return Ok(Box::new(ExpectFinished {
+                return Ok(ExpectFinished {
                     hs: self.hs,
                     key_schedule: self.key_schedule,
                     peer_identity: None,
-                })
+                }
                 .into());
             }
 
             return Err(PeerMisbehaved::NoCertificatesPresented.into());
         };
 
-        Ok(Box::new(AwaitClientIdentityVerification {
+        Ok(AwaitClientIdentityVerification {
             hs: self.hs,
             key_schedule: self.key_schedule,
             peer_identity: peer_identity.into_owned(),
-        })
+        }
         .into())
     }
 }
 
 impl State<ServerSide> for ExpectCertificate {
     fn handle(
-        self: Box<Self>,
+        self,
         input: Input<'_>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
@@ -1245,17 +1256,17 @@ impl State<ServerSide> for ExpectCertificate {
     }
 }
 
-impl From<Box<ExpectCertificate>> for Next<ServerSide> {
-    fn from(value: Box<ExpectCertificate>) -> Self {
-        Self::Peer(PeerState::Tls13(value))
-    }
-}
-
 // --- Verify the client's identity
-struct AwaitClientIdentityVerification {
+pub(crate) struct AwaitClientIdentityVerification {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     peer_identity: Identity<'static>,
+}
+
+impl AwaitClientIdentityVerification {
+    pub(super) fn suite(&self) -> &'static Tls13CipherSuite {
+        self.hs.suite
+    }
 }
 
 impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
@@ -1274,26 +1285,28 @@ impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
     }
 
     fn continue_with(
-        self: Box<Self>,
+        self,
         peer_identity: VerifiedIdentity<'static>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
-        Ok(Box::new(ExpectCertificateVerify {
+        Ok(ExpectCertificateVerify {
             hs: self.hs,
             key_schedule: self.key_schedule,
             peer_identity,
-        })
+        }
         .into())
     }
 }
 
-impl From<Box<AwaitClientIdentityVerification>> for Next<ServerSide> {
-    fn from(value: Box<AwaitClientIdentityVerification>) -> Self {
-        Self::Application(ApplicationState::VerifyClientIdentity(value))
+impl From<AwaitClientIdentityVerification> for Next<ServerSide> {
+    fn from(value: AwaitClientIdentityVerification) -> Self {
+        Self::Application(ApplicationState::VerifyClientIdentity(
+            VerifyClientIdentity::Tls13(value),
+        ))
     }
 }
 
-struct ExpectCertificateVerify {
+pub(crate) struct ExpectCertificateVerify {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     peer_identity: VerifiedIdentity<'static>,
@@ -1301,7 +1314,7 @@ struct ExpectCertificateVerify {
 
 impl State<ServerSide> for ExpectCertificateVerify {
     fn handle(
-        mut self: Box<Self>,
+        mut self,
         Input { message, .. }: Input<'_>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
@@ -1325,25 +1338,19 @@ impl State<ServerSide> for ExpectCertificateVerify {
         trace!("client CertificateVerify OK");
 
         self.hs.transcript.add_message(&message);
-        Ok(Box::new(ExpectFinished {
+        Ok(ExpectFinished {
             hs: self.hs,
             key_schedule: self.key_schedule,
             peer_identity: Some(self.peer_identity),
-        })
+        }
         .into())
-    }
-}
-
-impl From<Box<ExpectCertificateVerify>> for Next<ServerSide> {
-    fn from(value: Box<ExpectCertificateVerify>) -> Self {
-        Self::Peer(PeerState::Tls13(value))
     }
 }
 
 // --- Process (any number of) early ApplicationData messages,
 //     followed by a terminating handshake EndOfEarlyData message ---
 
-struct ExpectEarlyData {
+pub(crate) struct ExpectEarlyData {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     peer_identity: Option<VerifiedIdentity<'static>>,
@@ -1352,7 +1359,7 @@ struct ExpectEarlyData {
 
 impl State<ServerSide> for ExpectEarlyData {
     fn handle<'m>(
-        mut self: Box<Self>,
+        mut self,
         input: Input<'m>,
         output: &mut dyn Output<'m>,
     ) -> Result<Next<ServerSide>, Error> {
@@ -1379,11 +1386,11 @@ impl State<ServerSide> for ExpectEarlyData {
                 self.hs
                     .transcript
                     .add_message(&input.message);
-                Ok(Box::new(ExpectFinished {
+                Ok(ExpectFinished {
                     hs: self.hs,
                     key_schedule: self.key_schedule,
                     peer_identity: self.peer_identity,
-                })
+                }
                 .into())
             }
             payload => Err(inappropriate_handshake_message(
@@ -1392,12 +1399,6 @@ impl State<ServerSide> for ExpectEarlyData {
                 &[HandshakeType::EndOfEarlyData],
             )),
         }
-    }
-}
-
-impl From<Box<ExpectEarlyData>> for Next<ServerSide> {
-    fn from(value: Box<ExpectEarlyData>) -> Self {
-        Self::Peer(PeerState::Tls13(value))
     }
 }
 
@@ -1527,7 +1528,7 @@ impl<'a> Codec<'a> for ZeroizingCow<'a> {
     }
 }
 
-struct ExpectFinished {
+pub(crate) struct ExpectFinished {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     peer_identity: Option<VerifiedIdentity<'static>>,
@@ -1625,7 +1626,7 @@ impl ExpectFinished {
 
 impl State<ServerSide> for ExpectFinished {
     fn handle(
-        mut self: Box<Self>,
+        mut self,
         input: Input<'_>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
@@ -1693,12 +1694,6 @@ impl State<ServerSide> for ExpectFinished {
             })
             .into(),
         })
-    }
-}
-
-impl From<Box<ExpectFinished>> for Next<ServerSide> {
-    fn from(value: Box<ExpectFinished>) -> Self {
-        Self::Peer(PeerState::Tls13(value))
     }
 }
 

@@ -90,6 +90,49 @@ impl<Side: SideData, T: Transport> Handshaking<Side::PeerState, Side, T> {
     }
 }
 
+/// Defines the handshake states of one protocol version that need input from the peer.
+///
+/// For each state, this takes the path to the field that has the negotiated cipher suite.
+macro_rules! peer_states {
+    (
+        $version:ident, $side:ty, $suite:ty;
+        $($variant:ident($state:ty): $($path:ident).+,)+
+    ) => {
+        /// Handshake states that need input from the peer.
+        pub(crate) enum PeerState {
+            $($variant($state),)+
+        }
+
+        impl PeerState {
+            fn handle<'m>(
+                self,
+                input: Input<'m>,
+                output: &mut dyn Output<'m>,
+            ) -> Result<Next<$side>, Error> {
+                match self {
+                    $(Self::$variant(state) => state.handle(input, output),)+
+                }
+            }
+
+            pub(super) fn suite(&self) -> $suite {
+                match self {
+                    $(Self::$variant(state) => state.$($path).+,)+
+                }
+            }
+        }
+
+        $(
+            impl From<$state> for Next<$side> {
+                fn from(state: $state) -> Self {
+                    Self::Peer(super::hs::PeerState::$version(PeerState::$variant(state)))
+                }
+            }
+        )+
+    };
+}
+
+pub(crate) use peer_states;
+
 /// The parts of a handshake that do not depend on its state.
 pub(crate) struct Context<Side: SideData, T: Transport> {
     pub(crate) side: Side,
@@ -235,7 +278,7 @@ impl<T: Transport> From<Handshaking<Next<ClientSide>, ClientSide, T>> for Client
 ///
 /// The handshake can be progressed by choosing a [`ServerConfig`] based on
 /// [`Self::client_hello()`] and providing it to [`Self::choose_config()`].
-pub struct Accepted<T: Transport>(pub(crate) Handshaking<Box<ChooseConfig>, ServerSide, T>);
+pub struct Accepted<T: Transport>(pub(crate) Handshaking<ChooseConfig, ServerSide, T>);
 
 impl<T: Transport> Accepted<T> {
     /// Get the [`ClientHello`] for this connection.
@@ -337,7 +380,7 @@ impl<T: Transport> fmt::Debug for Accepted<T> {
 /// [`quic::ServerHandshake::NeedsInput`]: crate::quic::ServerHandshake::NeedsInput
 /// [`quic::ClientHandshake::NeedsInput`]: crate::quic::ClientHandshake::NeedsInput
 pub struct VerifyPeerIdentity<Side: SideData, T: Transport>(
-    Handshaking<Box<dyn VerifySidePeerIdentity<Side>>, Side, T>,
+    Handshaking<Side::VerifyState, Side, T>,
 );
 
 impl<Side: SideData, T: Transport> VerifyPeerIdentity<Side, T> {

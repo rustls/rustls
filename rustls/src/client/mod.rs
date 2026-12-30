@@ -47,10 +47,10 @@ pub use handy::ClientSessionMemoryCache;
 mod hs;
 pub(crate) use hs::{ClientHandler, PeerState};
 
-mod tls12;
+pub(crate) mod tls12;
 pub(crate) use tls12::TLS12_HANDLER;
 
-mod tls13;
+pub(crate) mod tls13;
 pub(crate) use tls13::TLS13_HANDLER;
 
 /// Dangerous configuration that should be audited and used with extreme care.

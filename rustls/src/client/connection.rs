@@ -1,16 +1,15 @@
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use pki_types::ServerName;
 
 use super::config::ClientConfig;
-use super::hs::{ClientHelloInput, PeerState};
+use super::hs::{ClientHelloInput, PeerState, VerifyServerIdentity};
 use crate::client::EchStatus;
 use crate::common_state::{EarlyDataEvent, Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
     ClientNext, CompletedHandshake, Context, DataKind, Handshaking, NeedsInput, Next, Processed,
-    SendPath, SideData, Tcp, Transport, VerifyPeerIdentity, VerifySidePeerIdentity,
+    SendPath, SideData, Tcp, Transport, VerifyPeerIdentity,
 };
 #[cfg(doc)]
 use crate::crypto;
@@ -324,7 +323,8 @@ impl SideOutput for ClientSide {
 
 impl crate::conn::private::Side for ClientSide {
     type PeerState = PeerState;
-    type ApplicationState = Box<dyn VerifySidePeerIdentity<Self>>;
+    type ApplicationState = VerifyServerIdentity;
+    type VerifyState = VerifyServerIdentity;
 }
 
 #[derive(Debug)]

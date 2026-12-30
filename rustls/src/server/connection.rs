@@ -15,7 +15,7 @@ use crate::conn::{
 use crate::crypto::cipher::OutboundPlain;
 use crate::error::Error;
 use crate::quic::ServerHandshake as QuicServerHandshake;
-use crate::server::hs::{ApplicationState, PeerState, ReadClientHello};
+use crate::server::hs::{ApplicationState, PeerState, ReadClientHello, VerifyClientIdentity};
 use crate::verify::ClientIdentity;
 
 impl<T: Transport> Handshaking<PeerState, ServerSide, T> {
@@ -202,6 +202,7 @@ impl SideOutput for ServerSide {
 impl crate::conn::private::Side for ServerSide {
     type PeerState = PeerState;
     type ApplicationState = ApplicationState;
+    type VerifyState = VerifyClientIdentity;
 }
 
 impl fmt::Debug for ServerSide {

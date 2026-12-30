@@ -23,7 +23,9 @@ pub mod kernel;
 
 mod handshake;
 pub use handshake::{Accepted, CompletedHandshake, Tcp, Transport, VerifyPeerIdentity};
-pub(crate) use handshake::{ClientNext, Context, Handshaking, Processed, ServerNext, sealed};
+pub(crate) use handshake::{
+    ClientNext, Context, Handshaking, Processed, ServerNext, peer_states, sealed,
+};
 
 mod receive;
 pub(crate) use receive::{
@@ -376,17 +378,14 @@ impl<S: SideData> fmt::Debug for NeedsInput<S> {
     }
 }
 
-/// Dynamically-dispatched state machine, to maintain static unreachability of
-/// per-protocol-version code.
-pub(crate) trait State<Side: SideData>: Send + Sync {
-    /// Advance the state machine using `input` and emitting data to `output`.
-    fn handle<'m>(
-        self: Box<Self>,
-        input: Input<'m>,
-        output: &mut dyn Output<'m>,
-    ) -> Result<Next<Side>, Error>;
-
-    fn handle_decrypt_error(&mut self) {}
+/// A handshake state that needs input from the peer.
+///
+/// To maintain static unreachability of per-protocol-version code, call this via the handler for
+/// that version.
+pub(crate) trait State<Side: SideData> {
+    /// Progress using `input` and emitting data to `output`.
+    fn handle<'m>(self, input: Input<'m>, output: &mut dyn Output<'m>)
+    -> Result<Next<Side>, Error>;
 }
 
 /// Dynamically-dispatched state for a completed handshake, to maintain static unreachability of
@@ -405,12 +404,12 @@ pub(crate) trait TrafficState: Send + Sync {
     ) -> Result<(PartiallyExtractedSecrets, Box<dyn KernelState + 'static>), Error>;
 }
 
-/// Trait to maintain static unreachablity of per-protocol-version code.
-pub(crate) trait VerifySidePeerIdentity<Side: SideData>: Send + Sync {
+/// A handshake state that needs the peer's identity to be verified.
+pub(crate) trait VerifySidePeerIdentity<Side: SideData> {
     fn presented_identity(&self) -> Result<Side::PeerIdentity<'_>, Error>;
     fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error>;
     fn continue_with(
-        self: Box<Self>,
+        self,
         verified: VerifiedIdentity<'static>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<Side>, Error>;
@@ -595,6 +594,10 @@ pub(crate) mod private {
         type PeerState: StateMachine<Output = Next<Self>>;
         /// Handshake states that need input from the application.
         type ApplicationState;
+        /// Handshake states that need the peer's identity to be verified.
+        type VerifyState: VerifySidePeerIdentity<Self>
+        where
+            Self: SideData;
     }
 
     pub(crate) trait SideOutput {

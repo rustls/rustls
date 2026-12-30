@@ -105,7 +105,16 @@ impl fmt::Debug for SupportedCipherSuite {
     }
 }
 
-pub(crate) trait Suite: fmt::Debug {
+pub(crate) trait Suite: fmt::Debug + Sized {
+    /// Client handshake states that need input from the server.
+    type ClientPeerState;
+    /// Client handshake state that needs the server's identity to be verified.
+    type AwaitServerIdentityVerification;
+    /// Server handshake states that need input from the client.
+    type ServerPeerState;
+    /// Server handshake state that needs the client's identity to be verified.
+    type AwaitClientIdentityVerification;
+
     fn client_handler(&self) -> &'static dyn crate::client::ClientHandler<Self>;
 
     fn server_handler(&self) -> &'static dyn crate::server::ServerHandler<Self>;

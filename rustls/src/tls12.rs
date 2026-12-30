@@ -17,6 +17,7 @@ use crate::error::{ApiMisuse, Error, InvalidMessage};
 use crate::msgs::{Codec, HandshakeAlignedProof, KxDecode, Reader};
 use crate::suites::{CipherSuiteCommon, PartiallyExtractedSecrets, Suite, SupportedCipherSuite};
 use crate::version::Tls12Version;
+use crate::{client, server};
 
 /// A TLS 1.2 cipher suite supported by rustls.
 #[expect(clippy::exhaustive_structs)]
@@ -87,11 +88,16 @@ impl Tls12CipherSuite {
 }
 
 impl Suite for Tls12CipherSuite {
-    fn client_handler(&self) -> &'static dyn crate::client::ClientHandler<Self> {
+    type ClientPeerState = client::tls12::PeerState;
+    type AwaitServerIdentityVerification = client::tls12::AwaitServerIdentityVerification;
+    type ServerPeerState = server::tls12::PeerState;
+    type AwaitClientIdentityVerification = server::tls12::AwaitClientIdentityVerification;
+
+    fn client_handler(&self) -> &'static dyn client::ClientHandler<Self> {
         self.protocol_version.client
     }
 
-    fn server_handler(&self) -> &'static dyn crate::server::ServerHandler<Self> {
+    fn server_handler(&self) -> &'static dyn server::ServerHandler<Self> {
         self.protocol_version.server
     }
 
