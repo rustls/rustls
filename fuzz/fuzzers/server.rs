@@ -10,25 +10,11 @@ use rustls::server::{Accepted, ServerHandshake};
 use rustls::{Connection, Error, ServerConfig, ServerSide, Tcp, VecInput};
 
 fuzz_target!(|data: &[u8]| {
-    match data.split_first() {
-        Some((0x00, rest)) => fuzz_buffered_api(rest),
-        Some((0x01, rest)) => fuzz_handshake_api(rest),
-        Some((_, _)) | None => {}
+    // The first byte used to select an API; skip it to keep the corpus valid.
+    if let Some((_, rest)) = data.split_first() {
+        fuzz_handshake_api(rest);
     }
 });
-
-fn fuzz_buffered_api(data: &[u8]) {
-    let config = Arc::new(
-        ServerConfig::builder(rustls_fuzzing_provider::PROVIDER.into())
-            .with_no_client_auth()
-            .with_server_credential_resolver(rustls_fuzzing_provider::server_cert_resolver())
-            .unwrap(),
-    );
-    let mut stream = io::Cursor::new(data);
-    let mut server = Connection::new(config).unwrap();
-
-    service_connection(&mut stream, &mut VecInput::default(), &mut server);
-}
 
 fn fuzz_handshake_api(data: &[u8]) {
     let mut server = ServerHandshake::start();
@@ -46,8 +32,12 @@ fn fuzz_handshake_api(data: &[u8]) {
 
         server = match next {
             Ok(ServerHandshake::NeedsInput(next)) => next,
-            // the handshake completed, failed, or reached a state this
-            // configuration cannot produce: nothing more to feed it.
+            Ok(ServerHandshake::Complete(conn)) => {
+                service_connection(&mut stream, &mut input, conn);
+                break;
+            }
+            // the handshake failed, or reached a state this configuration
+            // cannot produce: nothing more to feed it.
             Ok(_) | Err(_) => break,
         };
 
@@ -72,10 +62,9 @@ fn choose_config(accepted: Accepted<Tcp>, output: &mut Vec<u8>) -> Result<Server
 fn service_connection(
     stream: &mut dyn io::Read,
     input: &mut VecInput,
-    server: &mut Connection<ServerSide, Tcp>,
+    mut server: Connection<ServerSide, Tcp>,
 ) {
     loop {
-        let rd = input.read(stream);
         if server
             .read_tls(input, &mut Vec::new())
             .handle_all(&mut Vec::new())
@@ -84,7 +73,7 @@ fn service_connection(
             break;
         }
 
-        if matches!(rd, Ok(0) | Err(_)) {
+        if matches!(input.read(stream), Ok(0) | Err(_)) {
             break;
         }
     }

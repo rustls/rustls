@@ -6,7 +6,8 @@ extern crate rustls;
 use std::io;
 use std::sync::Arc;
 
-use rustls::{ClientConfig, VecInput};
+use rustls::client::ClientHandshake;
+use rustls::{ClientConfig, ClientSide, Connection, Tcp, VecInput};
 
 fuzz_target!(|data: &[u8]| {
     let config = Arc::new(
@@ -19,23 +20,51 @@ fuzz_target!(|data: &[u8]| {
     let hostname = "localhost".try_into().unwrap();
     let mut client = config
         .connect(hostname)
-        .build(&mut Vec::new())
+        .start_handshake(&mut Vec::new())
         .unwrap();
 
     let mut stream = io::Cursor::new(data);
     let mut input = VecInput::default();
+    let mut output = Vec::new();
     loop {
-        let rd = input.read(&mut stream);
+        let rd = input.read(&mut stream).unwrap_or(0);
+
+        let next = match client.process(&mut input, &mut output) {
+            Ok(ClientHandshake::VerifyServerIdentity(verify)) => verify.with_config(&mut output),
+            other => other,
+        };
+
+        client = match next {
+            Ok(ClientHandshake::NeedsInput(next)) => next,
+            Ok(ClientHandshake::Complete(conn)) => {
+                service_connection(&mut stream, &mut input, conn);
+                break;
+            }
+            Ok(_) | Err(_) => break,
+        };
+
+        if rd == 0 {
+            break;
+        }
+    }
+});
+
+fn service_connection(
+    stream: &mut dyn io::Read,
+    input: &mut VecInput,
+    mut client: Connection<ClientSide, Tcp>,
+) {
+    loop {
         if client
-            .read_tls(&mut input, &mut Vec::new())
+            .read_tls(input, &mut Vec::new())
             .handle_all(&mut Vec::new())
             .is_err()
         {
             break;
         }
 
-        if matches!(rd, Ok(0) | Err(_)) {
+        if matches!(input.read(stream), Ok(0) | Err(_)) {
             break;
         }
     }
-});
+}
