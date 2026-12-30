@@ -34,8 +34,9 @@ use rustls::crypto::{CryptoProvider, Identity};
 use rustls::enums::{ApplicationProtocol, ProtocolVersion};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::{ClientConfig, ClientSide, Connection, RootCertStore, Tcp, VecInput};
+use rustls::{ClientConfig, ClientSide, Connection, NeedsInput, RootCertStore, Tcp, VecInput};
 use rustls_aws_lc_rs as provider;
+use rustls_util::{HandshakeError, complete_handshake};
 use tracing::Level;
 
 const CLIENT: mio::Token = mio::Token(0);
@@ -46,7 +47,7 @@ struct TlsClient {
     socket: TcpStream,
     closing: bool,
     clean_closure: bool,
-    tls_conn: Connection<ClientSide, Tcp>,
+    tls_state: TlsState,
     input: VecInput,
     received_plaintext: Vec<u8>,
     output: Vec<u8>,
@@ -56,15 +57,15 @@ struct TlsClient {
 impl TlsClient {
     fn new(sock: TcpStream, server_name: ServerName<'static>, cfg: Arc<ClientConfig>) -> Self {
         let mut output = Vec::new();
-        let tls_conn = cfg
+        let handshake = cfg
             .connect(server_name)
-            .build(&mut output)
+            .start_handshake(&mut output)
             .unwrap();
         Self {
             socket: sock,
             closing: false,
             clean_closure: false,
-            tls_conn,
+            tls_state: TlsState::Handshaking(handshake),
             input: VecInput::default(),
             received_plaintext: Vec::new(),
             output,
@@ -105,18 +106,22 @@ impl TlsClient {
 
     /// Encrypt any queued plaintext once the handshake has completed.
     fn flush_pending(&mut self) {
-        if self.tls_conn.is_handshaking() || self.pending.is_empty() {
+        let TlsState::Connected(conn) = &mut self.tls_state else {
             return;
-        }
+        };
 
         let pending = mem::take(&mut self.pending);
-        self.tls_conn
-            .write((&pending).into(), &mut self.output)
+        conn.write((&pending).into(), &mut self.output)
             .unwrap();
     }
 
     /// We're ready to do a read.
     fn do_read(&mut self) {
+        if let TlsState::Handshaking(_) = self.tls_state {
+            self.do_handshake();
+            return;
+        }
+
         // Read TLS data.  This fails if the underlying TCP connection
         // is broken.
         match self.input.read(&mut self.socket) {
@@ -140,12 +145,52 @@ impl TlsClient {
             Ok(_) => {}
         };
 
+        self.process_input();
+    }
+
+    /// Progress the handshake as far as the socket allows.
+    fn do_handshake(&mut self) {
+        let TlsState::Handshaking(handshake) = mem::take(&mut self.tls_state) else {
+            return;
+        };
+
+        let result = complete_handshake(
+            handshake,
+            &mut self.socket,
+            &mut self.input,
+            &mut self.output,
+        );
+
+        self.tls_state = match result {
+            Ok(conn) => TlsState::Connected(conn),
+            Err(HandshakeError::WouldBlock(handshake)) => {
+                self.tls_state = TlsState::Handshaking(*handshake);
+                return;
+            }
+            Err(error) => {
+                println!("TLS handshake error: {:?}", io::Error::from(error));
+                self.closing = true;
+                return;
+            }
+        };
+
+        // Application data may have arrived along with the end of the handshake.
+        self.process_input();
+
+        // Encrypt any plaintext that was queued while the handshake was in progress.
+        self.flush_pending();
+    }
+
+    /// Process TLS data in our input buffer.
+    fn process_input(&mut self) {
+        let TlsState::Connected(conn) = &mut self.tls_state else {
+            return;
+        };
+
         // Reading some TLS data might have yielded new TLS
         // messages to process.  Errors from this indicate
         // TLS protocol problems and are fatal.
-        let mut iter = self
-            .tls_conn
-            .read_tls(&mut self.input, &mut self.output);
+        let mut iter = conn.read_tls(&mut self.input, &mut self.output);
 
         // Having read some TLS data, and processed any new messages,
         // we might have new plaintext as a result.
@@ -174,10 +219,6 @@ impl TlsClient {
             self.clean_closure = true;
             self.closing = true;
         }
-
-        // Once the handshake has completed, encrypt any plaintext that
-        // was queued while it was in progress.
-        self.flush_pending();
     }
 
     fn do_write(&mut self) {
@@ -218,6 +259,15 @@ impl TlsClient {
     fn is_closed(&self) -> bool {
         self.closing
     }
+}
+
+/// The state of the TLS-level connection.
+#[derive(Default)]
+enum TlsState {
+    Handshaking(NeedsInput<ClientSide>),
+    Connected(Connection<ClientSide, Tcp>),
+    #[default]
+    Failed,
 }
 
 /// Connects to the TLS server at hostname:PORT.  The default PORT
