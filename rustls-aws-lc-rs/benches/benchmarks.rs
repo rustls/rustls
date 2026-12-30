@@ -121,11 +121,11 @@ fn bench_clienthello(c: &mut Criterion) {
 
 fn do_client_hello(config: &Arc<ClientConfig>) -> usize {
     let mut buf = vec![];
-    let conn = config
+    let handshake = config
         .connect("localhost".try_into().unwrap())
-        .build(&mut buf)
+        .start_handshake(&mut buf)
         .unwrap();
-    black_box(conn);
+    black_box(handshake);
     let len = buf.len();
     black_box(buf);
     len
