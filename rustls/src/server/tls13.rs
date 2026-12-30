@@ -1686,7 +1686,7 @@ impl State<ServerSide> for ExpectFinished {
         Ok(match key_schedule_recv.is_quic() {
             true => Box::new(ExpectQuicTraffic { _fin_verified: fin }).into(),
             false => Box::new(ExpectTraffic {
-                config: self.hs.config,
+                enable_secret_extraction: self.hs.config.enable_secret_extraction,
                 counters: TrafficTemperCounters::default(),
                 key_schedule_recv,
                 _fin_verified: fin,
@@ -1714,7 +1714,7 @@ struct HandshakeState {
 
 // --- Process traffic ---
 pub(super) struct ExpectTraffic {
-    config: Arc<ServerConfig>,
+    enable_secret_extraction: bool,
     key_schedule_recv: KeyScheduleTrafficReceive,
     counters: TrafficTemperCounters,
     _fin_verified: FinishedMessageVerified,
@@ -1783,7 +1783,7 @@ impl TrafficState for ExpectTraffic {
         self: Box<Self>,
         send_keys: &Option<Box<KeyScheduleTrafficSend>>,
     ) -> Result<(PartiallyExtractedSecrets, Box<dyn KernelState + 'static>), Error> {
-        if !self.config.enable_secret_extraction {
+        if !self.enable_secret_extraction {
             return Err(ApiMisuse::SecretExtractionRequiresPriorOptIn.into());
         }
         let Some(send_keys) = send_keys else {
