@@ -17,7 +17,6 @@ use crate::crypto::{CipherSuite, CryptoProvider, SelectedCredential, SignatureSc
 use crate::enums::{ApplicationProtocol, CertificateType, HandshakeType, ProtocolVersion};
 use crate::error::{ApiMisuse, Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHashBuffer;
-use crate::kernel::KernelState;
 use crate::msgs::{
     ClientHelloPayload, Compression, EncryptedExtensions, HandshakeAlignedProof,
     HandshakeMessagePayload, HandshakePayload, KeyShareEntry, Message, MessagePayload, Random,
@@ -26,11 +25,10 @@ use crate::msgs::{
 };
 use crate::sealed::Sealed;
 use crate::server::ServerSide;
-use crate::suites::{PartiallyExtractedSecrets, Suite};
+use crate::suites::Suite;
 use crate::sync::Arc;
 use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
-use crate::tls13::key_schedule::KeyScheduleTrafficSend;
 use crate::tracing::{debug, trace};
 
 pub(crate) enum ServerState {
@@ -57,46 +55,24 @@ impl crate::conn::StateMachine for ServerState {
     fn handle<'m>(self, input: Input<'m>, output: &mut dyn Output<'m>) -> Result<Self, Error> {
         match self {
             Self::ReadClientHello(r) => r.handle(input, output),
-            Self::ChooseConfig(_) | Self::VerifyClientIdentity(_) => {
+            Self::ChooseConfig(_) | Self::VerifyClientIdentity(_) | Self::Traffic(_) => {
                 Err(Error::Unreachable("state cannot process a message"))
             }
             Self::Tls12(sm) => sm.handle(input, output),
             Self::Tls13(sm) => sm.handle(input, output),
-            Self::Traffic(sm) => Ok(Self::Traffic(sm.handle(input, output)?)),
         }
     }
 
     fn wants_input(&self) -> bool {
-        !matches!(self, Self::ChooseConfig(_) | Self::VerifyClientIdentity(_))
-    }
-
-    fn handle_without_input(self, output: &mut dyn Output<'_>) -> Result<Self, Error> {
-        match self {
-            Self::VerifyClientIdentity(vci) => {
-                let verified = vci.verify_with_config()?;
-                vci.continue_with(verified, output)
-            }
-            _ => Ok(self),
-        }
-    }
-
-    fn is_traffic(&self) -> bool {
-        matches!(self, Self::Traffic(_))
+        !matches!(
+            self,
+            Self::ChooseConfig(_) | Self::VerifyClientIdentity(_) | Self::Traffic(_)
+        )
     }
 
     fn handle_decrypt_error(&mut self) {
         if let Self::Tls12(sm) | Self::Tls13(sm) = self {
             sm.handle_decrypt_error();
-        }
-    }
-
-    fn into_external_state(
-        self,
-        send_keys: &Option<Box<KeyScheduleTrafficSend>>,
-    ) -> Result<(PartiallyExtractedSecrets, Box<dyn KernelState + 'static>), Error> {
-        match self {
-            Self::Traffic(sm) => sm.into_external_state(send_keys),
-            _ => Err(Error::HandshakeNotComplete),
         }
     }
 }

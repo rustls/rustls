@@ -8,8 +8,8 @@ use super::config::ServerConfig;
 use crate::common_state::{CommonState, Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
-    Accepted, Connection, DataKind, KeyingMaterialExporter, NeedsInput, Processed, SendPath,
-    ServerNext, SideData, Tcp, Transport, VerifyPeerIdentity,
+    Accepted, Connection, Context, DataKind, Handshaking, KeyingMaterialExporter, NeedsInput,
+    Processed, SendPath, ServerNext, SideData, Tcp, Transport, VerifyPeerIdentity,
 };
 use crate::crypto::cipher::OutboundPlain;
 use crate::error::Error;
@@ -17,13 +17,15 @@ use crate::quic::ServerHandshake as QuicServerHandshake;
 use crate::server::hs::{ReadClientHello, ServerState};
 use crate::verify::ClientIdentity;
 
-impl<T: Transport> Connection<ServerSide, T> {
+impl<T: Transport> Handshaking<ServerState, ServerSide, T> {
     pub(crate) fn for_acceptor(transport: T) -> Self {
         Self {
-            state: Ok(ReadClientHello::new(transport.protocol()).into()),
-            side: ServerSide::default(),
-            transport,
-            common: CommonState::new(Side::Server, FipsStatus::Unvalidated),
+            state: ReadClientHello::new(transport.protocol()).into(),
+            cx: Context {
+                side: ServerSide::default(),
+                common: CommonState::new(Side::Server, FipsStatus::Unvalidated),
+                transport,
+            },
         }
     }
 }
@@ -66,7 +68,7 @@ impl ServerHandshake {
     ///
     /// The returned object should be fed data from a single potential client.
     pub fn start() -> NeedsInput<ServerSide> {
-        NeedsInput::new(Connection::for_acceptor(Tcp))
+        NeedsInput(Handshaking::for_acceptor(Tcp))
     }
 }
 
@@ -74,28 +76,23 @@ impl TryFrom<Processed<ServerSide, Tcp>> for ServerHandshake {
     type Error = Error;
 
     fn try_from(processed: Processed<ServerSide, Tcp>) -> Result<Self, Error> {
-        match processed {
-            Processed::Progress(conn) => Self::try_from(conn),
-            Processed::EarlyData { conn, data } => {
-                Ok(Self::EarlyData(ReceivedEarlyData { data, conn }))
+        Ok(match processed {
+            Processed::Progress(next) => Self::from(next),
+            Processed::EarlyData { next, data } => {
+                Self::EarlyData(ReceivedEarlyData { data, next })
             }
-        }
+        })
     }
 }
 
-impl TryFrom<Connection<ServerSide, Tcp>> for ServerHandshake {
-    type Error = Error;
-
-    fn try_from(conn: Connection<ServerSide, Tcp>) -> Result<Self, Error> {
-        Ok(match ServerNext::try_from(conn)? {
-            ServerNext::NeedsInput(conn) => Self::NeedsInput(NeedsInput(conn)),
-
+impl From<Handshaking<ServerState, ServerSide, Tcp>> for ServerHandshake {
+    fn from(handshaking: Handshaking<ServerState, ServerSide, Tcp>) -> Self {
+        match ServerNext::from(handshaking) {
+            ServerNext::NeedsInput(next) => Self::NeedsInput(NeedsInput(next)),
             ServerNext::ChooseConfig(accepted) => Self::Accepted(accepted),
-
             ServerNext::VerifyClientIdentity(verify) => Self::VerifyClientIdentity(verify),
-
             ServerNext::Complete(conn) => Self::Complete(conn),
-        })
+        }
     }
 }
 
@@ -112,7 +109,7 @@ impl NeedsInput<ServerSide> {
     /// - Client authentication was not requested.
     /// - The server has sent its first flight of handshake messages.
     pub fn half_rtt_data(&mut self) -> Option<WriteHalfRttData<'_>> {
-        let send = &mut self.0.common.send;
+        let send = &mut self.0.cx.common.send;
         send.may_send_application_data
             .then_some(WriteHalfRttData { send })
     }
@@ -225,7 +222,7 @@ impl fmt::Debug for ServerSide {
 /// [RFC 9846 appendix F.5]: https://www.rfc-editor.org/info/rfc9846#appendix-F.5
 pub struct ReceivedEarlyData {
     data: Vec<u8>,
-    conn: Connection<ServerSide, Tcp>,
+    next: Handshaking<ServerState, ServerSide, Tcp>,
 }
 
 impl ReceivedEarlyData {
@@ -234,12 +231,12 @@ impl ReceivedEarlyData {
     /// The returned [`NeedsInput`] should be given the same input buffer: it may
     /// already contain further messages from the client.
     pub fn into_next(self) -> (Vec<u8>, NeedsInput<ServerSide>) {
-        (self.data, NeedsInput(self.conn))
+        (self.data, NeedsInput(self.next))
     }
 
     #[doc = include_str!("../doc/early_exporter.md")]
     pub fn early_exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
-        self.conn.common.early_exporter()
+        self.next.cx.common.early_exporter()
     }
 }
 

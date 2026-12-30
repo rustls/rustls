@@ -5,24 +5,25 @@ use core::{fmt, mem};
 
 use pki_types::FipsStatus;
 
+use crate::TlsInputBuffer;
+use crate::client::{ClientSide, ClientState};
 pub use crate::common_state::Side;
 use crate::common_state::{ConnectionOutputs, Protocol};
 use crate::conn::{
-    Accepted, ClientNext, Connection, MessageIter, MessageIterMode, ServerNext, SideData,
+    Accepted, ClientNext, Connection, Context, Handshaking, ReceivePath, ServerNext, SideData,
     Transport, VerifyPeerIdentity, sealed,
 };
 use crate::crypto::cipher::{AeadKey, Iv, Payload};
 use crate::crypto::tls13::{Hkdf, HkdfExpander, Label, OkmBlock};
 use crate::error::{ApiMisuse, Error, PeerMisbehaved};
 use crate::msgs::{Message, MessagePayload, ServerExtensionsInput, TransportParameters};
-use crate::server::{ServerConfig, ServerSide};
+use crate::server::{ServerConfig, ServerSide, ServerState};
 use crate::suites::SupportedCipherSuite;
 use crate::sync::Arc;
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::{
     hkdf_expand_label, hkdf_expand_label_aead_key, hkdf_expand_label_block,
 };
-use crate::{ClientSide, TlsInputBuffer};
 
 /// An in-progress QUIC client handshake.
 ///
@@ -44,20 +45,13 @@ pub enum ClientHandshake {
     Complete(Connection<ClientSide, Quic>),
 }
 
-impl FromConn<ClientSide> for ClientHandshake {
-    fn from_conn(
-        mut conn: Connection<ClientSide, Quic>,
-        output: &mut Vec<QuicEvent>,
-    ) -> Result<Self, Error> {
-        output.extend(conn.transport.events());
-
-        Ok(match ClientNext::try_from(conn)? {
-            ClientNext::NeedsInput(conn) => Self::NeedsInput(NeedsInput(conn)),
-
+impl From<Handshaking<ClientState, ClientSide, Quic>> for ClientHandshake {
+    fn from(handshaking: Handshaking<ClientState, ClientSide, Quic>) -> Self {
+        match ClientNext::from(handshaking) {
+            ClientNext::NeedsInput(next) => Self::NeedsInput(NeedsInput(next)),
             ClientNext::VerifyServerIdentity(verify) => Self::VerifyServerIdentity(verify),
-
             ClientNext::Complete(conn) => Self::Complete(conn),
-        })
+        }
     }
 }
 
@@ -94,29 +88,21 @@ impl ServerHandshake {
     ///
     /// The returned object should be fed data from a single potential client.
     pub fn start(version: Version) -> NeedsInput<ServerSide> {
-        NeedsInput(Connection::for_acceptor(Quic {
+        NeedsInput(Handshaking::for_acceptor(Quic {
             version,
             ..Quic::default()
         }))
     }
 }
 
-impl FromConn<ServerSide> for ServerHandshake {
-    fn from_conn(
-        mut conn: Connection<ServerSide, Quic>,
-        output: &mut Vec<QuicEvent>,
-    ) -> Result<Self, Error> {
-        output.extend(conn.transport.events());
-
-        Ok(match ServerNext::try_from(conn)? {
-            ServerNext::NeedsInput(conn) => Self::NeedsInput(NeedsInput(conn)),
-
+impl From<Handshaking<ServerState, ServerSide, Quic>> for ServerHandshake {
+    fn from(handshaking: Handshaking<ServerState, ServerSide, Quic>) -> Self {
+        match ServerNext::from(handshaking) {
+            ServerNext::NeedsInput(next) => Self::NeedsInput(NeedsInput(next)),
             ServerNext::ChooseConfig(accepted) => Self::Accepted(accepted),
-
             ServerNext::VerifyClientIdentity(verify) => Self::VerifyClientIdentity(verify),
-
             ServerNext::Complete(conn) => Self::Complete(conn),
-        })
+        }
     }
 }
 
@@ -139,25 +125,19 @@ impl Accepted<Quic> {
         config.check_quic()?;
 
         let exts = ServerExtensionsInput {
-            transport_parameters: Some(match self.conn.transport.version {
+            transport_parameters: Some(match self.0.cx.transport.version {
                 Version::V1 | Version::V2 => TransportParameters::Quic(Payload::new(params)),
             }),
         };
 
         let mut tls = Vec::new();
-        let conn = self.partial_choose_config(config, exts, &mut tls)?;
+        let mut next = self.partial_choose_config(config, exts, &mut tls)?;
 
         // In QUIC mode, handshake output is emitted via `QuicEvent`s, not `tls`.
         debug_assert!(tls.is_empty());
-        ServerHandshake::from_conn(conn, output)
+        output.extend(next.cx.transport.events());
+        Ok(ServerHandshake::from(next))
     }
-}
-
-pub(crate) trait FromConn<Side: SideData> {
-    fn from_conn(
-        conn: Connection<Side, Quic>,
-        output: &mut Vec<QuicEvent>,
-    ) -> Result<Side::QuicHandshake, Error>;
 }
 
 /// More data needs to be processed to make progress.
@@ -166,7 +146,7 @@ pub(crate) trait FromConn<Side: SideData> {
 ///
 /// This type dereferences to [`ConnectionOutputs`]. Individual outputs are `None`
 /// until they are learned during the handshake.
-pub struct NeedsInput<Side: SideData>(pub(crate) Connection<Side, Quic>);
+pub struct NeedsInput<Side: SideData>(pub(crate) Handshaking<Side::State, Side, Quic>);
 
 impl<Side: SideData> NeedsInput<Side> {
     /// Return the TLS-encoded transport parameters received from the peer.
@@ -175,12 +155,18 @@ impl<Side: SideData> NeedsInput<Side> {
     /// they cannot be fully trusted until then. Reliance on them should be minimized.
     /// Any tampering with the parameters will cause the handshake to fail.
     pub fn quic_transport_parameters(&self) -> Option<&[u8]> {
-        self.0.transport.transport_parameters()
+        self.0
+            .cx
+            .transport
+            .transport_parameters()
     }
 
     /// Compute the keys for encrypting/decrypting 0-RTT packets, if available.
     pub fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
-        self.0.transport.zero_rtt_keys(&self.0)
+        let Context {
+            common, transport, ..
+        } = &self.0.cx;
+        transport.zero_rtt_keys(&common.outputs)
     }
 
     /// Progress the handshake by receiving further unencrypted TLS handshake data.
@@ -209,19 +195,22 @@ impl<Side: SideData> NeedsInput<Side> {
         output: &mut Vec<QuicEvent>,
         space: Space,
     ) -> Result<Side::QuicHandshake, Error> {
-        self.0.input_hs(input, space)?;
+        let Context {
+            common, transport, ..
+        } = &mut self.0.cx;
+        transport.input_hs(input, space, &mut common.recv)?;
 
-        Side::QuicHandshake::from_conn(
-            self.0
-                .process(input, &mut Vec::new())?
-                .into_progress()?,
-            output,
-        )
+        let mut next = self
+            .0
+            .process(input, &mut Vec::new())?
+            .into_progress()?;
+        output.extend(next.cx.transport.events());
+        Ok(Side::QuicHandshake::from(next))
     }
 
     /// Returns data learned during the connection, specific to this side.
     pub fn side(&self) -> &Side {
-        &self.0.side
+        &self.0.cx.side
     }
 }
 
@@ -229,7 +218,7 @@ impl<Side: SideData> Deref for NeedsInput<Side> {
     type Target = ConnectionOutputs;
 
     fn deref(&self) -> &Self::Target {
-        self.0.deref()
+        &self.0.cx.common.outputs
     }
 }
 
@@ -263,40 +252,17 @@ impl<Side: SideData> Connection<Side, Quic> {
     /// How much of the `input` buffer is consumed is recorded by a call to
     /// [`TlsInputBuffer::discard()`].  Unconsumed data should be presented again on the next call.
     pub fn read_hs(&mut self, input: &mut dyn TlsInputBuffer, space: Space) -> Result<(), Error> {
-        self.input_hs(input, space)?;
+        self.transport
+            .input_hs(input, space, &mut self.common.recv)?;
 
         let mut tls = Vec::new();
-        let mut iter = MessageIter::new(input, &mut tls, self, MessageIterMode::All);
-
-        let result = match iter.next(false) {
+        let result = match self.messages(input, &mut tls).next() {
             Some(Ok(_)) | None => Ok(()),
             Some(Err(e)) => Err(e),
         };
 
         input.discard(self.common.recv.deframer.take_discard());
         result
-    }
-
-    fn input_hs(&mut self, input: &mut dyn TlsInputBuffer, space: Space) -> Result<(), Error> {
-        if space != self.transport.space {
-            // Changing the packet number space must not split a handshake message.
-            if self
-                .common
-                .recv
-                .deframer
-                .aligned()
-                .is_none()
-            {
-                return Err(PeerMisbehaved::KeyEpochWithPendingFragment.into());
-            }
-            self.transport.space = space;
-        }
-
-        self.common
-            .recv
-            .deframer
-            .input_quic(input.slice_mut())?;
-        Ok(())
     }
 
     /// Obtain pending events that the caller should process.
@@ -352,6 +318,25 @@ impl Quic {
         m.payload.encode(&mut bytes);
         self.events
             .push(QuicEvent::Message(bytes));
+    }
+
+    fn input_hs(
+        &mut self,
+        input: &mut dyn TlsInputBuffer,
+        space: Space,
+        recv: &mut ReceivePath,
+    ) -> Result<(), Error> {
+        if space != self.space {
+            // Changing the packet number space must not split a handshake message.
+            if recv.deframer.aligned().is_none() {
+                return Err(PeerMisbehaved::KeyEpochWithPendingFragment.into());
+            }
+            self.space = space;
+        }
+
+        recv.deframer
+            .input_quic(input.slice_mut())?;
+        Ok(())
     }
 
     pub(crate) fn events(&mut self) -> impl Iterator<Item = QuicEvent> {

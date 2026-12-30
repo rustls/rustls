@@ -25,7 +25,6 @@ use crate::enums::{
 };
 use crate::error::{ApiMisuse, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHashBuffer;
-use crate::kernel::KernelState;
 use crate::msgs::{
     CertificateStatusRequest, ClientExtensions, ClientExtensionsInput, ClientHelloPayload,
     ClientSessionTicket, ClientTicketRequest, Compression, EncryptedClientHello, ExtensionType,
@@ -34,11 +33,11 @@ use crate::msgs::{
     SupportedEcPointFormats, SupportedProtocolVersions, TransportParameters,
 };
 use crate::sealed::Sealed;
-use crate::suites::{PartiallyExtractedSecrets, Suite, SupportedCipherSuite};
+use crate::suites::{Suite, SupportedCipherSuite};
 use crate::sync::Arc;
 use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
-use crate::tls13::key_schedule::{KeyScheduleEarlyClient, KeyScheduleTrafficSend};
+use crate::tls13::key_schedule::KeyScheduleEarlyClient;
 use crate::tracing::{debug, trace};
 use crate::{ClientConfig, bs_debug};
 
@@ -62,46 +61,21 @@ impl StateMachine for ClientState {
         match self {
             Self::ServerHello(e) => e.handle(input, output),
             Self::ServerHelloOrHelloRetryRequest(e) => e.handle(input, output),
-            Self::VerifyServerIdentity(_) => {
+            Self::VerifyServerIdentity(_) | Self::Traffic(_) => {
                 Err(Error::Unreachable("state cannot process a message"))
             }
             Self::Tls12(sm) => sm.handle(input, output),
             Self::Tls13(sm) => sm.handle(input, output),
-            Self::Traffic(sm) => Ok(Self::Traffic(sm.handle(input, output)?)),
         }
     }
 
     fn wants_input(&self) -> bool {
-        !matches!(self, Self::VerifyServerIdentity(_))
-    }
-
-    fn handle_without_input(self, output: &mut dyn Output<'_>) -> Result<Self, Error> {
-        match self {
-            Self::VerifyServerIdentity(vsi) => {
-                let verified = vsi.verify_with_config()?;
-                vsi.continue_with(verified, output)
-            }
-            _ => Ok(self),
-        }
-    }
-
-    fn is_traffic(&self) -> bool {
-        matches!(self, Self::Traffic(_))
+        !matches!(self, Self::VerifyServerIdentity(_) | Self::Traffic(_))
     }
 
     fn handle_decrypt_error(&mut self) {
         if let Self::Tls12(sm) | Self::Tls13(sm) = self {
             sm.handle_decrypt_error();
-        }
-    }
-
-    fn into_external_state(
-        self,
-        send_keys: &Option<Box<KeyScheduleTrafficSend>>,
-    ) -> Result<(PartiallyExtractedSecrets, Box<dyn KernelState + 'static>), Error> {
-        match self {
-            Self::Traffic(sm) => sm.into_external_state(send_keys),
-            _ => Err(Error::HandshakeNotComplete),
         }
     }
 }

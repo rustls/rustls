@@ -8,7 +8,7 @@ use crate::client::EchStatus;
 use crate::common_state::{CommonState, EarlyDataEvent, Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
-    ClientNext, Connection, DataKind, NeedsInput, Processed, SideCommonOutput, SideData, Tcp,
+    ClientNext, Connection, Context, DataKind, Handshaking, NeedsInput, Processed, SideData, Tcp,
     Transport, VerifyPeerIdentity,
 };
 #[cfg(doc)]
@@ -78,12 +78,13 @@ impl ClientConnectionBuilder {
         };
 
         let mut tls = Vec::new();
-        let mut conn = Connection::for_client(self.config, self.name, exts, quic, &mut tls)?;
+        let mut handshaking =
+            Handshaking::for_client(self.config, self.name, exts, quic, &mut tls)?;
 
         // In QUIC mode, handshake output is emitted via `QuicEvent`s, not `tls`.
         debug_assert!(tls.is_empty());
-        output.extend(conn.events());
-        Ok(quic::NeedsInput(conn))
+        output.extend(handshaking.cx.transport.events());
+        Ok(quic::NeedsInput(handshaking))
     }
 
     /// Finalize the builder and create a [`ClientHandshake`].
@@ -104,7 +105,7 @@ impl ClientConnectionBuilder {
         } = self;
 
         let alpn_protocols = alpn_protocols.unwrap_or_else(|| config.alpn_protocols.clone());
-        Ok(NeedsInput::new(Connection::for_client(
+        Ok(NeedsInput(Handshaking::for_client(
             config,
             name,
             ClientExtensionsInput::from_alpn(alpn_protocols),
@@ -136,21 +137,17 @@ impl TryFrom<Processed<ClientSide, Tcp>> for ClientHandshake {
     type Error = Error;
 
     fn try_from(processed: Processed<ClientSide, Tcp>) -> Result<Self, Error> {
-        Self::try_from(processed.into_progress()?)
+        Ok(Self::from(processed.into_progress()?))
     }
 }
 
-impl TryFrom<Connection<ClientSide, Tcp>> for ClientHandshake {
-    type Error = Error;
-
-    fn try_from(conn: Connection<ClientSide, Tcp>) -> Result<Self, Error> {
-        Ok(match ClientNext::try_from(conn)? {
-            ClientNext::NeedsInput(conn) => Self::NeedsInput(NeedsInput(conn)),
-
+impl From<Handshaking<ClientState, ClientSide, Tcp>> for ClientHandshake {
+    fn from(handshaking: Handshaking<ClientState, ClientSide, Tcp>) -> Self {
+        match ClientNext::from(handshaking) {
+            ClientNext::NeedsInput(next) => Self::NeedsInput(NeedsInput(next)),
             ClientNext::VerifyServerIdentity(verify) => Self::VerifyServerIdentity(verify),
-
             ClientNext::Complete(conn) => Self::Complete(conn),
-        })
+        }
     }
 }
 
@@ -174,7 +171,7 @@ impl NeedsInput<ClientSide> {
     /// in this case the data is lost but the connection continues.  You
     /// can tell this happened using [`ClientSide::is_early_data_accepted()`].
     pub fn early_data(&mut self) -> Option<WriteEarlyData<'_>> {
-        let Connection { side, common, .. } = &mut self.0;
+        let Context { side, common, .. } = &mut self.0.cx;
         WriteEarlyData::new(&mut side.early_data, common)
     }
 }
@@ -234,37 +231,28 @@ impl<'a> WriteEarlyData<'a> {
     }
 }
 
-impl<T: Transport> Connection<ClientSide, T> {
-    pub(crate) fn for_client(
+impl<T: Transport> Handshaking<ClientState, ClientSide, T> {
+    fn for_client(
         config: Arc<ClientConfig>,
         name: ServerName<'static>,
         extra_exts: ClientExtensionsInput,
-        mut transport: T,
+        transport: T,
         tls: &mut Vec<u8>,
     ) -> Result<Self, Error> {
-        let mut common = CommonState::new(Side::Client, config.fips());
-        common
+        let mut cx = Context {
+            side: ClientSide::default(),
+            common: CommonState::new(Side::Client, config.fips()),
+            transport,
+        };
+        cx.common
             .send
             .set_max_fragment_size(config.max_fragment_size)?;
-        let mut side = ClientSide::default();
 
-        let protocol = transport.protocol();
-        let mut output = SideCommonOutput {
-            side: &mut side,
-            quic: transport.quic(),
-            common: &mut common,
-            tls,
-        };
-
+        let protocol = cx.transport.protocol();
+        let mut output = cx.output(tls);
         let input = ClientHelloInput::new(name, &extra_exts, protocol, &mut output, config)?;
         let state = input.start_handshake(extra_exts, &mut output)?;
-
-        Ok(Self {
-            state: Ok(state),
-            side,
-            common,
-            transport,
-        })
+        Ok(Self { state, cx })
     }
 }
 

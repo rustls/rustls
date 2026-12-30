@@ -7,17 +7,15 @@ use kernel::KernelConnection;
 
 use crate::client::ClientSide;
 use crate::common_state::{
-    CommonState, ConnectionOutput, ConnectionOutputs, Event, Output, OutputEvent, UnborrowedPayload,
+    CommonState, ConnectionOutput, ConnectionOutputs, Event, Output, OutputEvent,
 };
 use crate::crypto::VerifiedIdentity;
 use crate::crypto::cipher::{OutboundPlain, Payload};
 use crate::error::{ApiMisuse, Error};
 use crate::kernel::KernelState;
-use crate::msgs::{Delocator, Message, Random, ServerExtensionsInput};
-use crate::quic::{self, QuicOutput};
-use crate::server::{ChooseConfig, ServerConfig, ServerSide};
+use crate::msgs::{Delocator, Message, Random};
+use crate::quic::{Quic, QuicOutput};
 use crate::suites::{ExtractedSecrets, PartiallyExtractedSecrets};
-use crate::sync::Arc;
 use crate::tls13::key_schedule::KeyScheduleTrafficSend;
 
 // pub so that it can be re-exported from the crate root
@@ -25,11 +23,11 @@ pub mod kernel;
 
 mod handshake;
 pub use handshake::{Accepted, Tcp, Transport, VerifyPeerIdentity};
-pub(crate) use handshake::{ClientNext, Processed, ServerNext, sealed};
+pub(crate) use handshake::{ClientNext, Context, Handshaking, Processed, ServerNext, sealed};
 
 mod receive;
 pub(crate) use receive::{
-    DataKind, Input, MessageIter, MessageIterMode, ReceivePath, TrafficTemperCounters,
+    DataKind, Input, JoinOutput, MessageIter, ReceivePath, TrafficTemperCounters,
 };
 pub use receive::{SliceInput, TlsInputBuffer, VecInput};
 
@@ -56,40 +54,13 @@ use split::SplitConnection;
 /// [`ClientSide`]: crate::client::ClientSide
 /// [`ServerSide`]: crate::server::ServerSide
 pub struct Connection<Side: SideData, T: Transport> {
-    pub(crate) state: Result<Side::State, Error>,
+    pub(crate) state: Result<Box<dyn TrafficState>, Error>,
     pub(crate) side: Side,
     pub(crate) common: CommonState,
     pub(crate) transport: T,
 }
 
 impl<Side: SideData, T: Transport> Connection<Side, T> {
-    pub(crate) fn process(
-        mut self,
-        input: &mut dyn TlsInputBuffer,
-        tls: &mut Vec<u8>,
-    ) -> Result<Processed<Side, T>, Error> {
-        let mut iter = MessageIter::new(input, tls, &mut self, MessageIterMode::Handshake);
-        let early_data = match iter.next(true) {
-            Some(Ok(UnborrowedPayload::Unborrowed(range))) => Ok(Some(
-                Delocator::new(input.slice_mut())
-                    .slice_from_range(&range)
-                    .to_vec(),
-            )),
-            Some(Ok(UnborrowedPayload::Owned(_))) => Err(Error::Unreachable(
-                "decrypted early data should be borrowed",
-            )),
-            Some(Err(e)) => Err(e),
-            None => Ok(None),
-        };
-
-        input.discard(self.common.recv.deframer.take_discard());
-
-        Ok(match early_data? {
-            Some(data) => Processed::EarlyData { conn: self, data },
-            None => Processed::Progress(self),
-        })
-    }
-
     #[doc = include_str!("../doc/exporter.md")]
     pub fn exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
         self.common.outputs.exporter()
@@ -98,6 +69,25 @@ impl<Side: SideData, T: Transport> Connection<Side, T> {
     /// Returns data learned during the connection.
     pub fn side(&self) -> &Side {
         &self.side
+    }
+
+    pub(crate) fn messages<'a, 'm>(
+        &'a mut self,
+        input: &'m mut dyn TlsInputBuffer,
+        tls: &'a mut Vec<u8>,
+    ) -> MessageIter<'a, 'm, Box<dyn TrafficState>, SendPath> {
+        MessageIter {
+            input,
+            tls,
+            recv: &mut self.common.recv,
+            state: &mut self.state,
+            output: JoinOutput {
+                outputs: &mut self.common.outputs,
+                quic: self.transport.quic(),
+                send: &mut self.common.send,
+                side: &mut self.side,
+            },
+        }
     }
 }
 
@@ -109,8 +99,11 @@ impl<Side: SideData> Connection<Side, Tcp> {
         &'a mut self,
         input: &'m mut dyn TlsInputBuffer,
         tls: &'a mut Vec<u8>,
-    ) -> MessageHandler<'a, 'm, Side> {
-        MessageHandler::new(input, tls, self)
+    ) -> MessageHandler<'a, 'm> {
+        MessageHandler {
+            iter: self.messages(input, tls),
+            done: false,
+        }
     }
 
     /// Writes the application data from `plaintext` into TLS records and appends them to `tls`.
@@ -218,7 +211,7 @@ impl<Side: SideData> Connection<Side, Tcp> {
         send: SendPath,
         recv: ReceivePath,
         outputs: ConnectionOutputs,
-        state: Side::State,
+        state: Box<dyn TrafficState>,
     ) -> Result<(ExtractedSecrets, KernelConnection<Side>), Error> {
         // a queued key_update response has consumed a send sequence number so
         // discarding it would leave the extracted secrets ahead of what the
@@ -257,37 +250,6 @@ impl<T: Transport> Connection<ClientSide, T> {
     }
 }
 
-impl<T: Transport> Connection<ServerSide, T> {
-    pub(crate) fn accepted(
-        &mut self,
-        choose: Box<ChooseConfig>,
-        exts: ServerExtensionsInput,
-        config: Arc<ServerConfig>,
-        tls: &mut Vec<u8>,
-    ) -> Result<(), Error> {
-        self.common
-            .send
-            .set_max_fragment_size(config.max_fragment_size)?;
-        self.common.outputs.fips = config.fips();
-
-        let mut output = SideCommonOutput {
-            side: &mut self.side,
-            quic: self.transport.quic(),
-            common: &mut self.common,
-            tls,
-        };
-
-        self.state = Ok(choose.use_config(config, exts, &mut output)?);
-        Ok(())
-    }
-}
-
-impl<Side: SideData> Connection<Side, Tcp> {
-    fn into_handshake(self) -> Result<Side::Handshake, Error> {
-        Side::Handshake::try_from(Processed::Progress(self))
-    }
-}
-
 impl<S: SideData, T: Transport> fmt::Debug for Connection<S, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
@@ -320,25 +282,12 @@ impl<Side: SideData, T: Transport> Deref for Connection<Side, T> {
 /// Backpressure is provided by the [`TlsInputBuffer`] implementation. When using a [`VecInput`]
 /// buffer, [`VecInput::read()`] will not ingest more data once the internal buffer is full.
 #[must_use]
-pub struct MessageHandler<'a, 'm, Side: SideData> {
-    iter: MessageIter<'a, 'm, Side, SendPath>,
+pub struct MessageHandler<'a, 'm> {
+    iter: MessageIter<'a, 'm, Box<dyn TrafficState>, SendPath>,
     done: bool,
 }
 
-impl<'a, 'm, Side: SideData> MessageHandler<'a, 'm, Side> {
-    pub(crate) fn new(
-        input: &'m mut dyn TlsInputBuffer,
-        tls: &'a mut Vec<u8>,
-        conn: &'a mut Connection<Side, impl Transport>,
-    ) -> Self {
-        Self {
-            iter: MessageIter::new(input, tls, conn, MessageIterMode::All),
-            done: false,
-        }
-    }
-}
-
-impl<'a, 'm, Side: SideData> MessageHandler<'a, 'm, Side> {
+impl MessageHandler<'_, '_> {
     /// Handles all complete messages from the input buffer.
     ///
     /// Writes any plaintext application data from the input into `buf`, and returns the I/O
@@ -367,7 +316,7 @@ impl<'a, 'm, Side: SideData> MessageHandler<'a, 'm, Side> {
             return None;
         }
 
-        let Some(result) = self.iter.next(false) else {
+        let Some(result) = self.iter.next() else {
             self.done = true;
             return None;
         };
@@ -391,14 +340,14 @@ impl<'a, 'm, Side: SideData> MessageHandler<'a, 'm, Side> {
     }
 }
 
-impl<'a, 'm, Side: SideData + private::Side> Drop for MessageHandler<'a, 'm, Side> {
+impl Drop for MessageHandler<'_, '_> {
     fn drop(&mut self) {
         let MessageIter { input, recv, .. } = &mut self.iter;
         input.discard(recv.deframer.take_discard());
     }
 }
 
-impl<S: SideData> fmt::Debug for MessageHandler<'_, '_, S> {
+impl fmt::Debug for MessageHandler<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MessageHandler")
             .field("done", &self.done)
@@ -412,13 +361,9 @@ impl<S: SideData> fmt::Debug for MessageHandler<'_, '_, S> {
 ///
 /// This type dereferences to [`ConnectionOutputs`]. Individual outputs are `None`
 /// until they are learned during the handshake.
-pub struct NeedsInput<Side: SideData>(pub(crate) Connection<Side, Tcp>);
+pub struct NeedsInput<Side: SideData>(pub(crate) Handshaking<Side::State, Side, Tcp>);
 
 impl<Side: SideData> NeedsInput<Side> {
-    pub(crate) fn new(inner: Connection<Side, Tcp>) -> Self {
-        Self(inner)
-    }
-
     /// Progress the handshake by receiving further data.
     ///
     /// The data is obtained via `input`.  Any output produced is appended to `tls` and
@@ -441,12 +386,12 @@ impl<Side: SideData> NeedsInput<Side> {
 
     #[doc = include_str!("../doc/early_exporter.md")]
     pub fn early_exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
-        self.0.common.early_exporter()
+        self.0.cx.common.early_exporter()
     }
 
     /// Returns data learned during the connection, specific to this side.
     pub fn side(&self) -> &Side {
-        &self.0.side
+        &self.0.cx.side
     }
 }
 
@@ -454,7 +399,7 @@ impl<Side: SideData> Deref for NeedsInput<Side> {
     type Target = ConnectionOutputs;
 
     fn deref(&self) -> &Self::Target {
-        &self.0.common.outputs
+        &self.0.cx.common.outputs
     }
 }
 
@@ -668,9 +613,10 @@ impl<'q> Output<'_> for SideCommonOutput<'_, 'q> {
 #[expect(private_bounds)]
 pub trait SideData: SideOutput + fmt::Debug + private::Side + Sized + 'static {
     /// Type representing an in-progress TCP handshake.
-    type Handshake: TryFrom<Processed<Self, Tcp>, Error = Error>;
+    type Handshake: TryFrom<Processed<Self, Tcp>, Error = Error>
+        + From<Handshaking<Self::State, Self, Tcp>>;
     /// Type representing an in-progress QUIC handshake.
-    type QuicHandshake: quic::FromConn<Self>;
+    type QuicHandshake: From<Handshaking<Self::State, Self, Quic>>;
 
     /// Type representing the peer's identity.
     type PeerIdentity<'a>;
@@ -698,17 +644,19 @@ pub(crate) trait StateMachine: Sized {
     /// Return true if the current state requires input to be provided via `handle()`.
     fn wants_input(&self) -> bool;
 
-    /// Advance the state machine using no input, emitting data to `output`.
-    ///
-    /// This should return `Ok(self)` if the current state requires input.
-    fn handle_without_input(self, output: &mut dyn Output<'_>) -> Result<Self, Error>;
-
-    fn is_traffic(&self) -> bool;
     fn handle_decrypt_error(&mut self);
-    fn into_external_state(
-        self,
-        send_keys: &Option<Box<KeyScheduleTrafficSend>>,
-    ) -> Result<(PartiallyExtractedSecrets, Box<dyn KernelState + 'static>), Error>;
+}
+
+impl StateMachine for Box<dyn TrafficState> {
+    fn handle<'m>(self, input: Input<'m>, output: &mut dyn Output<'m>) -> Result<Self, Error> {
+        TrafficState::handle(self, input, output)
+    }
+
+    fn wants_input(&self) -> bool {
+        true
+    }
+
+    fn handle_decrypt_error(&mut self) {}
 }
 
 /// When to take action to avoid sequence space exhaustion.

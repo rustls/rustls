@@ -1,14 +1,15 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
+use core::marker::PhantomData;
 use core::ops::Range;
 use std::sync::MutexGuard;
 
 use super::kernel::KernelConnection;
 use super::receive::JoinOutput;
 use super::{
-    Connection, ConnectionOutputs, DataKind, Encrypter, MessageIter, MessageIterMode, ReceivePath,
-    SendOutput, SendPath, SideData, Tcp, TlsInputBuffer,
+    Connection, ConnectionOutputs, DataKind, Encrypter, MessageIter, ReceivePath, SendOutput,
+    SendPath, SideData, Tcp, TlsInputBuffer, TrafficState,
 };
 use crate::client::ClientSide;
 use crate::common_state::{ConnectionOutput, Event, OutputEvent, UnborrowedPayload};
@@ -112,6 +113,7 @@ impl<Side: SideData> TryFrom<Connection<Side, Tcp>> for SplitConnection<Side> {
                 recv: conn.common.recv,
                 send,
                 pending_flush_sender: false,
+                side: PhantomData,
             },
             outputs: conn.common.outputs,
             side_outputs: conn.side,
@@ -231,10 +233,11 @@ impl SendInner {
 ///
 /// You can use this object to receive data from the peer.
 pub struct ReceiveTraffic<Side: SideData> {
-    pub(crate) state: Side::State,
+    pub(crate) state: Box<dyn TrafficState>,
     pub(crate) recv: ReceivePath,
     pub(super) send: Arc<Mutex<SendInner>>,
     pub(crate) pending_flush_sender: bool,
+    pub(crate) side: PhantomData<Side>,
 }
 
 impl<Side: SideData> ReceiveTraffic<Side> {
@@ -259,6 +262,7 @@ impl<Side: SideData> ReceiveTraffic<Side> {
             mut recv,
             send,
             mut pending_flush_sender,
+            side,
         } = self;
 
         let mut tls_unused = Vec::new();
@@ -271,15 +275,14 @@ impl<Side: SideData> ReceiveTraffic<Side> {
             side: &mut Discard,
         };
 
-        let mut iter = MessageIter::<Side, _>::receive(
+        let mut iter = MessageIter {
             input,
-            &mut tls_unused,
-            &mut state,
-            &mut recv,
+            tls: &mut tls_unused,
+            recv: &mut recv,
+            state: &mut state,
             output,
-            MessageIterMode::All,
-        );
-        let received_plain = match iter.next(false) {
+        };
+        let received_plain = match iter.next() {
             Some(Ok(payload)) => Some(payload),
             Some(Err(error)) => return Err(error),
             None => None,
@@ -309,6 +312,7 @@ impl<Side: SideData> ReceiveTraffic<Side> {
                     recv,
                     send,
                     pending_flush_sender,
+                    side,
                 },
             }));
         }
@@ -328,6 +332,7 @@ impl<Side: SideData> ReceiveTraffic<Side> {
             recv,
             send,
             pending_flush_sender,
+            side,
         };
 
         if core::mem::take(&mut rt.pending_flush_sender) {

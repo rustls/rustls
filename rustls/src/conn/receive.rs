@@ -7,10 +7,8 @@ use core::{fmt, mem};
 use std::io::{self, Read};
 
 use super::private::SideOutput;
-use super::send::{SendOutput, SendPath};
-#[cfg(feature = "std")]
-use super::split::SendAdapter;
-use super::{Connection, SEQ_SOFT_LIMIT, SideData, StateMachine, Transport};
+use super::send::SendOutput;
+use super::{SEQ_SOFT_LIMIT, StateMachine};
 use crate::common_state::{
     ConnectionOutput, Event, Output, OutputEvent, Side, UnborrowedPayload, maybe_send_fatal_alert,
 };
@@ -24,61 +22,16 @@ use crate::msgs::{
 use crate::quic::QuicOutput;
 use crate::tracing::{trace, warn};
 
-pub(crate) struct MessageIter<'a, 'm, Side: SideData, Send: SendOutput + 'a> {
+pub(crate) struct MessageIter<'a, 'm, St, Send: SendOutput + 'a> {
     pub(super) input: &'m mut dyn TlsInputBuffer,
     pub(super) tls: &'a mut Vec<u8>,
     pub(super) recv: &'a mut ReceivePath,
-    pub(super) state: &'a mut Result<Side::State, Error>,
+    pub(super) state: &'a mut Result<St, Error>,
     pub(super) output: JoinOutput<'a, Send>,
-    pub(super) mode: MessageIterMode,
 }
 
-impl<'a, 'm, Side: SideData> MessageIter<'a, 'm, Side, SendPath> {
-    pub(crate) fn new<T: Transport>(
-        input: &'m mut dyn TlsInputBuffer,
-        tls: &'a mut Vec<u8>,
-        conn: &'a mut Connection<Side, T>,
-        mode: MessageIterMode,
-    ) -> Self {
-        Self {
-            input,
-            tls,
-            recv: &mut conn.common.recv,
-            state: &mut conn.state,
-            output: JoinOutput {
-                outputs: &mut conn.common.outputs,
-                quic: conn.transport.quic(),
-                send: &mut conn.common.send,
-                side: &mut conn.side,
-            },
-            mode,
-        }
-    }
-}
-
-#[cfg(feature = "std")]
-impl<'a, 'm, 's, Side: SideData> MessageIter<'a, 'm, Side, SendAdapter<'s>> {
-    pub(super) fn receive(
-        input: &'m mut dyn TlsInputBuffer,
-        tls: &'a mut Vec<u8>,
-        state: &'a mut Result<Side::State, Error>,
-        recv: &'a mut ReceivePath,
-        output: JoinOutput<'a, SendAdapter<'s>>,
-        mode: MessageIterMode,
-    ) -> Self {
-        Self {
-            input,
-            tls,
-            recv,
-            state,
-            output,
-            mode,
-        }
-    }
-}
-
-impl<'a, 'm, Side: SideData, Send: SendOutput + 'a> MessageIter<'a, 'm, Side, Send> {
-    pub(crate) fn next(&mut self, early_only: bool) -> Option<Result<UnborrowedPayload, Error>> {
+impl<St: StateMachine, Send: SendOutput> MessageIter<'_, '_, St, Send> {
+    pub(crate) fn next(&mut self) -> Option<Result<UnborrowedPayload, Error>> {
         let mut st = match mem::replace(self.state, Err(Error::HandshakeNotComplete)) {
             Ok(state) => state,
             Err(e) => {
@@ -164,17 +117,6 @@ impl<'a, 'm, Side: SideData, Send: SendOutput + 'a> MessageIter<'a, 'm, Side, Se
                 }
             }
 
-            if matches!(self.mode, MessageIterMode::All) && !st.wants_input() {
-                st = match st.handle_without_input(&mut output) {
-                    Ok(st) => st,
-                    Err(err) => {
-                        let _ = maybe_send_fatal_alert(output.other.send, &err, output.tls);
-                        *self.state = Err(err.clone());
-                        return Some(Err(err));
-                    }
-                };
-            }
-
             if self.recv.has_received_close_notify {
                 // "Any data received after a closure alert has been received MUST be ignored."
                 // -- <https://www.rfc-editor.org/info/rfc9846#section-6.1>
@@ -190,37 +132,15 @@ impl<'a, 'm, Side: SideData, Send: SendOutput + 'a> MessageIter<'a, 'm, Side, Se
                 break;
             }
 
-            match plaintext.take() {
-                Some(DataKind::Traffic(payload)) if !early_only => {
-                    *self.state = Ok(st);
-                    return Some(Ok(payload));
-                }
-                Some(DataKind::Early(payload)) if early_only => {
-                    *self.state = Ok(st);
-                    return Some(Ok(payload));
-                }
-                _ => {}
-            }
-
-            // Stop before consuming traffic data if the caller only wants early data.
-            if (early_only || matches!(self.mode, MessageIterMode::Handshake)) && st.is_traffic() {
-                break;
+            if let Some(DataKind::Early(payload) | DataKind::Traffic(payload)) = plaintext.take() {
+                *self.state = Ok(st);
+                return Some(Ok(payload));
             }
         }
 
         *self.state = Ok(st);
         None
     }
-}
-
-pub(crate) enum MessageIterMode {
-    /// Iterate through all available messages.
-    All,
-
-    /// Handshake mode.
-    ///
-    /// Stop iteration when external input is needed to progress handshake, or the handshake ends.
-    Handshake,
 }
 
 pub(crate) struct ReceivePath {
@@ -766,11 +686,11 @@ pub(crate) enum DataKind<T> {
     Traffic(T),
 }
 
-pub(super) struct JoinOutput<'a, Send: SendOutput + 'a> {
-    pub(super) outputs: &'a mut dyn ConnectionOutput,
-    pub(super) quic: Option<&'a mut dyn QuicOutput>,
-    pub(super) send: &'a mut Send,
-    pub(super) side: &'a mut dyn SideOutput,
+pub(crate) struct JoinOutput<'a, Send: SendOutput + 'a> {
+    pub(crate) outputs: &'a mut dyn ConnectionOutput,
+    pub(crate) quic: Option<&'a mut dyn QuicOutput>,
+    pub(crate) send: &'a mut Send,
+    pub(crate) side: &'a mut dyn SideOutput,
 }
 
 /// Tracking technically-allowed protocol actions
