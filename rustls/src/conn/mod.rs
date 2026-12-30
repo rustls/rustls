@@ -1,28 +1,27 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
+use core::marker::PhantomData;
 use core::ops::Deref;
 
 use kernel::KernelConnection;
 
 use crate::client::ClientSide;
-use crate::common_state::{
-    CommonState, ConnectionOutput, ConnectionOutputs, Event, Output, OutputEvent,
-};
+use crate::common_state::{ConnectionOutput, ConnectionOutputs, Event, Output, OutputEvent};
 use crate::crypto::VerifiedIdentity;
 use crate::crypto::cipher::{OutboundPlain, Payload};
 use crate::error::{ApiMisuse, Error};
 use crate::kernel::KernelState;
 use crate::msgs::{Delocator, Message, Random};
 use crate::quic::{Quic, QuicOutput};
-use crate::suites::{ExtractedSecrets, PartiallyExtractedSecrets};
+use crate::suites::{ExtractedSecrets, PartiallyExtractedSecrets, SupportedCipherSuite};
 use crate::tls13::key_schedule::KeyScheduleTrafficSend;
 
 // pub so that it can be re-exported from the crate root
 pub mod kernel;
 
 mod handshake;
-pub use handshake::{Accepted, Tcp, Transport, VerifyPeerIdentity};
+pub use handshake::{Accepted, CompletedHandshake, Tcp, Transport, VerifyPeerIdentity};
 pub(crate) use handshake::{ClientNext, Context, Handshaking, Processed, ServerNext, sealed};
 
 mod receive;
@@ -55,22 +54,14 @@ use split::SplitConnection;
 /// [`ServerSide`]: crate::server::ServerSide
 pub struct Connection<Side: SideData, T: Transport> {
     pub(crate) state: Result<Box<dyn TrafficState>, Error>,
-    pub(crate) side: Side,
-    pub(crate) common: CommonState,
+    pub(crate) send: SendPath,
+    pub(crate) recv: ReceivePath,
     pub(crate) transport: T,
+    pub(crate) suite: Option<SupportedCipherSuite>,
+    pub(crate) side: PhantomData<Side>,
 }
 
 impl<Side: SideData, T: Transport> Connection<Side, T> {
-    #[doc = include_str!("../doc/exporter.md")]
-    pub fn exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
-        self.common.outputs.exporter()
-    }
-
-    /// Returns data learned during the connection.
-    pub fn side(&self) -> &Side {
-        &self.side
-    }
-
     pub(crate) fn messages<'a, 'm>(
         &'a mut self,
         input: &'m mut dyn TlsInputBuffer,
@@ -79,13 +70,13 @@ impl<Side: SideData, T: Transport> Connection<Side, T> {
         MessageIter {
             input,
             tls,
-            recv: &mut self.common.recv,
+            recv: &mut self.recv,
             state: &mut self.state,
             output: JoinOutput {
-                outputs: &mut self.common.outputs,
+                outputs: None,
                 quic: self.transport.quic(),
-                send: &mut self.common.send,
-                side: &mut self.side,
+                send: &mut self.send,
+                side: None,
             },
         }
     }
@@ -127,8 +118,7 @@ impl<Side: SideData> Connection<Side, Tcp> {
             return Ok(());
         }
 
-        self.common
-            .send
+        self.send
             .send_appdata_encrypt(DataKind::Traffic(plaintext), tls)?;
 
         Ok(())
@@ -159,9 +149,7 @@ impl<Side: SideData> Connection<Side, Tcp> {
     /// rustls only allows one outstanding request at a time; this function succeeds
     /// but sends nothing if a request is already in-flight.
     pub fn refresh_traffic_keys(&mut self, tls: &mut Vec<u8>) -> Result<(), Error> {
-        self.common
-            .send
-            .refresh_traffic_keys(tls)
+        self.send.refresh_traffic_keys(tls)
     }
 
     /// Split a post-handshake connection into a [`SplitConnection`].
@@ -170,9 +158,6 @@ impl<Side: SideData> Connection<Side, Tcp> {
     /// separately (including by different threads, which would allow dedicating a CPU core for each
     /// direction rather than one per connection; this can dramatically improve performance for
     /// full-duplex protocols).
-    ///
-    /// It also separates out the [`ConnectionOutputs`] which gives the application direct control
-    /// of how long this is kept.
     ///
     /// This fails if the connection previously encountered a fatal error.
     #[cfg(feature = "std")]
@@ -199,18 +184,13 @@ impl<Side: SideData> Connection<Side, Tcp> {
     pub(crate) fn dangerous_into_kernel_connection(
         self,
     ) -> Result<(ExtractedSecrets, KernelConnection<Side>), Error> {
-        Self::from_parts_into_kernel_connection(
-            self.common.send,
-            self.common.recv,
-            self.common.outputs,
-            self.state?,
-        )
+        Self::from_parts_into_kernel_connection(self.send, self.recv, self.suite, self.state?)
     }
 
     pub(crate) fn from_parts_into_kernel_connection(
         send: SendPath,
         recv: ReceivePath,
-        outputs: ConnectionOutputs,
+        suite: Option<SupportedCipherSuite>,
         state: Box<dyn TrafficState>,
     ) -> Result<(ExtractedSecrets, KernelConnection<Side>), Error> {
         // a queued key_update response has consumed a send sequence number so
@@ -228,7 +208,8 @@ impl<Side: SideData> Connection<Side, Tcp> {
             tx: (write_seq, secrets.tx),
             rx: (read_seq, secrets.rx),
         };
-        let external = KernelConnection::new(state, outputs, tls13_key_schedule)?;
+        let suite = suite.ok_or(Error::HandshakeNotComplete)?;
+        let external = KernelConnection::new(state, suite, tls13_key_schedule);
 
         Ok((secrets, external))
     }
@@ -239,38 +220,21 @@ impl<Side: SideData> Connection<Side, Tcp> {
     ///
     /// Does nothing if any `close_notify` or fatal alert was already sent.
     pub fn send_close_notify(&mut self, tls: &mut Vec<u8>) -> Result<(), Error> {
-        self.common.send_close_notify(tls)
+        self.send.send_close_notify(tls)
     }
 }
 
 impl<T: Transport> Connection<ClientSide, T> {
     /// Returns the number of TLS1.3 tickets that have been received.
     pub fn tls13_tickets_received(&self) -> u32 {
-        self.common.recv.tls13_tickets_received
+        self.recv.tls13_tickets_received
     }
 }
 
 impl<S: SideData, T: Transport> fmt::Debug for Connection<S, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self {
-            state: _,
-            side,
-            common,
-            transport: _,
-        } = self;
-
         f.debug_struct("Connection")
-            .field("side", side)
-            .field("common", common)
             .finish_non_exhaustive()
-    }
-}
-
-impl<Side: SideData, T: Transport> Deref for Connection<Side, T> {
-    type Target = CommonState;
-
-    fn deref(&self) -> &Self::Target {
-        &self.common
     }
 }
 
@@ -386,7 +350,7 @@ impl<Side: SideData> NeedsInput<Side> {
 
     #[doc = include_str!("../doc/early_exporter.md")]
     pub fn early_exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
-        self.0.cx.common.early_exporter()
+        self.0.cx.outputs.early_exporter()
     }
 
     /// Returns data learned during the connection, specific to this side.
@@ -399,7 +363,7 @@ impl<Side: SideData> Deref for NeedsInput<Side> {
     type Target = ConnectionOutputs;
 
     fn deref(&self) -> &Self::Target {
-        &self.0.cx.common.outputs
+        &self.0.cx.outputs
     }
 }
 
@@ -556,8 +520,10 @@ impl IoState {
 
 pub(crate) struct SideCommonOutput<'a, 'q> {
     pub(crate) side: &'a mut dyn SideOutput,
+    pub(crate) outputs: &'a mut ConnectionOutputs,
     pub(crate) quic: Option<&'q mut dyn QuicOutput>,
-    pub(crate) common: &'a mut CommonState,
+    pub(crate) recv: &'a mut ReceivePath,
+    pub(crate) send: &'a mut SendPath,
     pub(crate) tls: &'a mut Vec<u8>,
 }
 
@@ -568,9 +534,9 @@ impl<'q> Output<'_> for SideCommonOutput<'_, 'q> {
 
     fn output(&mut self, ev: OutputEvent<'_>) {
         if let OutputEvent::ProtocolVersion(ver) = ev {
-            self.common.recv.negotiated_version = Some(ver);
+            self.recv.negotiated_version = Some(ver);
         }
-        self.common.outputs.handle(ev);
+        self.outputs.handle(ev);
     }
 
     fn send_msg(&mut self, m: Message<'_>, must_encrypt: bool) -> Result<(), Error> {
@@ -580,7 +546,6 @@ impl<'q> Output<'_> for SideCommonOutput<'_, 'q> {
                 Ok(())
             }
             None => self
-                .common
                 .send
                 .send_msg(m, must_encrypt, self.tls),
         }
@@ -594,18 +559,16 @@ impl<'q> Output<'_> for SideCommonOutput<'_, 'q> {
     }
 
     fn start_traffic(&mut self) {
-        self.common
-            .recv
-            .may_receive_application_data = true;
-        self.common.send.start_traffic();
+        self.recv.may_receive_application_data = true;
+        self.send.start_traffic();
     }
 
     fn receive(&mut self) -> &mut ReceivePath {
-        &mut self.common.recv
+        self.recv
     }
 
     fn send(&mut self) -> &mut dyn SendOutput {
-        &mut self.common.send
+        self.send
     }
 }
 

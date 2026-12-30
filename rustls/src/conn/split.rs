@@ -8,17 +8,16 @@ use std::sync::MutexGuard;
 use super::kernel::KernelConnection;
 use super::receive::JoinOutput;
 use super::{
-    Connection, ConnectionOutputs, DataKind, Encrypter, MessageIter, ReceivePath, SendOutput,
-    SendPath, SideData, Tcp, TlsInputBuffer, TrafficState,
+    Connection, DataKind, Encrypter, MessageIter, ReceivePath, SendOutput, SendPath, SideData, Tcp,
+    TlsInputBuffer, TrafficState,
 };
 use crate::client::ClientSide;
-use crate::common_state::{ConnectionOutput, Event, OutputEvent, UnborrowedPayload};
-use crate::conn::private::SideOutput;
+use crate::common_state::UnborrowedPayload;
 use crate::crypto::cipher::OutboundPlain;
 use crate::error::{AlertDescription, ApiMisuse, Error};
 use crate::lock::Mutex;
 use crate::msgs::{AlertLevel, Delocator, Message};
-use crate::suites::ExtractedSecrets;
+use crate::suites::{ExtractedSecrets, SupportedCipherSuite};
 use crate::sync::Arc;
 use crate::tls13::key_schedule::KeyScheduleTrafficSend;
 
@@ -33,14 +32,6 @@ pub struct SplitConnection<Side: SideData> {
     pub send: SendTraffic,
     /// The ability to decrypt received data.
     pub receive: ReceiveTraffic<Side>,
-    /// Facts about the connection established during the handshake.
-    pub outputs: ConnectionOutputs,
-    /// Role-specific facts about the connection established during the handshake.
-    ///
-    /// This is [`ClientSide`] for clients and [`ServerSide`] for servers.
-    ///
-    /// [`ServerSide`]: crate::server::ServerSide
-    pub side_outputs: Side,
 }
 
 impl<Side: SideData> SplitConnection<Side> {
@@ -67,18 +58,17 @@ impl<Side: SideData> SplitConnection<Side> {
     pub fn dangerous_into_kernel_connection(
         self,
     ) -> Result<(ExtractedSecrets, KernelConnection<Side>), Error> {
-        let Self {
-            send,
-            receive,
-            outputs,
-            side_outputs: _,
-        } = self;
+        let Self { send, receive } = self;
 
         // drop our handle on the send path, so `receive` holds the only one.
         drop(send);
 
         let ReceiveTraffic {
-            state, recv, send, ..
+            state,
+            recv,
+            send,
+            suite,
+            ..
         } = receive;
 
         let send = Arc::into_inner(send)
@@ -92,7 +82,7 @@ impl<Side: SideData> SplitConnection<Side> {
             return Err(ApiMisuse::KernelConnectionWithPendingSendData.into());
         }
 
-        Connection::<Side, Tcp>::from_parts_into_kernel_connection(send.send, recv, outputs, state)
+        Connection::<Side, Tcp>::from_parts_into_kernel_connection(send.send, recv, suite, state)
     }
 }
 
@@ -101,7 +91,7 @@ impl<Side: SideData> TryFrom<Connection<Side, Tcp>> for SplitConnection<Side> {
 
     fn try_from(conn: Connection<Side, Tcp>) -> Result<Self, Error> {
         let send = Arc::new(Mutex::new(SendInner {
-            send: conn.common.send,
+            send: conn.send,
             aside_buffer: Vec::new(),
         }));
         let state = conn.state?;
@@ -110,13 +100,12 @@ impl<Side: SideData> TryFrom<Connection<Side, Tcp>> for SplitConnection<Side> {
             send: SendTraffic(send.clone()),
             receive: ReceiveTraffic {
                 state,
-                recv: conn.common.recv,
+                recv: conn.recv,
                 send,
                 pending_flush_sender: false,
+                suite: conn.suite,
                 side: PhantomData,
             },
-            outputs: conn.common.outputs,
-            side_outputs: conn.side,
         })
     }
 }
@@ -237,7 +226,8 @@ pub struct ReceiveTraffic<Side: SideData> {
     pub(crate) recv: ReceivePath,
     pub(super) send: Arc<Mutex<SendInner>>,
     pub(crate) pending_flush_sender: bool,
-    pub(crate) side: PhantomData<Side>,
+    pub(super) suite: Option<SupportedCipherSuite>,
+    pub(super) side: PhantomData<Side>,
 }
 
 impl<Side: SideData> ReceiveTraffic<Side> {
@@ -262,6 +252,7 @@ impl<Side: SideData> ReceiveTraffic<Side> {
             mut recv,
             send,
             mut pending_flush_sender,
+            suite,
             side,
         } = self;
 
@@ -269,10 +260,10 @@ impl<Side: SideData> ReceiveTraffic<Side> {
         let mut send_adapter = SendAdapter::Unlocked(&send);
         let mut state = Ok(state);
         let output = JoinOutput {
-            outputs: &mut Discard,
+            outputs: None,
             quic: None,
             send: &mut send_adapter,
-            side: &mut Discard,
+            side: None,
         };
 
         let mut iter = MessageIter {
@@ -312,6 +303,7 @@ impl<Side: SideData> ReceiveTraffic<Side> {
                     recv,
                     send,
                     pending_flush_sender,
+                    suite,
                     side,
                 },
             }));
@@ -332,6 +324,7 @@ impl<Side: SideData> ReceiveTraffic<Side> {
             recv,
             send,
             pending_flush_sender,
+            suite,
             side,
         };
 
@@ -589,16 +582,6 @@ impl SendOutput for SendAdapter<'_> {
         self.as_locked(true)
             .send_msg(m, must_encrypt)
     }
-}
-
-struct Discard;
-
-impl ConnectionOutput for Discard {
-    fn handle(&mut self, _ev: OutputEvent<'_>) {}
-}
-
-impl SideOutput for Discard {
-    fn emit(&mut self, _ev: Event) {}
 }
 
 #[cfg(test)]

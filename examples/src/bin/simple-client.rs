@@ -12,7 +12,7 @@ use std::io::{Read, Write, stdout};
 use std::net::TcpStream;
 use std::sync::Arc;
 
-use rustls::{ClientConfig, RootCertStore, VecInput};
+use rustls::{ClientConfig, CompletedHandshake, RootCertStore, VecInput};
 use rustls_util::{Stream, complete_handshake};
 
 fn main() {
@@ -40,7 +40,9 @@ fn main() {
         .unwrap();
     let mut sock = TcpStream::connect("www.rust-lang.org:443").unwrap();
     let mut input = VecInput::default();
-    let mut conn = complete_handshake(handshake, &mut sock, &mut input, &mut output).unwrap();
+    let CompletedHandshake {
+        mut conn, outputs, ..
+    } = complete_handshake(handshake, &mut sock, &mut input, &mut output).unwrap();
     let mut received_plaintext = Vec::new();
     let mut tls = Stream::new(
         &mut input,
@@ -62,8 +64,7 @@ fn main() {
     )
     .unwrap();
 
-    let ciphersuite = tls
-        .conn
+    let ciphersuite = outputs
         .negotiated_cipher_suite()
         .unwrap();
 

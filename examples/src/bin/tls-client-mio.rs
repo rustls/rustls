@@ -162,7 +162,7 @@ impl TlsClient {
         );
 
         self.tls_state = match result {
-            Ok(conn) => TlsState::Connected(conn),
+            Ok(done) => TlsState::Connected(done.conn),
             Err(HandshakeError::WouldBlock(handshake)) => {
                 self.tls_state = TlsState::Handshaking(*handshake);
                 return;

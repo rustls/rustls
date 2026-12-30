@@ -5,11 +5,11 @@ use pki_types::ServerName;
 use super::config::ClientConfig;
 use super::hs::{ClientHelloInput, ClientState};
 use crate::client::EchStatus;
-use crate::common_state::{CommonState, EarlyDataEvent, Event, Side};
+use crate::common_state::{EarlyDataEvent, Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
-    ClientNext, Connection, Context, DataKind, Handshaking, NeedsInput, Processed, SideData, Tcp,
-    Transport, VerifyPeerIdentity,
+    ClientNext, CompletedHandshake, Context, DataKind, Handshaking, NeedsInput, Processed,
+    SendPath, SideData, Tcp, Transport, VerifyPeerIdentity,
 };
 #[cfg(doc)]
 use crate::crypto;
@@ -130,7 +130,7 @@ pub enum ClientHandshake {
     VerifyServerIdentity(VerifyPeerIdentity<ClientSide, Tcp>),
 
     /// The handshake is complete.
-    Complete(Connection<ClientSide, Tcp>),
+    Complete(CompletedHandshake<ClientSide, Tcp>),
 }
 
 impl TryFrom<Processed<ClientSide, Tcp>> for ClientHandshake {
@@ -171,8 +171,8 @@ impl NeedsInput<ClientSide> {
     /// in this case the data is lost but the connection continues.  You
     /// can tell this happened using [`ClientSide::is_early_data_accepted()`].
     pub fn early_data(&mut self) -> Option<WriteEarlyData<'_>> {
-        let Context { side, common, .. } = &mut self.0.cx;
-        WriteEarlyData::new(&mut side.early_data, common)
+        let Context { side, send, .. } = &mut self.0.cx;
+        WriteEarlyData::new(&mut side.early_data, send)
     }
 }
 
@@ -183,16 +183,16 @@ impl NeedsInput<ClientSide> {
 /// Use [`Self::write()`] to encrypt early data into TLS records.
 pub struct WriteEarlyData<'a> {
     early_data: &'a mut EarlyData,
-    common: &'a mut CommonState,
+    send: &'a mut SendPath,
 }
 
 impl<'a> WriteEarlyData<'a> {
-    fn new(early_data: &'a mut Option<EarlyData>, common: &'a mut CommonState) -> Option<Self> {
+    fn new(early_data: &'a mut Option<EarlyData>, send: &'a mut SendPath) -> Option<Self> {
         let early_data = early_data.as_mut()?;
 
         match early_data.state {
             EarlyDataState::Ready | EarlyDataState::Sending | EarlyDataState::Accepted => {
-                Some(WriteEarlyData { early_data, common })
+                Some(WriteEarlyData { early_data, send })
             }
             _ => None,
         }
@@ -219,8 +219,7 @@ impl<'a> WriteEarlyData<'a> {
             EarlyDataState::AcceptedFinished => return Ok(0),
         };
 
-        self.common
-            .send
+        self.send
             .send_appdata_encrypt(DataKind::Early(plaintext), tls)
     }
 
@@ -239,13 +238,13 @@ impl<T: Transport> Handshaking<ClientState, ClientSide, T> {
         transport: T,
         tls: &mut Vec<u8>,
     ) -> Result<Self, Error> {
-        let mut cx = Context {
-            side: ClientSide::default(),
-            common: CommonState::new(Side::Client, config.fips()),
+        let mut cx = Context::new(
+            ClientSide::default(),
+            Side::Client,
+            config.fips(),
             transport,
-        };
-        cx.common
-            .send
+        );
+        cx.send
             .set_max_fragment_size(config.max_fragment_size)?;
 
         let protocol = cx.transport.protocol();

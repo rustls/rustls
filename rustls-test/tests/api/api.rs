@@ -29,8 +29,8 @@ use rustls::server::{
     ServerCredentialResolver, ServerHandshake,
 };
 use rustls::{
-    ClientConfig, ClientSide, HandshakeKind, KeyingMaterialExporter, ServerConfig, ServerSide,
-    SliceInput, SupportedCipherSuite, VecInput,
+    ClientConfig, ClientSide, Connection, HandshakeKind, KeyingMaterialExporter, ServerConfig,
+    ServerSide, SliceInput, SupportedCipherSuite, Tcp, VecInput,
 };
 use rustls_aws_lc_rs::hpke::ALL_SUPPORTED_SUITES;
 use rustls_test::{
@@ -1466,8 +1466,8 @@ fn assert_lt(left: usize, right: usize) {
 #[test]
 fn connection_types_are_not_huge() {
     // Arbitrary sizes
-    assert_lt(size_of::<LazyConnection<ServerSide>>(), 1600);
-    assert_lt(size_of::<LazyConnection<ClientSide>>(), 1600);
+    assert_lt(size_of::<Connection<ServerSide, Tcp>>(), 400);
+    assert_lt(size_of::<Connection<ClientSide, Tcp>>(), 400);
 }
 
 #[test]

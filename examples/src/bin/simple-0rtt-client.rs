@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, RootCertStore, VecInput};
+use rustls::{ClientConfig, CompletedHandshake, RootCertStore, VecInput};
 use rustls_aws_lc_rs::DEFAULT_PROVIDER;
 use rustls_util::{Stream, complete_handshake};
 
@@ -56,8 +56,12 @@ fn start_connection(config: &Arc<ClientConfig>, domain_name: &str, port: u16) {
     }
 
     let mut input = VecInput::default();
-    let mut conn = complete_handshake(handshake, &mut sock, &mut input, &mut output).unwrap();
-    let early_data_accepted = conn.side().is_early_data_accepted();
+    let CompletedHandshake {
+        mut conn,
+        side_outputs,
+        ..
+    } = complete_handshake(handshake, &mut sock, &mut input, &mut output).unwrap();
+    let early_data_accepted = side_outputs.is_early_data_accepted();
 
     let mut received_plaintext = Vec::new();
     let mut stream = Stream::new(

@@ -10,8 +10,8 @@ use crate::client::{ClientSide, ClientState};
 pub use crate::common_state::Side;
 use crate::common_state::{ConnectionOutputs, Protocol};
 use crate::conn::{
-    Accepted, ClientNext, Connection, Context, Handshaking, ReceivePath, ServerNext, SideData,
-    Transport, VerifyPeerIdentity, sealed,
+    Accepted, ClientNext, CompletedHandshake, Connection, Context, Handshaking, ReceivePath,
+    ServerNext, SideData, Transport, VerifyPeerIdentity, sealed,
 };
 use crate::crypto::cipher::{AeadKey, Iv, Payload};
 use crate::crypto::tls13::{Hkdf, HkdfExpander, Label, OkmBlock};
@@ -42,7 +42,7 @@ pub enum ClientHandshake {
     VerifyServerIdentity(VerifyPeerIdentity<ClientSide, Quic>),
 
     /// The handshake is complete.
-    Complete(Connection<ClientSide, Quic>),
+    Complete(CompletedHandshake<ClientSide, Quic>),
 }
 
 impl From<Handshaking<ClientState, ClientSide, Quic>> for ClientHandshake {
@@ -74,7 +74,7 @@ pub enum ServerHandshake {
     VerifyClientIdentity(VerifyPeerIdentity<ServerSide, Quic>),
 
     /// The handshake is complete.
-    Complete(Connection<ServerSide, Quic>),
+    Complete(CompletedHandshake<ServerSide, Quic>),
 }
 
 impl ServerHandshake {
@@ -164,9 +164,9 @@ impl<Side: SideData> NeedsInput<Side> {
     /// Compute the keys for encrypting/decrypting 0-RTT packets, if available.
     pub fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
         let Context {
-            common, transport, ..
+            outputs, transport, ..
         } = &self.0.cx;
-        transport.zero_rtt_keys(&common.outputs)
+        transport.zero_rtt_keys(outputs.negotiated_cipher_suite())
     }
 
     /// Progress the handshake by receiving further unencrypted TLS handshake data.
@@ -196,9 +196,9 @@ impl<Side: SideData> NeedsInput<Side> {
         space: Space,
     ) -> Result<Side::QuicHandshake, Error> {
         let Context {
-            common, transport, ..
+            recv, transport, ..
         } = &mut self.0.cx;
-        transport.input_hs(input, space, &mut common.recv)?;
+        transport.input_hs(input, space, recv)?;
 
         let mut next = self
             .0
@@ -218,7 +218,7 @@ impl<Side: SideData> Deref for NeedsInput<Side> {
     type Target = ConnectionOutputs;
 
     fn deref(&self) -> &Self::Target {
-        &self.0.cx.common.outputs
+        &self.0.cx.outputs
     }
 }
 
@@ -253,7 +253,7 @@ impl<Side: SideData> Connection<Side, Quic> {
     /// [`TlsInputBuffer::discard()`].  Unconsumed data should be presented again on the next call.
     pub fn read_hs(&mut self, input: &mut dyn TlsInputBuffer, space: Space) -> Result<(), Error> {
         self.transport
-            .input_hs(input, space, &mut self.common.recv)?;
+            .input_hs(input, space, &mut self.recv)?;
 
         let mut tls = Vec::new();
         let result = match self.messages(input, &mut tls).next() {
@@ -261,7 +261,7 @@ impl<Side: SideData> Connection<Side, Quic> {
             Some(Err(e)) => Err(e),
         };
 
-        input.discard(self.common.recv.deframer.take_discard());
+        input.discard(self.recv.deframer.take_discard());
         result
     }
 
@@ -274,7 +274,7 @@ impl<Side: SideData> Connection<Side, Quic> {
 
     /// Compute the keys for encrypting/decrypting 0-RTT packets, if available
     pub fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
-        self.transport.zero_rtt_keys(self)
+        self.transport.zero_rtt_keys(self.suite)
     }
 
     /// Return the TLS-encoded transport parameters for the session's peer.
@@ -343,13 +343,10 @@ impl Quic {
         mem::take(&mut self.events).into_iter()
     }
 
-    fn zero_rtt_keys(&self, outputs: &ConnectionOutputs) -> Option<DirectionalKeys> {
-        let suite = outputs
-            .negotiated_cipher_suite()
-            .and_then(|suite| match suite {
-                SupportedCipherSuite::Tls13(suite) => Some(suite),
-                _ => None,
-            })?;
+    fn zero_rtt_keys(&self, suite: Option<SupportedCipherSuite>) -> Option<DirectionalKeys> {
+        let Some(SupportedCipherSuite::Tls13(suite)) = suite else {
+            return None;
+        };
 
         let suite = Suite {
             inner: suite,

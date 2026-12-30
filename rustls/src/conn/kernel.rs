@@ -39,7 +39,7 @@ use crate::enums::ProtocolVersion;
 use crate::error::ApiMisuse;
 use crate::msgs::{Codec, NewSessionTicketPayloadTls13};
 use crate::tls13::key_schedule::KeyScheduleTrafficSend;
-use crate::{ConnectionOutputs, ConnectionTrafficSecrets, Error, SupportedCipherSuite};
+use crate::{ConnectionTrafficSecrets, Error, SupportedCipherSuite};
 
 /// A kernel connection.
 ///
@@ -56,30 +56,22 @@ pub struct KernelConnection<Side> {
     state: Box<dyn KernelState>,
     tls13_key_schedule: Option<Box<KeyScheduleTrafficSend>>,
 
-    negotiated_version: ProtocolVersion,
     suite: SupportedCipherSuite,
-
     _side: PhantomData<Side>,
 }
 
 impl<Side> KernelConnection<Side> {
     pub(crate) fn new(
         state: Box<dyn KernelState>,
-        outputs: ConnectionOutputs,
+        suite: SupportedCipherSuite,
         tls13_key_schedule: Option<Box<KeyScheduleTrafficSend>>,
-    ) -> Result<Self, Error> {
-        let (negotiated_version, suite) = outputs
-            .into_kernel_parts()
-            .ok_or(Error::HandshakeNotComplete)?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             state,
             tls13_key_schedule,
-
-            negotiated_version,
             suite,
-
             _side: PhantomData,
-        })
+        }
     }
 
     /// Retrieves the cipher suite agreed with the peer.
@@ -89,7 +81,10 @@ impl<Side> KernelConnection<Side> {
 
     /// Retrieves the protocol version agreed with the peer.
     pub fn protocol_version(&self) -> ProtocolVersion {
-        self.negotiated_version
+        match self.suite {
+            SupportedCipherSuite::Tls12(_) => ProtocolVersion::TLSv1_2,
+            SupportedCipherSuite::Tls13(_) => ProtocolVersion::TLSv1_3,
+        }
     }
 
     /// Update the traffic secret used for encrypting messages sent to the peer.

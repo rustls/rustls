@@ -10,13 +10,16 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
+use core::marker::PhantomData;
+
+use pki_types::FipsStatus;
 
 use super::{
-    Connection, JoinOutput, MessageIter, SideCommonOutput, SideData, TlsInputBuffer, TrafficState,
-    VerifySidePeerIdentity,
+    Connection, JoinOutput, MessageIter, ReceivePath, SendPath, SideCommonOutput, SideData,
+    TlsInputBuffer, TrafficState, VerifySidePeerIdentity,
 };
 use crate::client::{ClientSide, ClientState};
-use crate::common_state::{CommonState, Protocol, UnborrowedPayload, maybe_send_fatal_alert};
+use crate::common_state::{ConnectionOutputs, Protocol, UnborrowedPayload, maybe_send_fatal_alert};
 use crate::crypto::VerifiedIdentity;
 use crate::error::{ApiMisuse, Error};
 use crate::msgs::{Delocator, ServerExtensionsInput};
@@ -44,13 +47,13 @@ impl<Side: SideData, T: Transport> Handshaking<Side::State, Side, T> {
         let mut iter = MessageIter {
             input,
             tls,
-            recv: &mut cx.common.recv,
+            recv: &mut cx.recv,
             state: &mut state,
             output: JoinOutput {
-                outputs: &mut cx.common.outputs,
+                outputs: Some(&mut cx.outputs),
                 quic: cx.transport.quic(),
-                send: &mut cx.common.send,
-                side: &mut cx.side,
+                send: &mut cx.send,
+                side: Some(&mut cx.side),
             },
         };
 
@@ -67,7 +70,7 @@ impl<Side: SideData, T: Transport> Handshaking<Side::State, Side, T> {
             None => Ok(None),
         };
 
-        input.discard(cx.common.recv.deframer.take_discard());
+        input.discard(cx.recv.deframer.take_discard());
 
         let early_data = early_data?;
         let next = Self { state: state?, cx };
@@ -81,11 +84,28 @@ impl<Side: SideData, T: Transport> Handshaking<Side::State, Side, T> {
 /// The parts of a handshake that do not depend on its state.
 pub(crate) struct Context<Side: SideData, T: Transport> {
     pub(crate) side: Side,
-    pub(crate) common: CommonState,
+    pub(crate) outputs: ConnectionOutputs,
+    pub(crate) send: SendPath,
+    pub(crate) recv: ReceivePath,
     pub(crate) transport: T,
 }
 
 impl<Side: SideData, T: Transport> Context<Side, T> {
+    pub(crate) fn new(
+        side: Side,
+        role: crate::common_state::Side,
+        fips: FipsStatus,
+        transport: T,
+    ) -> Self {
+        Self {
+            side,
+            outputs: ConnectionOutputs::new(fips),
+            send: SendPath::default(),
+            recv: ReceivePath::new(role),
+            transport,
+        }
+    }
+
     /// Progress to `next`, sending an alert if it is an error that warrants one.
     fn advance<St>(
         mut self,
@@ -95,24 +115,32 @@ impl<Side: SideData, T: Transport> Context<Side, T> {
         match next {
             Ok(state) => Ok(Handshaking { state, cx: self }),
             Err(err) => {
-                maybe_send_fatal_alert(&mut self.common.send, &err, tls)?;
+                maybe_send_fatal_alert(&mut self.send, &err, tls)?;
                 Err(err)
             }
         }
     }
 
-    fn into_connection(self, state: Box<dyn TrafficState>) -> Connection<Side, T> {
+    fn complete(self, state: Box<dyn TrafficState>) -> CompletedHandshake<Side, T> {
         let Self {
             side,
-            common,
+            outputs,
+            send,
+            recv,
             transport,
         } = self;
 
-        Connection {
-            state: Ok(state),
-            side,
-            common,
-            transport,
+        CompletedHandshake {
+            conn: Connection {
+                state: Ok(state),
+                send,
+                recv,
+                transport,
+                suite: outputs.negotiated_cipher_suite(),
+                side: PhantomData,
+            },
+            outputs,
+            side_outputs: side,
         }
     }
 
@@ -120,7 +148,9 @@ impl<Side: SideData, T: Transport> Context<Side, T> {
         SideCommonOutput {
             side: &mut self.side,
             quic: self.transport.quic(),
-            common: &mut self.common,
+            outputs: &mut self.outputs,
+            recv: &mut self.recv,
+            send: &mut self.send,
             tls,
         }
     }
@@ -153,7 +183,7 @@ pub(crate) enum ServerNext<T: Transport> {
     NeedsInput(Handshaking<ServerState, ServerSide, T>),
     ChooseConfig(Accepted<T>),
     VerifyClientIdentity(VerifyPeerIdentity<ServerSide, T>),
-    Complete(Connection<ServerSide, T>),
+    Complete(CompletedHandshake<ServerSide, T>),
 }
 
 impl<T: Transport> From<Handshaking<ServerState, ServerSide, T>> for ServerNext<T> {
@@ -166,7 +196,7 @@ impl<T: Transport> From<Handshaking<ServerState, ServerSide, T>> for ServerNext<
             ServerState::VerifyClientIdentity(state) => {
                 Self::VerifyClientIdentity(VerifyPeerIdentity(Handshaking { state, cx }))
             }
-            ServerState::Traffic(state) => Self::Complete(cx.into_connection(state)),
+            ServerState::Traffic(state) => Self::Complete(cx.complete(state)),
             state => Self::NeedsInput(Handshaking { state, cx }),
         }
     }
@@ -176,7 +206,7 @@ impl<T: Transport> From<Handshaking<ServerState, ServerSide, T>> for ServerNext<
 pub(crate) enum ClientNext<T: Transport> {
     NeedsInput(Handshaking<ClientState, ClientSide, T>),
     VerifyServerIdentity(VerifyPeerIdentity<ClientSide, T>),
-    Complete(Connection<ClientSide, T>),
+    Complete(CompletedHandshake<ClientSide, T>),
 }
 
 impl<T: Transport> From<Handshaking<ClientState, ClientSide, T>> for ClientNext<T> {
@@ -186,7 +216,7 @@ impl<T: Transport> From<Handshaking<ClientState, ClientSide, T>> for ClientNext<
             ClientState::VerifyServerIdentity(state) => {
                 Self::VerifyServerIdentity(VerifyPeerIdentity(Handshaking { state, cx }))
             }
-            ClientState::Traffic(state) => Self::Complete(cx.into_connection(state)),
+            ClientState::Traffic(state) => Self::Complete(cx.complete(state)),
             state => Self::NeedsInput(Handshaking { state, cx }),
         }
     }
@@ -229,9 +259,8 @@ impl<T: Transport> Accepted<T> {
         tls: &mut Vec<u8>,
     ) -> Result<Handshaking<ServerState, ServerSide, T>, Error> {
         let Handshaking { state, mut cx } = self.0;
-        cx.common.outputs.fips = config.fips();
+        cx.outputs.fips = config.fips();
         let result = match cx
-            .common
             .send
             .set_max_fragment_size(config.max_fragment_size)
         {
@@ -376,6 +405,38 @@ impl<Side: SideData, T: Transport> fmt::Debug for VerifyPeerIdentity<Side, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VerifyPeerIdentity")
             .finish_non_exhaustive()
+    }
+}
+
+/// The result of a successful handshake.
+///
+/// This separates the [`Connection`] from the facts learned during the handshake, which gives the
+/// application direct control of how long the latter are kept.
+#[expect(clippy::exhaustive_structs)]
+pub struct CompletedHandshake<Side: SideData, T: Transport> {
+    /// The connection, which can be used to exchange application data.
+    pub conn: Connection<Side, T>,
+    /// Facts about the connection established during the handshake.
+    pub outputs: ConnectionOutputs,
+    /// Role-specific facts about the connection established during the handshake.
+    ///
+    /// This is [`ClientSide`] for clients and [`ServerSide`] for servers.
+    pub side_outputs: Side,
+}
+
+impl<Side: SideData, T: Transport> fmt::Debug for CompletedHandshake<Side, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            conn,
+            outputs,
+            side_outputs,
+        } = self;
+
+        f.debug_struct("CompletedHandshake")
+            .field("conn", conn)
+            .field("outputs", outputs)
+            .field("side_outputs", side_outputs)
+            .finish()
     }
 }
 

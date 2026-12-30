@@ -1,12 +1,12 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
-use core::ops::{Deref, DerefMut, Range};
+use core::ops::Range;
 
 use pki_types::{DnsName, FipsStatus};
 
 use crate::client::EchStatus;
-use crate::conn::{DataKind, Exporter, KeyingMaterialExporter, ReceivePath, SendOutput, SendPath};
+use crate::conn::{DataKind, Exporter, KeyingMaterialExporter, ReceivePath, SendOutput};
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::kx::SupportedKxGroup;
 use crate::enums::{ApplicationProtocol, ProtocolVersion};
@@ -18,52 +18,6 @@ use crate::msgs::{
 use crate::quic::{self, QuicOutput};
 use crate::suites::SupportedCipherSuite;
 use crate::verify::VerifiedIdentity;
-
-/// Connection state common to both client and server connections.
-pub struct CommonState {
-    pub(crate) outputs: ConnectionOutputs,
-    pub(crate) send: SendPath,
-    pub(crate) recv: ReceivePath,
-}
-
-impl CommonState {
-    pub(crate) fn new(side: Side, fips: FipsStatus) -> Self {
-        Self {
-            outputs: ConnectionOutputs::new(fips),
-            send: SendPath::default(),
-            recv: ReceivePath::new(side),
-        }
-    }
-
-    /// Writes a `close_notify` warning alert into the `tls` buffer.
-    ///
-    /// This informs the peer that the connection is being closed. Does nothing if any
-    /// `close_notify` or fatal alert was already sent.
-    pub fn send_close_notify(&mut self, tls: &mut Vec<u8>) -> Result<(), Error> {
-        self.send.send_close_notify(tls)
-    }
-}
-
-impl Deref for CommonState {
-    type Target = ConnectionOutputs;
-
-    fn deref(&self) -> &Self::Target {
-        &self.outputs
-    }
-}
-
-impl DerefMut for CommonState {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.outputs
-    }
-}
-
-impl fmt::Debug for CommonState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CommonState")
-            .finish_non_exhaustive()
-    }
-}
 
 /// Facts about the connection learned through the handshake.
 pub struct ConnectionOutputs {
@@ -80,7 +34,7 @@ pub struct ConnectionOutputs {
 }
 
 impl ConnectionOutputs {
-    fn new(fips: FipsStatus) -> Self {
+    pub(crate) fn new(fips: FipsStatus) -> Self {
         Self {
             fips,
             negotiated_version: None,
@@ -189,19 +143,6 @@ impl ConnectionOutputs {
         match self.exporter.take() {
             Some(inner) => Ok(KeyingMaterialExporter { inner }),
             None => Err(ApiMisuse::ExporterNotAvailable.into()),
-        }
-    }
-
-    pub(super) fn into_kernel_parts(self) -> Option<(ProtocolVersion, SupportedCipherSuite)> {
-        let Self {
-            negotiated_version,
-            suite,
-            ..
-        } = self;
-
-        match (negotiated_version, suite) {
-            (Some(version), Some(suite)) => Some((version, suite)),
-            _ => None,
         }
     }
 }

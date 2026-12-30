@@ -36,8 +36,8 @@ fuzz_target!(|data: &[u8]| {
 
         client = match next {
             Ok(ClientHandshake::NeedsInput(next)) => next,
-            Ok(ClientHandshake::Complete(conn)) => {
-                service_connection(&mut stream, &mut input, conn);
+            Ok(ClientHandshake::Complete(done)) => {
+                service_connection(&mut stream, &mut input, done.conn);
                 break;
             }
             Ok(_) | Err(_) => break,

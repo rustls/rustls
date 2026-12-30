@@ -72,7 +72,7 @@ fn test_early_exporter() {
                         early_data.extend_from_slice(&data);
                         handshake
                     }
-                    ServerHandshake::Complete(conn) => break conn,
+                    ServerHandshake::Complete(done) => break done.conn,
                     state => panic!("unexpected handshake state {state:?}"),
                 };
             };

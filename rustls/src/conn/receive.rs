@@ -617,14 +617,18 @@ struct CaptureAppData<'a, 'j, 'm, Send: SendOutput + 'a> {
 
 impl<'a, 'm, Send: SendOutput + 'a> Output<'m> for CaptureAppData<'a, '_, 'm, Send> {
     fn emit(&mut self, ev: Event) {
-        self.other.side.emit(ev)
+        if let Some(side) = &mut self.other.side {
+            side.emit(ev);
+        }
     }
 
     fn output(&mut self, ev: OutputEvent<'_>) {
         if let OutputEvent::ProtocolVersion(ver) = ev {
             self.recv.negotiated_version = Some(ver);
         }
-        self.other.outputs.handle(ev);
+        if let Some(outputs) = &mut self.other.outputs {
+            outputs.handle(ev);
+        }
     }
 
     fn send_msg(&mut self, m: Message<'_>, must_encrypt: bool) -> Result<(), Error> {
@@ -687,10 +691,10 @@ pub(crate) enum DataKind<T> {
 }
 
 pub(crate) struct JoinOutput<'a, Send: SendOutput + 'a> {
-    pub(crate) outputs: &'a mut dyn ConnectionOutput,
+    pub(crate) outputs: Option<&'a mut dyn ConnectionOutput>,
     pub(crate) quic: Option<&'a mut dyn QuicOutput>,
     pub(crate) send: &'a mut Send,
-    pub(crate) side: &'a mut dyn SideOutput,
+    pub(crate) side: Option<&'a mut dyn SideOutput>,
 }
 
 /// Tracking technically-allowed protocol actions

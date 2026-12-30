@@ -11,8 +11,8 @@ use std::io::{Write, stdout};
 use std::net::TcpStream;
 use std::sync::Arc;
 
-use rustls::VecInput;
 use rustls::client::ClientHandshake;
+use rustls::{CompletedHandshake, VecInput};
 use rustls_aws_lc_rs::DEFAULT_PROVIDER;
 
 fn main() -> Result<(), Box<dyn core::error::Error>> {
@@ -36,7 +36,9 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     let mut input = VecInput::default();
     let mut plaintext = Vec::new();
 
-    let mut conn = loop {
+    let CompletedHandshake {
+        mut conn, outputs, ..
+    } = loop {
         sock.write_all(&output)?;
         output.clear();
         if input.read(&mut sock)? == 0 {
@@ -54,15 +56,17 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
 
         handshake = match next {
             ClientHandshake::NeedsInput(handshake) => handshake,
-            ClientHandshake::Complete(conn) => break conn,
+            ClientHandshake::Complete(done) => break done,
             state => return Err(format!("unexpected handshake state {state:?}").into()),
         };
     };
 
-    let ciphersuite = conn.negotiated_cipher_suite().unwrap();
+    let ciphersuite = outputs
+        .negotiated_cipher_suite()
+        .unwrap();
     eprintln!("Current ciphersuite: {:?}", ciphersuite.suite());
 
-    let kx_group = conn
+    let kx_group = outputs
         .negotiated_key_exchange_group()
         .unwrap();
     eprintln!("Current key exchange group: {kx_group:?}",);

@@ -18,8 +18,8 @@ use rustls::error::{
 use rustls::server::ServerHandshake;
 use rustls::split::ReceiveTrafficState;
 use rustls::{
-    ClientConfig, ClientSide, HandshakeKind, NeedsInput, ServerConfig, ServerSide, SliceInput,
-    VecInput,
+    ClientConfig, ClientSide, CompletedHandshake, HandshakeKind, NeedsInput, ServerConfig,
+    ServerSide, SliceInput, VecInput,
 };
 use rustls_test::{
     ClientConfigExt, ClientConnectionBuilderExt, KeyType, LazyConnection, MultiTest, OtherSession,
@@ -749,7 +749,7 @@ fn test_client_stream_write(stream_kind: StreamKind) {
             }
             StreamKind::Owned => {
                 let mut stream = StreamOwned::new(
-                    client.into_connected().unwrap(),
+                    client.into_connected().unwrap().conn,
                     pipe,
                     client_input,
                     buf.client_output,
@@ -791,7 +791,7 @@ fn test_server_stream_write(stream_kind: StreamKind) {
             }
             StreamKind::Owned => {
                 let mut stream = StreamOwned::new(
-                    server.into_connected().unwrap(),
+                    server.into_connected().unwrap().conn,
                     pipe,
                     server_input,
                     server_output,
@@ -865,7 +865,7 @@ fn test_client_stream_read(stream_kind: StreamKind, read_kind: ReadKind) {
                     &mut pipe,
                 )),
                 StreamKind::Owned => Box::new(StreamOwned::new(
-                    client.into_connected().unwrap(),
+                    client.into_connected().unwrap().conn,
                     pipe,
                     VecInput::default(),
                     buf.client_output,
@@ -903,7 +903,7 @@ fn test_server_stream_read(stream_kind: StreamKind, read_kind: ReadKind) {
                     &mut pipe,
                 )),
                 StreamKind::Owned => Box::new(StreamOwned::new(
-                    server.into_connected().unwrap(),
+                    server.into_connected().unwrap().conn,
                     pipe,
                     VecInput::default(),
                     buf.server_output,
@@ -968,7 +968,9 @@ fn complete_handshake_with_nonblocking_io() {
             // One side always completes first. It has nothing left to receive at that point, so
             // finish the other side using what was already sent.
             (client_handshake, server_handshake) = match (client, server) {
-                (Ok(client), Ok(ServerHandshake::Complete(server))) => break (client, server),
+                (Ok(client), Ok(ServerHandshake::Complete(server))) => {
+                    break (client.conn, server.conn);
+                }
                 (
                     Err(HandshakeError::WouldBlock(client)),
                     Err(HandshakeError::WouldBlock(server)),
@@ -984,7 +986,7 @@ fn complete_handshake_with_nonblocking_io() {
                         &mut client_output,
                     )
                     .unwrap();
-                    break (client, server);
+                    break (client.conn, server.conn);
                 }
                 (client, server) => panic!("unexpected results {client:?} {server:?}"),
             };
@@ -1171,7 +1173,7 @@ fn test_client_stream_read_after_renegotiation_refusal(
             &mut pipe,
         )),
         StreamKind::Owned => Box::new(StreamOwned::new(
-            client.into_connected().unwrap(),
+            client.into_connected().unwrap().conn,
             pipe,
             VecInput::default(),
             buf.client_output,
@@ -2035,7 +2037,6 @@ fn test_client_handshake() {
             };
         };
 
-        let client = client.split().unwrap();
         println!("ok {:?}", client.outputs.handshake_kind());
         assert!(!server.is_handshaking());
     }
@@ -2085,7 +2086,7 @@ fn client_handshake_receives_half_rtt_data() {
     assert!(server_output.len() > handshake_flight_len);
 
     // Drive the client's handshake over that single buffer.
-    let conn = loop {
+    let done = loop {
         let mut client_input = SliceInput::new(&mut server_output);
         let next = client
             .process(&mut client_input, &mut client_output)
@@ -2101,7 +2102,7 @@ fn client_handshake_receives_half_rtt_data() {
         };
 
         client = match next {
-            ClientHandshake::Complete(split) => break split,
+            ClientHandshake::Complete(done) => break done,
             ClientHandshake::NeedsInput(client) => {
                 assert!(used > 0, "handshake stalled with input remaining");
                 client
@@ -2111,9 +2112,8 @@ fn client_handshake_receives_half_rtt_data() {
     };
 
     // The handshake completed, and the client's `Finished` is in `client_output`.
-    let split = conn.split().unwrap();
     assert_eq!(
-        split.outputs.protocol_version(),
+        done.outputs.protocol_version(),
         Some(ProtocolVersion::TLSv1_3)
     );
 
@@ -2123,7 +2123,13 @@ fn client_handshake_receives_half_rtt_data() {
     );
 
     let mut input = SliceInput::new(&mut server_output);
-    let state = split.receive.read(&mut input).unwrap();
+    let state = done
+        .conn
+        .split()
+        .unwrap()
+        .receive
+        .read(&mut input)
+        .unwrap();
     let ReceiveTrafficState::Available(mut first) = state else {
         panic!("expected application data, got {state:?}");
     };
@@ -2181,7 +2187,9 @@ fn server_handshake_sends_half_rtt_data() {
     else {
         panic!("unexpected state");
     };
-    let ClientHandshake::Complete(mut client) = client
+    let ClientHandshake::Complete(CompletedHandshake {
+        conn: mut client, ..
+    }) = client
         .process(&mut client_input, &mut client_output)
         .unwrap()
     else {
@@ -2195,7 +2203,9 @@ fn server_handshake_sends_half_rtt_data() {
         .unwrap();
     assert_eq!(received, b"half-rtt");
 
-    let ServerHandshake::Complete(mut server) = server
+    let ServerHandshake::Complete(CompletedHandshake {
+        conn: mut server, ..
+    }) = server
         .process(&mut SliceInput::new(&mut client_output), &mut server_output)
         .unwrap()
     else {
@@ -2415,7 +2425,6 @@ fn client_handshake_sends_early_data() {
         else {
             panic!("unexpected state");
         };
-        let client = client.split().unwrap();
         assert!(
             client
                 .side_outputs
@@ -2725,7 +2734,6 @@ fn test_acceptor_continues_tls13_hrr_with_compatibility_ccs() {
         Some(HandshakeKind::FullWithHelloRetryRequest)
     );
 
-    let server = server.split().unwrap();
     assert_eq!(
         server.outputs.handshake_kind(),
         Some(HandshakeKind::FullWithHelloRetryRequest)

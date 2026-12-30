@@ -21,8 +21,8 @@ use rustls::crypto::{CipherSuite, CryptoProvider, GetRandomFailed, SecureRandom,
 use rustls::enums::ProtocolVersion;
 use rustls::server::{NoServerSessionStorage, ServerSessionMemoryCache, WebPkiClientVerifier};
 use rustls::{
-    ClientConfig, ClientSide, Connection, HandshakeKind, RootCertStore, ServerConfig, ServerSide,
-    Tcp,
+    ClientConfig, ClientSide, CompletedHandshake, HandshakeKind, RootCertStore, ServerConfig,
+    ServerSide, Tcp,
 };
 use rustls_test::{ClientConnectionBuilderExt, KeyType, LazyConnection};
 
@@ -710,7 +710,7 @@ fn client_config(params: &BenchmarkParams, resume: ResumptionKind) -> Arc<Client
 }
 
 impl<R: AsyncRead, W: AsyncWrite> BenchStepper for ClientSideStepper<'_, R, W> {
-    type Endpoint = Connection<ClientSide, Tcp>;
+    type Endpoint = CompletedHandshake<ClientSide, Tcp>;
 
     async fn handshake(&mut self) -> anyhow::Result<Self::Endpoint> {
         let server_name = "localhost".try_into().unwrap();
@@ -762,13 +762,17 @@ impl<R: AsyncRead, W: AsyncWrite> BenchStepper for ClientSideStepper<'_, R, W> {
 
     async fn transmit_data(&mut self, endpoint: &mut Self::Endpoint) -> anyhow::Result<()> {
         let total_plaintext_read =
-            read_plaintext_to_end_bounded(&mut self.output, endpoint, self.io.reader).await?;
+            read_plaintext_to_end_bounded(&mut self.output, &mut endpoint.conn, self.io.reader)
+                .await?;
         assert_eq!(total_plaintext_read, TRANSFER_PLAINTEXT_SIZE);
         Ok(())
     }
 
     fn handshake_kind(&self, endpoint: &Self::Endpoint) -> HandshakeKind {
-        endpoint.handshake_kind().unwrap()
+        endpoint
+            .outputs
+            .handshake_kind()
+            .unwrap()
     }
 }
 
@@ -806,7 +810,7 @@ fn server_config(params: &BenchmarkParams, resume: ResumptionKind) -> Arc<Server
 }
 
 impl<R: AsyncRead, W: AsyncWrite> BenchStepper for ServerSideStepper<'_, R, W> {
-    type Endpoint = Connection<ServerSide, Tcp>;
+    type Endpoint = CompletedHandshake<ServerSide, Tcp>;
 
     async fn handshake(&mut self) -> anyhow::Result<Self::Endpoint> {
         let mut server = LazyConnection::new(self.config.clone()).unwrap();
@@ -834,7 +838,7 @@ impl<R: AsyncRead, W: AsyncWrite> BenchStepper for ServerSideStepper<'_, R, W> {
 
     async fn transmit_data(&mut self, endpoint: &mut Self::Endpoint) -> anyhow::Result<()> {
         write_all_plaintext_bounded(
-            endpoint,
+            &mut endpoint.conn,
             &mut self.output,
             self.io.writer,
             TRANSFER_PLAINTEXT_SIZE,
@@ -844,7 +848,10 @@ impl<R: AsyncRead, W: AsyncWrite> BenchStepper for ServerSideStepper<'_, R, W> {
     }
 
     fn handshake_kind(&self, endpoint: &Self::Endpoint) -> HandshakeKind {
-        endpoint.handshake_kind().unwrap()
+        endpoint
+            .outputs
+            .handshake_kind()
+            .unwrap()
     }
 }
 

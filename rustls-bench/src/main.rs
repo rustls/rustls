@@ -415,16 +415,26 @@ fn bench_handshake_one(
         // feed in any remaining post-handshake data
         let (mut client, mut server) = (client, server);
         time(&mut client_time, || {
-            transfer(&mut server_buffer, &mut client_buffer, &mut client, None);
+            transfer(
+                &mut server_buffer,
+                &mut client_buffer,
+                &mut client.conn,
+                None,
+            );
         });
         time(&mut server_time, || {
-            transfer(&mut client_buffer, &mut server_buffer, &mut server, None);
+            transfer(
+                &mut client_buffer,
+                &mut server_buffer,
+                &mut server.conn,
+                None,
+            );
         });
         assert!(client_buffer.is_empty() && server_buffer.is_empty());
 
         // if we achieved the desired handshake shape, count this handshake.
-        if client.handshake_kind() == Some(resume.as_handshake_kind())
-            && server.handshake_kind() == Some(resume.as_handshake_kind())
+        if client.outputs.handshake_kind() == Some(resume.as_handshake_kind())
+            && server.outputs.handshake_kind() == Some(resume.as_handshake_kind())
         {
             client_latency.sample(client_time);
             server_latency.sample(server_time);
@@ -1224,8 +1234,8 @@ fn do_handshake(
 ) -> (Connection<ClientSide, Tcp>, Connection<ServerSide, Tcp>) {
     while do_handshake_step(client_buffer, &mut client, server_buffer, &mut server) {}
     (
-        client.into_connected().unwrap(),
-        server.into_connected().unwrap(),
+        client.into_connected().unwrap().conn,
+        server.into_connected().unwrap().conn,
     )
 }
 

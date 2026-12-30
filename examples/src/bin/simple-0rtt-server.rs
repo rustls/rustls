@@ -77,7 +77,7 @@ fn main() -> Result<(), Box<dyn StdError>> {
                     println!("Early data from client: {data:?}");
                     handshake
                 }
-                ServerHandshake::Complete(conn) => break conn,
+                ServerHandshake::Complete(done) => break done.conn,
                 state => return Err(format!("unexpected handshake state {state:?}").into()),
             };
         };

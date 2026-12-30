@@ -394,8 +394,8 @@ fn test_quic_acceptor() {
             _ => panic!("unexpected state"),
         };
 
-        assert_eq!(server.fips(), server_fips);
-        assert_eq!(server.quic_transport_parameters(), Some(client_params));
+        assert_eq!(server.outputs.fips(), server_fips);
+        assert_eq!(server.conn.quic_transport_parameters(), Some(client_params));
 
         quic_insert(server_flight, &mut client).unwrap();
         let mut server = LazyQuicConnection::from(server);
@@ -484,8 +484,8 @@ fn test_quic_client_handshake() {
     let ClientHandshake::Complete(client) = state else {
         panic!("unexpected state {state:?}");
     };
-    assert_eq!(client.fips(), client_fips);
-    assert_eq!(client.quic_transport_parameters(), Some(server_params));
+    assert_eq!(client.outputs.fips(), client_fips);
+    assert_eq!(client.conn.quic_transport_parameters(), Some(server_params));
     assert!(
         client_flight
             .iter()

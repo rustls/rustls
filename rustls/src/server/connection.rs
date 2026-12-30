@@ -5,11 +5,11 @@ use pki_types::{DnsName, FipsStatus};
 
 #[cfg(doc)]
 use super::config::ServerConfig;
-use crate::common_state::{CommonState, Event, Side};
+use crate::common_state::{Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
-    Accepted, Connection, Context, DataKind, Handshaking, KeyingMaterialExporter, NeedsInput,
-    Processed, SendPath, ServerNext, SideData, Tcp, Transport, VerifyPeerIdentity,
+    Accepted, CompletedHandshake, Context, DataKind, Handshaking, KeyingMaterialExporter,
+    NeedsInput, Processed, SendPath, ServerNext, SideData, Tcp, Transport, VerifyPeerIdentity,
 };
 use crate::crypto::cipher::OutboundPlain;
 use crate::error::Error;
@@ -21,11 +21,12 @@ impl<T: Transport> Handshaking<ServerState, ServerSide, T> {
     pub(crate) fn for_acceptor(transport: T) -> Self {
         Self {
             state: ReadClientHello::new(transport.protocol()).into(),
-            cx: Context {
-                side: ServerSide::default(),
-                common: CommonState::new(Side::Server, FipsStatus::Unvalidated),
+            cx: Context::new(
+                ServerSide::default(),
+                Side::Server,
+                FipsStatus::Unvalidated,
                 transport,
-            },
+            ),
         }
     }
 }
@@ -54,7 +55,7 @@ pub enum ServerHandshake {
     EarlyData(ReceivedEarlyData),
 
     /// The handshake is complete.
-    Complete(Connection<ServerSide, Tcp>),
+    Complete(CompletedHandshake<ServerSide, Tcp>),
 }
 
 impl ServerHandshake {
@@ -109,7 +110,7 @@ impl NeedsInput<ServerSide> {
     /// - Client authentication was not requested.
     /// - The server has sent its first flight of handshake messages.
     pub fn half_rtt_data(&mut self) -> Option<WriteHalfRttData<'_>> {
-        let send = &mut self.0.cx.common.send;
+        let send = &mut self.0.cx.send;
         send.may_send_application_data
             .then_some(WriteHalfRttData { send })
     }
@@ -236,7 +237,7 @@ impl ReceivedEarlyData {
 
     #[doc = include_str!("../doc/early_exporter.md")]
     pub fn early_exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
-        self.next.cx.common.early_exporter()
+        self.next.cx.outputs.early_exporter()
     }
 }
 

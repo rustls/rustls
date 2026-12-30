@@ -292,8 +292,8 @@ impl OpenConnection {
                     debug!("early data read {:?}", data.len());
                     self.incoming_plaintext(&data);
                 }
-                Ok(ServerHandshake::Complete(conn)) => {
-                    self.tls_state = TlsState::Connected(conn);
+                Ok(ServerHandshake::Complete(done)) => {
+                    self.tls_state = TlsState::Connected(done.conn);
                     break;
                 }
                 result => {

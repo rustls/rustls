@@ -23,7 +23,7 @@ pub(crate) fn accept(
 
         handshake = match next {
             ServerHandshake::NeedsInput(handshake) => handshake,
-            ServerHandshake::Complete(conn) => return conn,
+            ServerHandshake::Complete(done) => return done.conn,
             state => panic!("unexpected handshake state {state:?}"),
         };
     }

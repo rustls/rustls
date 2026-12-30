@@ -45,7 +45,7 @@ use rustls::client::{EchConfig, EchGreaseConfig, EchMode, EchStatus};
 use rustls::crypto::hpke::Hpke;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, EchConfigListBytes, ServerName};
-use rustls::{ClientConfig, RootCertStore, VecInput};
+use rustls::{ClientConfig, CompletedHandshake, RootCertStore, VecInput};
 use rustls_aws_lc_rs::hpke::ALL_SUPPORTED_SUITES;
 use rustls_util::{Stream, complete_handshake};
 use tracing::{Level, trace};
@@ -143,9 +143,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .ok_or("cannot resolve hostname")?;
         let mut sock = TcpStream::connect(sock_addr)?;
         let mut input = VecInput::default();
-        let mut conn = complete_handshake(handshake, &mut sock, &mut input, &mut output)?;
+        let CompletedHandshake {
+            mut conn,
+            side_outputs,
+            ..
+        } = complete_handshake(handshake, &mut sock, &mut input, &mut output)?;
         assert_eq!(
-            conn.side().ech_status(),
+            side_outputs.ech_status(),
             match args.grease {
                 true => EchStatus::Grease,
                 false => EchStatus::Accepted,

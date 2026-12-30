@@ -12,7 +12,7 @@ use rustls::crypto::cipher::OutboundPlain;
 use rustls::error::{AlertDescription, ApiMisuse, InvalidMessage};
 use rustls::server::ServerSide;
 use rustls::split::{ReceiveTraffic, ReceiveTrafficState, SplitConnection};
-use rustls::{Error, SideData, SliceInput};
+use rustls::{CompletedHandshake, Error, SideData, SliceInput};
 use rustls_test::{
     KeyType, make_client_config, make_pair, make_pair_for_configs, make_server_config,
 };
@@ -23,20 +23,26 @@ fn split_pairwise() {
         make_pair(KeyType::default(), &super::provider::DEFAULT_PROVIDER);
     buf.handshake(&mut client, &mut server);
 
+    let CompletedHandshake {
+        conn: client,
+        outputs: mut client_outputs,
+        side_outputs: client_side_outputs,
+    } = client.into_connected().unwrap();
     let client_split = client.split().unwrap();
     println!("{client_split:?}");
 
     let SplitConnection {
         send: mut client_send,
         receive: mut client_recv,
-        outputs: mut client_outputs,
-        side_outputs: client_side_outputs,
     } = client_split;
+    let CompletedHandshake {
+        conn: server,
+        outputs: mut server_outputs,
+        side_outputs: server_side_outputs,
+    } = server.into_connected().unwrap();
     let SplitConnection {
         send: mut server_send,
         receive: mut server_recv,
-        outputs: mut server_outputs,
-        side_outputs: server_side_outputs,
     } = server.split().unwrap();
 
     println!("{client_side_outputs:?}");
@@ -168,14 +174,10 @@ fn split_incremental() {
     let SplitConnection {
         send: mut client_send,
         receive: _,
-        outputs: _,
-        side_outputs: _,
     } = client.split().unwrap();
     let SplitConnection {
         send: _,
         receive: mut server_recv,
-        outputs: _,
-        side_outputs: _,
     } = server.split().unwrap();
 
     let mut flight = Vec::new();
@@ -391,8 +393,6 @@ fn kernel_conversion_fails_with_pending_send_data() {
     let SplitConnection {
         send: mut server_send,
         receive: server_recv,
-        outputs: server_outputs,
-        side_outputs,
     } = split_server_with_queued_key_update();
     let mut flight = Vec::new();
     server_send
@@ -402,8 +402,6 @@ fn kernel_conversion_fails_with_pending_send_data() {
     SplitConnection {
         send: server_send,
         receive: server_recv,
-        outputs: server_outputs,
-        side_outputs,
     }
     .dangerous_into_kernel_connection()
     .unwrap();
@@ -431,8 +429,6 @@ fn split_server_with_queued_key_update() -> SplitConnection<ServerSide> {
     let SplitConnection {
         send: server_send,
         receive: server_recv,
-        outputs: server_outputs,
-        side_outputs,
     } = server.split().unwrap();
 
     let mut flight = Vec::new();
@@ -451,8 +447,6 @@ fn split_server_with_queued_key_update() -> SplitConnection<ServerSide> {
     SplitConnection {
         send: server_send,
         receive: server_recv,
-        outputs: server_outputs,
-        side_outputs,
     }
 }
 

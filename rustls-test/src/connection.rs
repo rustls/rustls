@@ -15,14 +15,15 @@ use rustls::quic::{self, DirectionalKeys, Quic, QuicEvent, Space, Version};
 use rustls::server::{Accepted, ServerHandshake};
 use rustls::split::SplitConnection;
 use rustls::{
-    ClientSide, Connection, ConnectionOutputs, ExtractedSecrets, KeyingMaterialExporter,
-    NeedsInput, ServerConfig, ServerSide, SideData, Tcp, TlsInputBuffer, VecInput,
+    ClientSide, CompletedHandshake, Connection, ConnectionOutputs, ExtractedSecrets,
+    KeyingMaterialExporter, NeedsInput, ServerConfig, ServerSide, SideData, Tcp, TlsInputBuffer,
+    VecInput,
 };
 use rustls_util::{HandshakeError, complete_handshake};
 
 /// A TCP connection which completes its handshake while processing input.
 pub struct LazyConnection<S: LazySide> {
-    state: State<NeedsInput<S>, Connection<S, Tcp>>,
+    state: State<NeedsInput<S>, CompletedHandshake<S, Tcp>>,
     context: S::Context,
 }
 
@@ -46,7 +47,7 @@ impl<S: LazySide> LazyConnection<S> {
         match &mut self.state {
             State::Handshaking(_) if plaintext.len() == 0 => Ok(()),
             State::Handshaking(handshake) => S::write(handshake, plaintext, tls),
-            State::Connected(conn) => conn.write(plaintext, tls),
+            State::Connected(done) => done.conn.write(plaintext, tls),
             State::Failed(error) => Err(error.clone()),
         }
     }
@@ -58,7 +59,7 @@ impl<S: LazySide> LazyConnection<S> {
 
     pub fn send_close_notify(&mut self, tls: &mut Vec<u8>) -> Result<(), Error> {
         match &mut self.state {
-            State::Connected(conn) => conn.send_close_notify(tls),
+            State::Connected(done) => done.conn.send_close_notify(tls),
             State::Handshaking(_) => Err(Error::HandshakeNotComplete),
             // a fatal alert was sent already
             State::Failed(_) => Ok(()),
@@ -66,40 +67,44 @@ impl<S: LazySide> LazyConnection<S> {
     }
 
     pub fn exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
-        self.connected()?.exporter()
+        self.state
+            .connected()?
+            .outputs
+            .exporter()
     }
 
     pub fn early_exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
         match &mut self.state {
             State::Handshaking(handshake) => handshake.early_exporter(),
-            State::Connected(_) => Err(ApiMisuse::ExporterNotAvailable.into()),
+            State::Connected(done) => done.outputs.early_exporter(),
             State::Failed(error) => Err(error.clone()),
         }
     }
 
     /// Get the established connection, or an error if the handshake is not complete.
     pub fn connected(&mut self) -> Result<&mut Connection<S, Tcp>, Error> {
-        self.state.connected()
+        Ok(&mut self.state.connected()?.conn)
     }
 
-    /// Get the established connection, or an error if the handshake is not complete.
-    pub fn into_connected(self) -> Result<Connection<S, Tcp>, Error> {
+    /// Get the completed handshake, or an error if the handshake is not complete.
+    pub fn into_connected(self) -> Result<CompletedHandshake<S, Tcp>, Error> {
         self.state.into_connected()
     }
 
     pub fn split(self) -> Result<SplitConnection<S>, Error> {
-        self.into_connected()?.split()
+        self.into_connected()?.conn.split()
     }
 
     pub fn dangerous_extract_secrets(self) -> Result<ExtractedSecrets, Error> {
         self.into_connected()?
+            .conn
             .dangerous_extract_secrets()
     }
 
     pub fn side(&self) -> &S {
         match &self.state {
             State::Handshaking(handshake) => handshake.side(),
-            State::Connected(conn) => conn.side(),
+            State::Connected(done) => &done.side_outputs,
             State::Failed(error) => panic!("handshake failed: {error:?}"),
         }
     }
@@ -148,8 +153,8 @@ impl LazyConnection<ClientSide> {
     ) -> io::Result<()> {
         let handshake = self.take_handshake();
         match complete_handshake(handshake, io, input, output) {
-            Ok(conn) => {
-                self.state = State::Connected(conn);
+            Ok(done) => {
+                self.state = State::Connected(done);
                 Ok(())
             }
             Err(error) => self.handshake_error(error),
@@ -158,7 +163,7 @@ impl LazyConnection<ClientSide> {
 
     pub fn tls13_tickets_received(&self) -> u32 {
         match &self.state {
-            State::Connected(conn) => conn.tls13_tickets_received(),
+            State::Connected(done) => done.conn.tls13_tickets_received(),
             _ => 0,
         }
     }
@@ -203,8 +208,8 @@ impl LazyConnection<ServerSide> {
             handshake = match next {
                 ServerHandshake::NeedsInput(next) => next,
                 ServerHandshake::EarlyData(received) => received.into_next().1,
-                ServerHandshake::Complete(conn) => {
-                    self.state = State::Connected(conn);
+                ServerHandshake::Complete(done) => {
+                    self.state = State::Connected(done);
                     return Ok(());
                 }
                 next => unreachable!("unexpected handshake state {next:?}"),
@@ -224,7 +229,7 @@ impl<S: LazySide> Deref for LazyConnection<S> {
     fn deref(&self) -> &Self::Target {
         match &self.state {
             State::Handshaking(handshake) => handshake,
-            State::Connected(conn) => conn,
+            State::Connected(done) => &done.outputs,
             State::Failed(error) => panic!("handshake failed: {error:?}"),
         }
     }
@@ -266,11 +271,11 @@ impl<S: LazySide> LazyMessageHandler<'_, S> {
             }
         }
 
-        let State::Connected(conn) = &mut self.conn.state else {
+        let State::Connected(done) = &mut self.conn.state else {
             unreachable!();
         };
 
-        let mut handler = conn.read_tls(self.input, self.tls);
+        let mut handler = done.conn.read_tls(self.input, self.tls);
         match handler.next_payload() {
             Some(Ok(payload)) => Some(Ok(Payload::Owned(payload.bytes().to_vec()))),
             Some(Err(error)) => Some(Err(error)),
@@ -309,7 +314,7 @@ impl<S: LazySide> LazyMessageHandler<'_, S> {
                 State::Handshaking(Box::new(next)),
                 Progress::EarlyData(data),
             ),
-            Step::Complete(conn) => (State::Connected(conn), Progress::Continue),
+            Step::Complete(done) => (State::Connected(done), Progress::Continue),
         };
 
         self.conn.state = state;
@@ -354,7 +359,7 @@ impl LazyIoState {
 
 /// A QUIC connection which completes its handshake while processing input.
 pub struct LazyQuicConnection<S: LazySide> {
-    state: State<quic::NeedsInput<S>, Connection<S, Quic>>,
+    state: State<quic::NeedsInput<S>, CompletedHandshake<S, Quic>>,
     context: S::QuicContext,
     events: Vec<QuicEvent>,
 }
@@ -366,10 +371,10 @@ impl<S: LazySide> LazyQuicConnection<S> {
             let handshake =
                 match mem::replace(&mut self.state, State::Failed(Error::HandshakeNotComplete)) {
                     State::Handshaking(handshake) => handshake,
-                    State::Connected(mut conn) => {
-                        let result = conn.read_hs(input, space);
-                        self.events.extend(conn.events());
-                        self.state = State::Connected(conn);
+                    State::Connected(mut done) => {
+                        let result = done.conn.read_hs(input, space);
+                        self.events.extend(done.conn.events());
+                        self.state = State::Connected(done);
                         return result;
                     }
                     State::Failed(error) => {
@@ -393,8 +398,8 @@ impl<S: LazySide> LazyQuicConnection<S> {
                 Ok(Step::Continue(next) | Step::EarlyData(_, next)) => {
                     self.state = State::Handshaking(Box::new(next));
                 }
-                Ok(Step::Complete(conn)) => {
-                    self.state = State::Connected(conn);
+                Ok(Step::Complete(done)) => {
+                    self.state = State::Connected(done);
                     if input.slice_mut().is_empty() {
                         return Ok(());
                     }
@@ -412,18 +417,21 @@ impl<S: LazySide> LazyQuicConnection<S> {
     }
 
     pub fn exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
-        self.connected()?.exporter()
+        self.state
+            .connected()?
+            .outputs
+            .exporter()
     }
 
     /// Get the established connection, or an error if the handshake is not complete.
     pub fn connected(&mut self) -> Result<&mut Connection<S, Quic>, Error> {
-        self.state.connected()
+        Ok(&mut self.state.connected()?.conn)
     }
 
     pub fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
         match &self.state {
             State::Handshaking(handshake) => handshake.zero_rtt_keys(),
-            State::Connected(conn) => conn.zero_rtt_keys(),
+            State::Connected(done) => done.conn.zero_rtt_keys(),
             State::Failed(_) => None,
         }
     }
@@ -431,7 +439,7 @@ impl<S: LazySide> LazyQuicConnection<S> {
     pub fn quic_transport_parameters(&self) -> Option<&[u8]> {
         match &self.state {
             State::Handshaking(handshake) => handshake.quic_transport_parameters(),
-            State::Connected(conn) => conn.quic_transport_parameters(),
+            State::Connected(done) => done.conn.quic_transport_parameters(),
             State::Failed(_) => None,
         }
     }
@@ -439,7 +447,7 @@ impl<S: LazySide> LazyQuicConnection<S> {
     pub fn side(&self) -> &S {
         match &self.state {
             State::Handshaking(handshake) => handshake.side(),
-            State::Connected(conn) => conn.side(),
+            State::Connected(done) => &done.side_outputs,
             State::Failed(error) => panic!("handshake failed: {error:?}"),
         }
     }
@@ -452,7 +460,7 @@ impl<S: LazySide> LazyQuicConnection<S> {
 impl LazyQuicConnection<ClientSide> {
     pub fn tls13_tickets_received(&self) -> u32 {
         match &self.state {
-            State::Connected(conn) => conn.tls13_tickets_received(),
+            State::Connected(done) => done.conn.tls13_tickets_received(),
             _ => 0,
         }
     }
@@ -484,10 +492,10 @@ impl LazyQuicConnection<ServerSide> {
     }
 }
 
-impl<S: LazySide> From<Connection<S, Quic>> for LazyQuicConnection<S> {
-    fn from(conn: Connection<S, Quic>) -> Self {
+impl<S: LazySide> From<CompletedHandshake<S, Quic>> for LazyQuicConnection<S> {
+    fn from(done: CompletedHandshake<S, Quic>) -> Self {
         Self {
-            state: State::Connected(conn),
+            state: State::Connected(done),
             context: S::QuicContext::default(),
             events: Vec::new(),
         }
@@ -500,7 +508,7 @@ impl<S: LazySide> Deref for LazyQuicConnection<S> {
     fn deref(&self) -> &Self::Target {
         match &self.state {
             State::Handshaking(handshake) => handshake,
-            State::Connected(conn) => conn,
+            State::Connected(done) => &done.outputs,
             State::Failed(error) => panic!("handshake failed: {error:?}"),
         }
     }
@@ -563,7 +571,7 @@ pub trait LazySide: SideData {
         context: &mut Self::Context,
         input: &mut dyn TlsInputBuffer,
         tls: &mut Vec<u8>,
-    ) -> Result<Step<NeedsInput<Self>, Connection<Self, Tcp>>, Error>;
+    ) -> Result<Step<NeedsInput<Self>, CompletedHandshake<Self, Tcp>>, Error>;
 
     fn quic_step(
         handshake: quic::NeedsInput<Self>,
@@ -571,7 +579,7 @@ pub trait LazySide: SideData {
         input: &mut dyn TlsInputBuffer,
         output: &mut Vec<QuicEvent>,
         space: Space,
-    ) -> Result<Step<quic::NeedsInput<Self>, Connection<Self, Quic>>, Error>;
+    ) -> Result<Step<quic::NeedsInput<Self>, CompletedHandshake<Self, Quic>>, Error>;
 
     /// Send application data during the handshake.
     fn write(
@@ -592,7 +600,7 @@ impl LazySide for ClientSide {
         _context: &mut Self::Context,
         input: &mut dyn TlsInputBuffer,
         tls: &mut Vec<u8>,
-    ) -> Result<Step<NeedsInput<Self>, Connection<Self, Tcp>>, Error> {
+    ) -> Result<Step<NeedsInput<Self>, CompletedHandshake<Self, Tcp>>, Error> {
         let next = match handshake.process(input, tls)? {
             ClientHandshake::NeedsInput(next) => return Ok(Step::Blocked(next)),
             ClientHandshake::VerifyServerIdentity(verify) => verify.with_config(tls)?,
@@ -601,7 +609,7 @@ impl LazySide for ClientSide {
 
         Ok(match next {
             ClientHandshake::NeedsInput(next) => Step::Continue(next),
-            ClientHandshake::Complete(conn) => Step::Complete(conn),
+            ClientHandshake::Complete(done) => Step::Complete(done),
             next => unreachable!("unexpected handshake state {next:?}"),
         })
     }
@@ -612,7 +620,7 @@ impl LazySide for ClientSide {
         input: &mut dyn TlsInputBuffer,
         output: &mut Vec<QuicEvent>,
         space: Space,
-    ) -> Result<Step<quic::NeedsInput<Self>, Connection<Self, Quic>>, Error> {
+    ) -> Result<Step<quic::NeedsInput<Self>, CompletedHandshake<Self, Quic>>, Error> {
         let next = match handshake.process(input, output, space)? {
             quic::ClientHandshake::NeedsInput(next) => return Ok(Step::Blocked(next)),
             quic::ClientHandshake::VerifyServerIdentity(verify) => verify.with_config(output)?,
@@ -621,7 +629,7 @@ impl LazySide for ClientSide {
 
         Ok(match next {
             quic::ClientHandshake::NeedsInput(next) => Step::Continue(next),
-            quic::ClientHandshake::Complete(conn) => Step::Complete(conn),
+            quic::ClientHandshake::Complete(done) => Step::Complete(done),
             next => unreachable!("unexpected handshake state {next:?}"),
         })
     }
@@ -636,7 +644,7 @@ impl LazySide for ServerSide {
         context: &mut Self::Context,
         input: &mut dyn TlsInputBuffer,
         tls: &mut Vec<u8>,
-    ) -> Result<Step<NeedsInput<Self>, Connection<Self, Tcp>>, Error> {
+    ) -> Result<Step<NeedsInput<Self>, CompletedHandshake<Self, Tcp>>, Error> {
         let next = match handshake.process(input, tls)? {
             ServerHandshake::NeedsInput(next) => return Ok(Step::Blocked(next)),
             ServerHandshake::Accepted(accepted) => context.choose_config(accepted, tls)?,
@@ -650,7 +658,7 @@ impl LazySide for ServerSide {
 
         Ok(match next {
             ServerHandshake::NeedsInput(next) => Step::Continue(next),
-            ServerHandshake::Complete(conn) => Step::Complete(conn),
+            ServerHandshake::Complete(done) => Step::Complete(done),
             next => unreachable!("unexpected handshake state {next:?}"),
         })
     }
@@ -661,7 +669,7 @@ impl LazySide for ServerSide {
         input: &mut dyn TlsInputBuffer,
         output: &mut Vec<QuicEvent>,
         space: Space,
-    ) -> Result<Step<quic::NeedsInput<Self>, Connection<Self, Quic>>, Error> {
+    ) -> Result<Step<quic::NeedsInput<Self>, CompletedHandshake<Self, Quic>>, Error> {
         let next = match handshake.process(input, output, space)? {
             quic::ServerHandshake::NeedsInput(next) => return Ok(Step::Blocked(next)),
             quic::ServerHandshake::Accepted(mut accepted) => {
@@ -679,7 +687,7 @@ impl LazySide for ServerSide {
 
         Ok(match next {
             quic::ServerHandshake::NeedsInput(next) => Step::Continue(next),
-            quic::ServerHandshake::Complete(conn) => Step::Complete(conn),
+            quic::ServerHandshake::Complete(done) => Step::Complete(done),
             next => unreachable!("unexpected handshake state {next:?}"),
         })
     }
@@ -744,7 +752,7 @@ impl<H, C> State<H, C> {
     fn connected(&mut self) -> Result<&mut C, Error> {
         match self {
             Self::Handshaking(_) => Err(Error::HandshakeNotComplete),
-            Self::Connected(conn) => Ok(conn),
+            Self::Connected(done) => Ok(done),
             Self::Failed(error) => Err(error.clone()),
         }
     }
@@ -752,7 +760,7 @@ impl<H, C> State<H, C> {
     fn into_connected(self) -> Result<C, Error> {
         match self {
             Self::Handshaking(_) => Err(Error::HandshakeNotComplete),
-            Self::Connected(conn) => Ok(conn),
+            Self::Connected(done) => Ok(done),
             Self::Failed(error) => Err(error),
         }
     }

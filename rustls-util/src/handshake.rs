@@ -6,7 +6,7 @@ use std::io;
 use rustls::client::ClientHandshake;
 use rustls::error::Error;
 use rustls::server::ServerHandshake;
-use rustls::{ClientSide, Connection, NeedsInput, ServerSide, SideData, Tcp, VecInput};
+use rustls::{ClientSide, CompletedHandshake, NeedsInput, ServerSide, SideData, Tcp, VecInput};
 
 use crate::write_and_drain;
 
@@ -14,7 +14,7 @@ use crate::write_and_drain;
 ///
 /// This is a convenience function which solely uses other parts of the public API.
 ///
-/// For clients, this completes the handshake and yields the resulting [`Connection`]. For servers,
+/// For clients, this completes the handshake and yields a [`CompletedHandshake`]. For servers,
 /// it yields the next [`ServerHandshake`] state that the application has to deal with: this can be
 /// [`ServerHandshake::Accepted`] or [`ServerHandshake::EarlyData`] in addition to
 /// [`ServerHandshake::Complete`]. Call this function again with the next [`NeedsInput`] to continue.
@@ -96,7 +96,7 @@ pub trait HandshakeSide: SideData {
 }
 
 impl HandshakeSide for ClientSide {
-    type Output = Connection<Self, Tcp>;
+    type Output = CompletedHandshake<Self, Tcp>;
 
     fn advance(
         handshake: NeedsInput<Self>,
@@ -118,7 +118,7 @@ impl HandshakeSide for ClientSide {
                         next => next,
                     }
                 }
-                ClientHandshake::Complete(conn) => return Ok(ControlFlow::Break(conn)),
+                ClientHandshake::Complete(done) => return Ok(ControlFlow::Break(done)),
                 _ => return Err(Error::Unreachable("unknown client handshake state")),
             };
         }

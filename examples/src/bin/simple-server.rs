@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn StdError>> {
 
         handshake = match next {
             ServerHandshake::NeedsInput(handshake) => handshake,
-            ServerHandshake::Complete(conn) => break conn,
+            ServerHandshake::Complete(done) => break done.conn,
             state => return Err(format!("unexpected handshake state {state:?}").into()),
         };
     };

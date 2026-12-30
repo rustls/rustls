@@ -32,8 +32,8 @@ fn fuzz_handshake_api(data: &[u8]) {
 
         server = match next {
             Ok(ServerHandshake::NeedsInput(next)) => next,
-            Ok(ServerHandshake::Complete(conn)) => {
-                service_connection(&mut stream, &mut input, conn);
+            Ok(ServerHandshake::Complete(done)) => {
+                service_connection(&mut stream, &mut input, done.conn);
                 break;
             }
             // the handshake failed, or reached a state this configuration

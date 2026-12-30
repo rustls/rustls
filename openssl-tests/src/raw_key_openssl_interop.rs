@@ -68,7 +68,7 @@ mod client {
             .unwrap();
         let mut sock = TcpStream::connect(format!("[::]:{port}")).unwrap();
         let mut input = VecInput::default();
-        let mut conn = complete_handshake(handshake, &mut sock, &mut input, &mut output)?;
+        let mut conn = complete_handshake(handshake, &mut sock, &mut input, &mut output)?.conn;
         let mut received_plaintext = Vec::new();
         let mut tls = Stream::new(
             &mut input,

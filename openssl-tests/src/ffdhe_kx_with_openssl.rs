@@ -159,7 +159,8 @@ fn test_rustls_client_with_ffdhe_kx(iters: usize) {
             &mut VecInput::default(),
             &mut output,
         )
-        .unwrap();
+        .unwrap()
+        .conn;
 
         client
             .write(message.as_bytes().into(), &mut output)
