@@ -132,18 +132,7 @@ pub fn complete_io(
             }
         }
 
-        let error = conn
-            .read_tls(input, output)
-            .handle_all(received_plaintext)
-            .err();
-
-        if let Some(e) = error {
-            // In case we have an alert to send describing this error, try a last-gasp
-            // write -- but don't predate the primary error.
-            let _ignored = write_and_drain(io, output);
-            let _ignored = io.flush();
-            return Err(io::Error::new(io::ErrorKind::InvalidData, e));
-        };
+        process_input(io, input, received_plaintext, output, conn)?;
 
         // If we want to read, but are WouldBlocked by the underlying IO, *and*
         // have no desire to write; that is everything.
@@ -173,6 +162,28 @@ pub fn complete_io(
             _ => {}
         }
     }
+}
+
+/// Process all complete messages in `input`.
+fn process_input(
+    io: &mut dyn io::Write,
+    input: &mut VecInput,
+    received_plaintext: &mut Vec<u8>,
+    output: &mut Vec<u8>,
+    conn: &mut Connection<impl SideData, Tcp>,
+) -> Result<(), io::Error> {
+    let Err(error) = conn
+        .read_tls(input, output)
+        .handle_all(received_plaintext)
+    else {
+        return Ok(());
+    };
+
+    // In case we have an alert to send describing this error, try a last-gasp
+    // write -- but don't predate the primary error.
+    let _ignored = write_and_drain(io, output);
+    let _ignored = io.flush();
+    Err(io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 /// Whether [`complete_io()`] should read more data from the transport.
