@@ -1,6 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::fmt;
 
 pub(crate) use client_hello::TLS12_HANDLER;
 use pki_types::{DnsName, UnixTime};
@@ -17,8 +18,8 @@ use crate::check::inappropriate_message;
 use crate::common_state::{Event, HandshakeFlightTls12, HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, DataKind, Encrypter, Input, Next, State, TrafficState,
-    VerifySidePeerIdentity, VerifyState, peer_states,
+    ConnectionRandoms, Context, DataKind, Encrypter, Handshaking, Input, Next, PeerInput, State,
+    TrafficState, Transport, VerifySidePeerIdentity, VerifyState, peer_states,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload, RecordDecrypter, RecordEncrypter};
 use crate::crypto::kx::{ActiveKeyExchange, SupportedKxGroup};
@@ -528,7 +529,8 @@ peer_states! {
 }
 
 // --- Process client's Certificate for client auth ---
-pub(crate) struct ExpectCertificate {
+/// The client's `Certificate` is expected.
+pub struct ExpectCertificate {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
     server_kx: GroupAndKeyExchange,
@@ -643,7 +645,8 @@ impl From<AwaitClientIdentityVerification> for Next<ServerSide> {
 }
 
 // --- Process client's KeyExchange ---
-pub(crate) struct ExpectClientKx {
+/// The client's `ClientKeyExchange` is expected.
+pub struct ExpectClientKx {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
     server_kx: GroupAndKeyExchange,
@@ -708,7 +711,8 @@ impl State<ServerSide> for ExpectClientKx {
 }
 
 // --- Process client's certificate proof ---
-pub(crate) struct ExpectCertificateVerify {
+/// The client's `CertificateVerify` is expected.
+pub struct ExpectCertificateVerify {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
     peer_identity: VerifiedIdentity<'static>,
@@ -758,7 +762,8 @@ impl State<ServerSide> for ExpectCertificateVerify {
 }
 
 // --- Process client's ChangeCipherSpec ---
-pub(crate) struct ExpectCcs {
+/// The client's `ChangeCipherSpec` is expected.
+pub struct ExpectCcs {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
     peer_identity: Option<VerifiedIdentity<'static>>,
@@ -976,7 +981,8 @@ fn emit_finished(
     output.send_msg(f, true)
 }
 
-pub(crate) struct ExpectFinished {
+/// The client's `Finished` is expected.
+pub struct ExpectFinished {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
     peer_identity: Option<VerifiedIdentity<'static>>,

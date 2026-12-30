@@ -43,7 +43,6 @@ use crate::verify::VerifiedIdentity;
 use crate::{ClientConfig, bs_debug};
 
 /// Handshake states that need input from the server.
-#[expect(private_interfaces)]
 pub(crate) enum PeerState {
     ServerHello(ExpectServerHello),
     ServerHelloOrHelloRetryRequest(ExpectServerHelloOrHelloRetryRequest),
@@ -84,7 +83,20 @@ impl StateMachine for PeerState {
     }
 }
 
-pub(crate) struct ExpectServerHello {
+impl From<ExpectServerHello> for PeerState {
+    fn from(state: ExpectServerHello) -> Self {
+        Self::ServerHello(state)
+    }
+}
+
+impl From<ExpectServerHelloOrHelloRetryRequest> for PeerState {
+    fn from(state: ExpectServerHelloOrHelloRetryRequest) -> Self {
+        Self::ServerHelloOrHelloRetryRequest(state)
+    }
+}
+
+/// The server's `ServerHello` is expected.
+pub struct ExpectServerHello {
     pub(super) input: ClientHelloInput,
     pub(super) transcript_buffer: HandshakeHashBuffer,
     // The key schedule for sending early data.
@@ -254,7 +266,8 @@ impl ExpectServerHello {
     }
 }
 
-struct ExpectServerHelloOrHelloRetryRequest {
+/// The server's `ServerHello` or `HelloRetryRequest` is expected.
+pub struct ExpectServerHelloOrHelloRetryRequest {
     next: ExpectServerHello,
     extra_exts: ClientExtensionsInput,
 }

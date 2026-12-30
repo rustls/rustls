@@ -1,8 +1,10 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::fmt;
 
-pub(crate) use client_hello::{ExpectRetriedClientHello, TLS13_HANDLER};
+pub use client_hello::ExpectRetriedClientHello;
+pub(crate) use client_hello::TLS13_HANDLER;
 use pki_types::{DnsName, UnixTime};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -14,8 +16,8 @@ use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, DataKind, Input, Next, State, TrafficState, TrafficTemperCounters,
-    VerifySidePeerIdentity, VerifyState, peer_states,
+    ConnectionRandoms, Context, DataKind, Handshaking, Input, Next, PeerInput, State, TrafficState,
+    TrafficTemperCounters, Transport, VerifySidePeerIdentity, VerifyState, peer_states,
 };
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::NamedGroup;
@@ -220,7 +222,7 @@ mod client_hello {
     ///
     /// Only the fields in [`RetryableClientHello`] are taken from it; everything
     /// else was decided from the first `ClientHello`.
-    pub(crate) struct ExpectRetriedClientHello {
+    pub struct ExpectRetriedClientHello {
         pub(super) first: FirstClientHello,
         context: ServerContext,
         transcript: HandshakeHash,
@@ -1049,7 +1051,8 @@ peer_states! {
     RetriedClientHello(ExpectRetriedClientHello): first.suite,
 }
 
-pub(crate) struct ExpectAndSkipRejectedEarlyData {
+/// The client's second `ClientHello`, or early data that will be skipped is expected.
+pub struct ExpectAndSkipRejectedEarlyData {
     skip_data_left: usize,
     next: ExpectRetriedClientHello,
 }
@@ -1075,7 +1078,8 @@ impl State<ServerSide> for ExpectAndSkipRejectedEarlyData {
     }
 }
 
-pub(crate) struct ExpectCertificateOrCompressedCertificate {
+/// The client's `Certificate` or `CompressedCertificate` is expected.
+pub struct ExpectCertificateOrCompressedCertificate {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     expected_certificate_type: CertificateType,
@@ -1174,7 +1178,8 @@ impl ExpectCompressedCertificate {
     }
 }
 
-pub(crate) struct ExpectCertificate {
+/// The client's `Certificate` is expected.
+pub struct ExpectCertificate {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     expected_certificate_type: CertificateType,
@@ -1315,7 +1320,8 @@ impl From<AwaitClientIdentityVerification> for Next<ServerSide> {
     }
 }
 
-pub(crate) struct ExpectCertificateVerify {
+/// The client's `CertificateVerify` is expected.
+pub struct ExpectCertificateVerify {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     peer_identity: VerifiedIdentity<'static>,
@@ -1359,7 +1365,8 @@ impl State<ServerSide> for ExpectCertificateVerify {
 // --- Process (any number of) early ApplicationData messages,
 //     followed by a terminating handshake EndOfEarlyData message ---
 
-pub(crate) struct ExpectEarlyData {
+/// The client's early data or `EndOfEarlyData` is expected.
+pub struct ExpectEarlyData {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     peer_identity: Option<VerifiedIdentity<'static>>,
@@ -1537,7 +1544,8 @@ impl<'a> Codec<'a> for ZeroizingCow<'a> {
     }
 }
 
-pub(crate) struct ExpectFinished {
+/// The client's `Finished` is expected.
+pub struct ExpectFinished {
     hs: HandshakeState,
     key_schedule: KeyScheduleTrafficWithClientFinishedPending,
     peer_identity: Option<VerifiedIdentity<'static>>,

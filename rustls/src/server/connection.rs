@@ -9,7 +9,7 @@ use crate::common_state::{Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
     CompletedHandshake, Context, DataKind, Handshaking, KeyingMaterialExporter, NeedsInput, Next,
-    Processed, SendPath, ServerNext, SideData, Tcp, Transport, VerifyPeerIdentity,
+    PeerInput, Processed, SendPath, ServerNext, SideData, Tcp, Transport, VerifyPeerIdentity,
 };
 use crate::crypto::cipher::OutboundPlain;
 use crate::error::{ApiMisuse, Error};
@@ -20,10 +20,10 @@ use crate::sync::Arc;
 use crate::tracing::trace;
 use crate::verify::ClientIdentity;
 
-impl<T: Transport> Handshaking<PeerState, ServerSide, T> {
+impl<T: Transport> Handshaking<ReadClientHello, ServerSide, T> {
     pub(crate) fn for_acceptor(transport: T) -> Self {
         Self {
-            state: PeerState::ReadClientHello(ReadClientHello::new(transport.protocol())),
+            state: ReadClientHello::new(transport.protocol()),
             cx: Context::new(
                 ServerSide::default(),
                 Side::Server,
@@ -72,7 +72,7 @@ impl ServerHandshake {
     ///
     /// The returned object should be fed data from a single potential client.
     pub fn start() -> NeedsInput<ServerSide, Tcp> {
-        NeedsInput(Handshaking::for_acceptor(Tcp))
+        NeedsInput::Initial(Handshaking::for_acceptor(Tcp))
     }
 }
 
@@ -92,7 +92,7 @@ impl TryFrom<Processed<ServerSide, Tcp>> for ServerHandshake {
 impl From<Handshaking<Next<ServerSide>, ServerSide, Tcp>> for ServerHandshake {
     fn from(handshaking: Handshaking<Next<ServerSide>, ServerSide, Tcp>) -> Self {
         match ServerNext::from(handshaking) {
-            ServerNext::NeedsInput(next) => Self::NeedsInput(NeedsInput(next)),
+            ServerNext::NeedsInput(next) => Self::NeedsInput(next),
             ServerNext::ChooseConfig(accepted) => Self::Accepted(accepted),
             ServerNext::VerifyClientIdentity(verify) => Self::VerifyClientIdentity(verify),
             ServerNext::Complete(conn) => Self::Complete(conn),
@@ -173,9 +173,36 @@ impl NeedsInput<ServerSide, Tcp> {
     /// - Client authentication was not requested.
     /// - The server has sent its first flight of handshake messages.
     pub fn half_rtt_data(&mut self) -> Option<WriteHalfRttData<'_>> {
-        let send = &mut self.0.cx.send;
-        send.may_send_application_data
-            .then_some(WriteHalfRttData { send })
+        WriteHalfRttData::new(&mut self.context_mut().send)
+    }
+}
+
+#[expect(private_bounds)]
+impl<St: Into<PeerState>> Handshaking<St, ServerSide, Tcp> {
+    /// Returns an object you can use to send TLS1.3 half-RTT (a.k.a. "0.5-RTT") data to the client.
+    ///
+    /// This is application data sent before the client has completed the handshake.
+    ///
+    /// This returns `None` if half-RTT data cannot be sent, which is the case unless all of these
+    /// are true:
+    ///
+    /// - [`ServerConfig::send_half_rtt_data`] is enabled.
+    /// - TLS1.3 was negotiated.
+    /// - Client authentication was not requested.
+    /// - The server has sent its first flight of handshake messages.
+    pub fn half_rtt_data(&mut self) -> Option<WriteHalfRttData<'_>> {
+        WriteHalfRttData::new(&mut self.cx.send)
+    }
+}
+
+impl<T: Transport> From<Handshaking<PeerState, ServerSide, T>> for NeedsInput<ServerSide, T> {
+    fn from(handshaking: Handshaking<PeerState, ServerSide, T>) -> Self {
+        let Handshaking { state, cx } = handshaking;
+        match state {
+            PeerState::ReadClientHello(state) => Self::Initial(Handshaking { state, cx }),
+            PeerState::Tls12(state) => Self::Tls12(tls12::NeedsInput::new(state, cx)),
+            PeerState::Tls13(state) => Self::Tls13(tls13::NeedsInput::new(state, cx)),
+        }
     }
 }
 
@@ -191,7 +218,12 @@ pub struct WriteHalfRttData<'a> {
     send: &'a mut SendPath,
 }
 
-impl WriteHalfRttData<'_> {
+impl<'a> WriteHalfRttData<'a> {
+    fn new(send: &'a mut SendPath) -> Option<Self> {
+        send.may_send_application_data
+            .then_some(Self { send })
+    }
+
     /// Encrypt half-RTT data as TLS records and append them to `tls`.
     ///
     /// Any data appended to `tls` should be sent to the peer, after any data that was appended by
@@ -248,6 +280,10 @@ impl SideData for ServerSide {
     type Handshake = ServerHandshake;
     type QuicHandshake = QuicServerHandshake;
 
+    type InitialInput<T: Transport> = Handshaking<ReadClientHello, Self, T>;
+    type Tls12Input<T: Transport> = tls12::NeedsInput<T>;
+    type Tls13Input<T: Transport> = tls13::NeedsInput<T>;
+
     type Tls12VerifyState = tls12::AwaitClientIdentityVerification;
     type Tls13VerifyState = tls13::AwaitClientIdentityVerification;
 
@@ -299,7 +335,7 @@ impl ReceivedEarlyData {
     /// The returned [`NeedsInput`] should be given the same input buffer: it may
     /// already contain further messages from the client.
     pub fn into_next(self) -> (Vec<u8>, NeedsInput<ServerSide, Tcp>) {
-        (self.data, NeedsInput(self.next))
+        (self.data, self.next.into())
     }
 
     #[doc = include_str!("../doc/early_exporter.md")]

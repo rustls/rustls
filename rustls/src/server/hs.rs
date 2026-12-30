@@ -35,10 +35,6 @@ use crate::verify::VerifiedIdentity;
 
 /// Handshake states that need input from the client.
 pub(crate) enum PeerState {
-    /// Reading an entire ClientHello
-    ///
-    /// Validations that do not rely on a config can be performed here, but most are
-    /// deferred until a config has been chosen.
     ReadClientHello(ReadClientHello),
     Tls12(tls12::PeerState),
     Tls13(tls13::PeerState),
@@ -384,7 +380,11 @@ pub(super) struct CertificateTypes {
     pub(super) client: CertificateType,
 }
 
-pub(crate) struct ReadClientHello {
+/// The client's `ClientHello` is expected.
+///
+/// Validations that do not rely on a config are performed after reading it, but most are deferred
+/// until a config has been chosen.
+pub struct ReadClientHello {
     protocol: Protocol,
 }
 
@@ -411,9 +411,15 @@ impl ReadClientHello {
     }
 }
 
+impl From<ReadClientHello> for PeerState {
+    fn from(value: ReadClientHello) -> Self {
+        Self::ReadClientHello(value)
+    }
+}
+
 impl From<ReadClientHello> for Next<ServerSide> {
     fn from(value: ReadClientHello) -> Self {
-        Self::Peer(PeerState::ReadClientHello(value))
+        Self::Peer(value.into())
     }
 }
 

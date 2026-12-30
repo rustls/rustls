@@ -9,7 +9,7 @@ use crate::client::ClientSide;
 use crate::common_state::Protocol;
 pub use crate::common_state::Side;
 use crate::conn::{
-    ClientNext, CompletedHandshake, Connection, Context, Handshaking, NeedsInput, Next,
+    ClientNext, CompletedHandshake, Connection, Context, Handshaking, NeedsInput, Next, PeerInput,
     ReceivePath, ServerNext, SideData, Transport, VerifyPeerIdentity, sealed,
 };
 use crate::crypto::cipher::{AeadKey, Iv, Payload};
@@ -47,7 +47,7 @@ pub enum ClientHandshake {
 impl From<Handshaking<Next<ClientSide>, ClientSide, Quic>> for ClientHandshake {
     fn from(handshaking: Handshaking<Next<ClientSide>, ClientSide, Quic>) -> Self {
         match ClientNext::from(handshaking) {
-            ClientNext::NeedsInput(next) => Self::NeedsInput(NeedsInput(next)),
+            ClientNext::NeedsInput(next) => Self::NeedsInput(next),
             ClientNext::VerifyServerIdentity(verify) => Self::VerifyServerIdentity(verify),
             ClientNext::Complete(conn) => Self::Complete(conn),
         }
@@ -87,7 +87,7 @@ impl ServerHandshake {
     ///
     /// The returned object should be fed data from a single potential client.
     pub fn start(version: Version) -> NeedsInput<ServerSide, Quic> {
-        NeedsInput(Handshaking::for_acceptor(Quic {
+        NeedsInput::Initial(Handshaking::for_acceptor(Quic {
             version,
             ..Quic::default()
         }))
@@ -97,7 +97,7 @@ impl ServerHandshake {
 impl From<Handshaking<Next<ServerSide>, ServerSide, Quic>> for ServerHandshake {
     fn from(handshaking: Handshaking<Next<ServerSide>, ServerSide, Quic>) -> Self {
         match ServerNext::from(handshaking) {
-            ServerNext::NeedsInput(next) => Self::NeedsInput(NeedsInput(next)),
+            ServerNext::NeedsInput(next) => Self::NeedsInput(next),
             ServerNext::ChooseConfig(accepted) => Self::Accepted(accepted),
             ServerNext::VerifyClientIdentity(verify) => Self::VerifyClientIdentity(verify),
             ServerNext::Complete(conn) => Self::Complete(conn),
@@ -146,8 +146,7 @@ impl<Side: SideData> NeedsInput<Side, Quic> {
     /// they cannot be fully trusted until then. Reliance on them should be minimized.
     /// Any tampering with the parameters will cause the handshake to fail.
     pub fn quic_transport_parameters(&self) -> Option<&[u8]> {
-        self.0
-            .cx
+        self.context()
             .transport
             .transport_parameters()
     }
@@ -156,7 +155,7 @@ impl<Side: SideData> NeedsInput<Side, Quic> {
     pub fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
         let Context {
             outputs, transport, ..
-        } = &self.0.cx;
+        } = self.context();
         transport.zero_rtt_keys(outputs.negotiated_cipher_suite())
     }
 
@@ -181,6 +180,55 @@ impl<Side: SideData> NeedsInput<Side, Quic> {
     ///
     /// `output` has any resulting handshake messages or key changes appended to it.
     pub fn process(
+        self,
+        input: &mut dyn TlsInputBuffer,
+        output: &mut Vec<QuicEvent>,
+        space: Space,
+    ) -> Result<Side::QuicHandshake, Error> {
+        self.into_handshaking()
+            .process(input, output, space)
+    }
+}
+
+#[expect(private_bounds)]
+impl<St: Into<Side::PeerState>, Side: SideData> Handshaking<St, Side, Quic> {
+    /// Return the TLS-encoded transport parameters received from the peer.
+    ///
+    /// While the transport parameters are available before the handshake completes,
+    /// they cannot be fully trusted until then. Reliance on them should be minimized.
+    /// Any tampering with the parameters will cause the handshake to fail.
+    pub fn quic_transport_parameters(&self) -> Option<&[u8]> {
+        self.cx.transport.transport_parameters()
+    }
+
+    /// Compute the keys for encrypting/decrypting 0-RTT packets, if available.
+    pub fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
+        let Context {
+            outputs, transport, ..
+        } = &self.cx;
+        transport.zero_rtt_keys(outputs.negotiated_cipher_suite())
+    }
+
+    /// Progress the handshake by receiving further unencrypted TLS handshake data.
+    ///
+    /// The input should be ordered QUIC CRYPTO stream data for one encryption level.
+    ///
+    /// Handshake data obtained from separate encryption levels should be supplied in separate calls,
+    /// with `space` set to the packet number space the data was received in. A handshake message
+    /// must not span packet number spaces, so supplying data for a different `space` while a
+    /// previously supplied handshake message is incomplete is an error.
+    ///
+    /// How much of the `input` buffer is consumed is recorded by a call to
+    /// [`TlsInputBuffer::discard()`].  Unconsumed data should be presented again on the next call.
+    ///
+    /// An error from this function is fatal to the connection, as it consumes this object.
+    ///
+    /// On success, this returns a [`ClientHandshake`] or [`ServerHandshake`] (depending on
+    /// `Side`) specifying what to do to progress the connection.  If this contains another
+    /// [`NeedsInput`] object then obtaining more input is certainly necessary.
+    ///
+    /// `output` has any resulting handshake messages or key changes appended to it.
+    pub fn process(
         mut self,
         input: &mut dyn TlsInputBuffer,
         output: &mut Vec<QuicEvent>,
@@ -188,12 +236,11 @@ impl<Side: SideData> NeedsInput<Side, Quic> {
     ) -> Result<Side::QuicHandshake, Error> {
         let Context {
             recv, transport, ..
-        } = &mut self.0.cx;
+        } = &mut self.cx;
         transport.input_hs(input, space, recv)?;
 
         let mut next = self
-            .0
-            .process(input, &mut Vec::new())?
+            .partial_process(input, &mut Vec::new())?
             .into_progress()?;
         output.extend(next.cx.transport.events());
         Ok(Side::QuicHandshake::from(next))

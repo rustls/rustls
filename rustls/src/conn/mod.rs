@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use core::convert::Infallible;
 use core::fmt;
 use core::marker::PhantomData;
-use core::ops::{ControlFlow, Deref};
+use core::ops::ControlFlow;
 
 use kernel::KernelConnection;
 
@@ -23,9 +23,11 @@ pub mod kernel;
 
 mod handshake;
 pub(crate) use handshake::{
-    ClientNext, Context, Processed, ServerNext, VerifyState, peer_states, sealed,
+    ClientNext, Context, PeerInput, Processed, ServerNext, VerifyState, peer_states, sealed,
 };
-pub use handshake::{CompletedHandshake, Handshaking, Tcp, Transport, VerifyPeerIdentity};
+pub use handshake::{
+    CompletedHandshake, Handshaking, NeedsInput, Tcp, Transport, VerifyPeerIdentity,
+};
 
 mod receive;
 pub(crate) use receive::{
@@ -323,65 +325,6 @@ impl fmt::Debug for MessageHandler<'_, '_> {
     }
 }
 
-/// More data needs to be supplied to make progress.
-///
-/// Provide the data to [`Self::process()`].
-///
-/// This type dereferences to [`ConnectionOutputs`]. Individual outputs are `None`
-/// until they are learned during the handshake.
-pub struct NeedsInput<Side: SideData, T: Transport>(
-    pub(crate) Handshaking<Side::PeerState, Side, T>,
-);
-
-impl<Side: SideData> NeedsInput<Side, Tcp> {
-    /// Progress the handshake by receiving further data.
-    ///
-    /// The data is obtained via `input`.  Any output produced is appended to `tls` and
-    /// should be sent to the peer (including if this function returns an error, because
-    /// `tls` may contain an alert.)
-    ///
-    /// An error from this function is otherwise fatal to the connection, as it consumes
-    /// the [`NeedsInput`] object.
-    ///
-    /// On success, this returns a handshake object specifying what to do to progress
-    /// the connection.  If this contains another [`NeedsInput`] object then obtaining more
-    /// input (eg, from a socket or other source) is certainly necessary.
-    pub fn process(
-        self,
-        input: &mut dyn TlsInputBuffer,
-        tls: &mut Vec<u8>,
-    ) -> Result<Side::Handshake, Error> {
-        Side::Handshake::try_from(self.0.process(input, tls)?)
-    }
-
-    #[doc = include_str!("../doc/early_exporter.md")]
-    pub fn early_exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
-        self.0.cx.outputs.early_exporter()
-    }
-}
-
-impl<Side: SideData, T: Transport> NeedsInput<Side, T> {
-    /// Returns data learned during the connection, specific to this side.
-    pub fn side(&self) -> &Side {
-        &self.0.cx.side
-    }
-}
-
-impl<Side: SideData, T: Transport> Deref for NeedsInput<Side, T> {
-    type Target = ConnectionOutputs;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0.cx.outputs
-    }
-}
-
-impl<Side: SideData, T: Transport> fmt::Debug for NeedsInput<Side, T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NeedsInput")
-            .finish_non_exhaustive()
-    }
-}
-
 /// A handshake state that needs input from the peer.
 ///
 /// To maintain static unreachability of per-protocol-version code, call this via the handler for
@@ -585,6 +528,13 @@ pub trait SideData: SideOutput + fmt::Debug + private::Side + Sized + 'static {
         + From<Handshaking<Next<Self>, Self, Tcp>>;
     /// Type representing an in-progress QUIC handshake.
     type QuicHandshake: From<Handshaking<Next<Self>, Self, Quic>>;
+
+    /// A handshake that needs input from the peer, and has not negotiated a protocol version yet.
+    type InitialInput<T: Transport>: PeerInput<Self, T>;
+    /// A TLS1.2 handshake that needs input from the peer.
+    type Tls12Input<T: Transport>: PeerInput<Self, T>;
+    /// A TLS1.3 handshake that needs input from the peer.
+    type Tls13Input<T: Transport>: PeerInput<Self, T>;
 
     /// State of a TLS1.2 handshake that needs the peer's identity to be verified.
     type Tls12VerifyState: VerifySidePeerIdentity<Self>;

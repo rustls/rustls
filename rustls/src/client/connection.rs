@@ -3,14 +3,16 @@ use alloc::vec::Vec;
 use pki_types::ServerName;
 
 use super::config::ClientConfig;
-use super::hs::{ClientHelloInput, PeerState};
+use super::hs::{
+    ClientHelloInput, ExpectServerHello, ExpectServerHelloOrHelloRetryRequest, PeerState,
+};
 use super::{tls12, tls13};
 use crate::client::EchStatus;
 use crate::common_state::{EarlyDataEvent, Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
-    ClientNext, CompletedHandshake, Context, DataKind, Handshaking, NeedsInput, Next, Processed,
-    SendPath, SideData, Tcp, Transport, VerifyPeerIdentity, VerifyState,
+    ClientNext, CompletedHandshake, Context, DataKind, Handshaking, NeedsInput, Next, PeerInput,
+    Processed, SendPath, SideData, Tcp, Transport, VerifyPeerIdentity, VerifyState,
 };
 #[cfg(doc)]
 use crate::crypto;
@@ -85,7 +87,7 @@ impl ClientConnectionBuilder {
         // In QUIC mode, handshake output is emitted via `QuicEvent`s, not `tls`.
         debug_assert!(tls.is_empty());
         output.extend(handshaking.cx.transport.events());
-        Ok(NeedsInput(handshaking))
+        Ok(handshaking.into())
     }
 
     /// Finalize the builder and create a [`ClientHandshake`].
@@ -106,13 +108,14 @@ impl ClientConnectionBuilder {
         } = self;
 
         let alpn_protocols = alpn_protocols.unwrap_or_else(|| config.alpn_protocols.clone());
-        Ok(NeedsInput(Handshaking::for_client(
+        Ok(Handshaking::for_client(
             config,
             name,
             ClientExtensionsInput::from_alpn(alpn_protocols),
             Tcp,
             tls,
-        )?))
+        )?
+        .into())
     }
 }
 
@@ -145,7 +148,7 @@ impl TryFrom<Processed<ClientSide, Tcp>> for ClientHandshake {
 impl From<Handshaking<Next<ClientSide>, ClientSide, Tcp>> for ClientHandshake {
     fn from(handshaking: Handshaking<Next<ClientSide>, ClientSide, Tcp>) -> Self {
         match ClientNext::from(handshaking) {
-            ClientNext::NeedsInput(next) => Self::NeedsInput(NeedsInput(next)),
+            ClientNext::NeedsInput(next) => Self::NeedsInput(next),
             ClientNext::VerifyServerIdentity(verify) => Self::VerifyServerIdentity(verify),
             ClientNext::Complete(conn) => Self::Complete(conn),
         }
@@ -172,8 +175,88 @@ impl NeedsInput<ClientSide, Tcp> {
     /// in this case the data is lost but the connection continues.  You
     /// can tell this happened using [`ClientSide::is_early_data_accepted()`].
     pub fn early_data(&mut self) -> Option<WriteEarlyData<'_>> {
-        let Context { side, send, .. } = &mut self.0.cx;
+        let Context { side, send, .. } = self.context_mut();
         WriteEarlyData::new(&mut side.early_data, send)
+    }
+}
+
+#[expect(private_bounds)]
+impl<St: Into<PeerState>> Handshaking<St, ClientSide, Tcp> {
+    /// Returns an object you can use to send TLS1.3 early data (a.k.a. "0-RTT data")
+    /// to the server.
+    ///
+    /// This returns None in many circumstances when the capability to
+    /// send early data is not available, including but not limited to:
+    ///
+    /// - The server hasn't been talked to previously.
+    /// - The server does not support resumption.
+    /// - The server does not support early data.
+    /// - The resumption data for the server has expired.
+    ///
+    /// The server specifies a maximum amount of early data.  You can
+    /// learn this limit through the returned object, and writes through
+    /// it will process only this many bytes.
+    ///
+    /// The server can choose not to accept any sent early data --
+    /// in this case the data is lost but the connection continues.  You
+    /// can tell this happened using [`ClientSide::is_early_data_accepted()`].
+    pub fn early_data(&mut self) -> Option<WriteEarlyData<'_>> {
+        let Context { side, send, .. } = &mut self.cx;
+        WriteEarlyData::new(&mut side.early_data, send)
+    }
+}
+
+impl<T: Transport> From<Handshaking<PeerState, ClientSide, T>> for NeedsInput<ClientSide, T> {
+    fn from(handshaking: Handshaking<PeerState, ClientSide, T>) -> Self {
+        let Handshaking { state, cx } = handshaking;
+        match state {
+            PeerState::ServerHello(state) => {
+                Self::Initial(InitialInput::ServerHello(Handshaking { state, cx }))
+            }
+            PeerState::ServerHelloOrHelloRetryRequest(state) => {
+                Self::Initial(InitialInput::ServerHelloOrHelloRetryRequest(Handshaking {
+                    state,
+                    cx,
+                }))
+            }
+            PeerState::Tls12(state) => Self::Tls12(tls12::NeedsInput::new(state, cx)),
+            PeerState::Tls13(state) => Self::Tls13(tls13::NeedsInput::new(state, cx)),
+        }
+    }
+}
+
+/// A handshake that needs input from the server, and has not negotiated a protocol version yet.
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum InitialInput<T: Transport> {
+    /// See [`ExpectServerHello`].
+    ServerHello(Handshaking<ExpectServerHello, ClientSide, T>),
+    /// See [`ExpectServerHelloOrHelloRetryRequest`].
+    ServerHelloOrHelloRetryRequest(
+        Handshaking<ExpectServerHelloOrHelloRetryRequest, ClientSide, T>,
+    ),
+}
+
+impl<T: Transport> PeerInput<ClientSide, T> for InitialInput<T> {
+    fn into_handshaking(self) -> Handshaking<PeerState, ClientSide, T> {
+        match self {
+            Self::ServerHello(st) => st.into_handshaking(),
+            Self::ServerHelloOrHelloRetryRequest(st) => st.into_handshaking(),
+        }
+    }
+
+    fn context(&self) -> &Context<ClientSide, T> {
+        match self {
+            Self::ServerHello(st) => st.context(),
+            Self::ServerHelloOrHelloRetryRequest(st) => st.context(),
+        }
+    }
+
+    fn context_mut(&mut self) -> &mut Context<ClientSide, T> {
+        match self {
+            Self::ServerHello(st) => st.context_mut(),
+            Self::ServerHelloOrHelloRetryRequest(st) => st.context_mut(),
+        }
     }
 }
 
@@ -288,6 +371,10 @@ impl ClientSide {
 impl SideData for ClientSide {
     type Handshake = ClientHandshake;
     type QuicHandshake = quic::ClientHandshake;
+
+    type InitialInput<T: Transport> = InitialInput<T>;
+    type Tls12Input<T: Transport> = tls12::NeedsInput<T>;
+    type Tls13Input<T: Transport> = tls13::NeedsInput<T>;
 
     type Tls12VerifyState = tls12::AwaitServerIdentityVerification;
     type Tls13VerifyState = tls13::AwaitServerIdentityVerification;

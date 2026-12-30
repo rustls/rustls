@@ -35,7 +35,9 @@ pub use config::{
 };
 
 mod connection;
-pub use connection::{ClientConnectionBuilder, ClientHandshake, ClientSide, WriteEarlyData};
+pub use connection::{
+    ClientConnectionBuilder, ClientHandshake, ClientSide, InitialInput, WriteEarlyData,
+};
 
 mod ech;
 pub use ech::{EchConfig, EchGreaseConfig, EchMode, EchStatus};
@@ -45,7 +47,8 @@ mod handy;
 pub use handy::ClientSessionMemoryCache;
 
 mod hs;
-pub(crate) use hs::{ClientHandler, PeerState};
+pub(crate) use hs::ClientHandler;
+pub use hs::{ExpectServerHello, ExpectServerHelloOrHelloRetryRequest};
 
 /// States of TLS1.2 client handshakes.
 pub mod tls12;

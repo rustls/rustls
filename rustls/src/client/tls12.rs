@@ -2,6 +2,7 @@ use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::fmt;
 use core::time::Duration;
 
 use pki_types::UnixTime;
@@ -15,8 +16,8 @@ use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, DataKind, Encrypter, Input, Next, State, TrafficState,
-    VerifySidePeerIdentity, VerifyState, peer_states,
+    ConnectionRandoms, Context, DataKind, Encrypter, Handshaking, Input, Next, PeerInput, State,
+    TrafficState, Transport, VerifySidePeerIdentity, VerifyState, peer_states,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload, RecordDecrypter, RecordEncrypter};
 use crate::crypto::kx::KeyExchangeAlgorithm;
@@ -283,7 +284,8 @@ peer_states! {
     ServerKx(ExpectServerKx): hs.suite,
 }
 
-pub(crate) struct ExpectCertificate {
+/// The server's `Certificate` is expected.
+pub struct ExpectCertificate {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
     may_send_cert_status: bool,
@@ -326,7 +328,8 @@ impl State<ClientSide> for ExpectCertificate {
     }
 }
 
-pub(crate) struct ExpectCertificateStatusOrServerKx {
+/// The server's `CertificateStatus` or `ServerKeyExchange` is expected.
+pub struct ExpectCertificateStatusOrServerKx {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
     server_cert_chain: CertificateChain<'static>,
@@ -413,7 +416,8 @@ impl ExpectCertificateStatus {
     }
 }
 
-pub(crate) struct ExpectServerKx {
+/// The server's `ServerKeyExchange` is expected.
+pub struct ExpectServerKx {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
     server_cert: ServerCertDetails,
@@ -587,7 +591,8 @@ impl ServerKxDetails {
 // --- Either a CertificateRequest, or a ServerHelloDone. ---
 // Existence of the CertificateRequest tells us the server is asking for
 // client auth.  Otherwise we go straight to ServerHelloDone.
-pub(crate) struct ExpectServerDoneOrCertReq {
+/// The server's `CertificateRequest` or `ServerHelloDone` is expected.
+pub struct ExpectServerDoneOrCertReq {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
     server_cert: ServerCertDetails,
@@ -692,7 +697,8 @@ impl ExpectCertificateRequest {
     }
 }
 
-pub(crate) struct ExpectServerDone {
+/// The server's `ServerHelloDone` is expected.
+pub struct ExpectServerDone {
     hs: HandshakeState,
     randoms: ConnectionRandoms,
     server_cert: ServerCertDetails,
@@ -970,7 +976,8 @@ impl From<AwaitServerIdentityVerification> for Next<ClientSide> {
     }
 }
 
-pub(crate) struct ExpectNewTicket {
+/// The server's `NewSessionTicket` is expected.
+pub struct ExpectNewTicket {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
     peer_identity: VerifiedIdentity<'static>,
@@ -1018,7 +1025,8 @@ impl State<ClientSide> for ExpectNewTicket {
 }
 
 // -- Waiting for their CCS --
-pub(crate) struct ExpectCcs {
+/// The server's `ChangeCipherSpec` is expected.
+pub struct ExpectCcs {
     hs: HandshakeState,
     secrets: ConnectionSecrets,
     peer_identity: VerifiedIdentity<'static>,
@@ -1065,7 +1073,8 @@ impl State<ClientSide> for ExpectCcs {
     }
 }
 
-pub(crate) struct ExpectFinished {
+/// The server's `Finished` is expected.
+pub struct ExpectFinished {
     hs: HandshakeState,
     peer_identity: VerifiedIdentity<'static>,
     resuming: Option<(Tls12Session, Box<dyn RecordEncrypter>)>,

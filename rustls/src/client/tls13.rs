@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::mem;
+use core::{fmt, mem};
 
 use subtle::ConstantTimeEq;
 
@@ -21,8 +21,8 @@ use crate::common_state::{
 };
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, DataKind, Input, Next, State, TrafficState, TrafficTemperCounters,
-    VerifySidePeerIdentity, VerifyState, peer_states,
+    ConnectionRandoms, Context, DataKind, Handshaking, Input, Next, PeerInput, State, TrafficState,
+    TrafficTemperCounters, Transport, VerifySidePeerIdentity, VerifyState, peer_states,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::hash::Hash;
@@ -621,7 +621,8 @@ peer_states! {
     Finished(ExpectFinished): hs.suite,
 }
 
-pub(crate) struct ExpectEncryptedExtensions {
+/// The server's `EncryptedExtensions` is expected.
+pub struct ExpectEncryptedExtensions {
     hs: HandshakeState,
     resuming_session: Option<Tls13Session>,
     hello: ClientHelloDetails,
@@ -813,7 +814,8 @@ fn check_cert_type(
     }
 }
 
-pub(crate) struct ExpectCertificateOrCompressedCertificateOrCertReq {
+/// The server's `Certificate`, `CompressedCertificate` or `CertificateRequest` is expected.
+pub struct ExpectCertificateOrCompressedCertificateOrCertReq {
     hs: HandshakeState,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     ech: Ech,
@@ -878,7 +880,8 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificateOrCertReq {
     }
 }
 
-pub(crate) struct ExpectCertificateOrCompressedCertificate {
+/// The server's `Certificate` or `CompressedCertificate` is expected.
+pub struct ExpectCertificateOrCompressedCertificate {
     hs: HandshakeState,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     client_auth: Option<ClientAuthDetails>,
@@ -929,7 +932,8 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificate {
     }
 }
 
-pub(crate) struct ExpectCertificateOrCertReq {
+/// The server's `Certificate` or `CertificateRequest` is expected.
+pub struct ExpectCertificateOrCertReq {
     hs: HandshakeState,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     ech: Ech,
@@ -1145,7 +1149,8 @@ impl ExpectCompressedCertificate {
     }
 }
 
-pub(crate) struct ExpectCertificate {
+/// The server's `Certificate` is expected.
+pub struct ExpectCertificate {
     hs: HandshakeState,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     client_auth: Option<ClientAuthDetails>,
@@ -1218,7 +1223,8 @@ impl State<ClientSide> for ExpectCertificate {
 }
 
 // --- TLS1.3 CertificateVerify ---
-pub(crate) struct ExpectCertificateVerify {
+/// The server's `CertificateVerify` is expected.
+pub struct ExpectCertificateVerify {
     hs: HandshakeState,
     quic_params: Option<SizedPayload<'static, u16, MaybeEmpty>>,
     server_cert: ServerCertDetails,
@@ -1441,7 +1447,8 @@ fn emit_end_of_early_data_tls13(
     output.send_msg(m, true)
 }
 
-pub(crate) struct ExpectFinished {
+/// The server's `Finished` is expected.
+pub struct ExpectFinished {
     hs: HandshakeState,
     session_input: Tls13ClientSessionInput,
     client_auth: Option<ClientAuthDetails>,
