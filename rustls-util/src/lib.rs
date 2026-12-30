@@ -2,6 +2,9 @@ use std::io;
 
 use rustls::{Connection, SideData, Tcp, VecInput};
 
+mod handshake;
+pub use handshake::{HandshakeError, HandshakeSide, complete_handshake};
+
 mod key_log_file;
 pub use key_log_file::KeyLogFile;
 
