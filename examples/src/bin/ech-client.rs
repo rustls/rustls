@@ -47,7 +47,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, EchConfigListBytes, ServerName};
 use rustls::{ClientConfig, RootCertStore, VecInput};
 use rustls_aws_lc_rs::hpke::ALL_SUPPORTED_SUITES;
-use rustls_util::Stream;
+use rustls_util::{Stream, complete_handshake};
 use tracing::{Level, trace};
 
 #[tokio::main]
@@ -133,9 +133,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     for i in 0..args.num_reqs {
         trace!("\nRequest {} of {}", i + 1, args.num_reqs);
         let mut output = Vec::new();
-        let mut conn = config
+        let handshake = config
             .connect(server_name.clone())
-            .build(&mut output)?;
+            .start_handshake(&mut output)?;
         // The "outer" server that we're connecting to.
         let sock_addr = (args.outer_hostname.as_str(), args.port)
             .to_socket_addrs()?
@@ -143,6 +143,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .ok_or("cannot resolve hostname")?;
         let mut sock = TcpStream::connect(sock_addr)?;
         let mut input = VecInput::default();
+        let mut conn = complete_handshake(handshake, &mut sock, &mut input, &mut output)?;
+        assert_eq!(
+            conn.side().ech_status(),
+            match args.grease {
+                true => EchStatus::Grease,
+                false => EchStatus::Accepted,
+            }
+        );
+
         let mut received_plaintext = Vec::new();
         let mut tls = Stream::new(
             &mut input,
@@ -163,14 +172,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         );
         dbg!(&request);
         tls.write_all(request.as_bytes())?;
-        assert!(!tls.conn.is_handshaking());
-        assert_eq!(
-            tls.conn.side().ech_status(),
-            match args.grease {
-                true => EchStatus::Grease,
-                false => EchStatus::Accepted,
-            }
-        );
         let mut plaintext = Vec::new();
         tls.read_to_end(&mut plaintext)?;
         stdout().write_all(&plaintext)?;

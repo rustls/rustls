@@ -13,7 +13,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 
 use rustls::{ClientConfig, RootCertStore, VecInput};
-use rustls_util::Stream;
+use rustls_util::{Stream, complete_handshake};
 
 fn main() {
     let root_store = RootCertStore {
@@ -34,12 +34,13 @@ fn main() {
 
     let server_name = "www.rust-lang.org".try_into().unwrap();
     let mut output = Vec::new();
-    let mut conn = Arc::new(config)
+    let handshake = Arc::new(config)
         .connect(server_name)
-        .build(&mut output)
+        .start_handshake(&mut output)
         .unwrap();
     let mut sock = TcpStream::connect("www.rust-lang.org:443").unwrap();
     let mut input = VecInput::default();
+    let mut conn = complete_handshake(handshake, &mut sock, &mut input, &mut output).unwrap();
     let mut received_plaintext = Vec::new();
     let mut tls = Stream::new(
         &mut input,

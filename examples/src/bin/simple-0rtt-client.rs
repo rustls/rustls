@@ -23,16 +23,16 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore, VecInput};
 use rustls_aws_lc_rs::DEFAULT_PROVIDER;
-use rustls_util::Stream;
+use rustls_util::{Stream, complete_handshake};
 
 fn start_connection(config: &Arc<ClientConfig>, domain_name: &str, port: u16) {
     let server_name = ServerName::try_from(domain_name)
         .expect("invalid DNS name")
         .to_owned();
     let mut output = Vec::new();
-    let mut conn = config
+    let mut handshake = config
         .connect(server_name)
-        .build(&mut output)
+        .start_handshake(&mut output)
         .unwrap();
     let mut sock = TcpStream::connect(format!("{domain_name}:{port}")).unwrap();
     sock.set_nodelay(true).unwrap();
@@ -47,7 +47,7 @@ fn start_connection(config: &Arc<ClientConfig>, domain_name: &str, port: u16) {
     // If early data is available with this server, then early_data()
     // will yield Some(WriteEarlyData).  Use this to encrypt the
     // request into TLS records right after the ClientHello.
-    if let Some(mut early_data) = conn.early_data() {
+    if let Some(mut early_data) = handshake.early_data() {
         let len = early_data
             .write(request.as_bytes().into(), &mut output)
             .unwrap();
@@ -56,6 +56,9 @@ fn start_connection(config: &Arc<ClientConfig>, domain_name: &str, port: u16) {
     }
 
     let mut input = VecInput::default();
+    let mut conn = complete_handshake(handshake, &mut sock, &mut input, &mut output).unwrap();
+    let early_data_accepted = conn.side().is_early_data_accepted();
+
     let mut received_plaintext = Vec::new();
     let mut stream = Stream::new(
         &mut input,
@@ -65,16 +68,9 @@ fn start_connection(config: &Arc<ClientConfig>, domain_name: &str, port: u16) {
         &mut sock,
     );
 
-    // Complete handshake.
-    stream.flush().unwrap();
-
     // If we didn't send early data, or the server didn't accept it,
     // then send the request as normal.
-    if !stream
-        .conn
-        .side()
-        .is_early_data_accepted()
-    {
+    if !early_data_accepted {
         stream
             .write_all(request.as_bytes())
             .unwrap();
