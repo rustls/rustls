@@ -24,8 +24,8 @@ pub use crate::stream::{Stream, StreamOwned};
 ///   the handshake is complete.
 /// - Otherwise, if `output` is not empty, it is written until it is
 ///   all written.
-/// - Otherwise, if there's no received plaintext in the buffer, [`VecInput::read()`] is invoked
-///   once.
+/// - Otherwise, if there's no received plaintext in the buffer, any messages already in `input` are
+///   processed. If that does not yield plaintext, [`VecInput::read()`] is invoked once.
 ///
 /// Once the handshake is complete, no further data is read from `io` while
 /// `received_plaintext` is not empty. This provides backpressure: the caller must
@@ -50,6 +50,13 @@ pub fn complete_io(
     let mut eof = false;
     let mut wrlen = 0;
     let mut rdlen = 0;
+
+    // `input` can already contain application data, if it was received along with the end of the
+    // handshake. Process that first, because the peer may not send anything else.
+    if !conn.is_handshaking() && output.is_empty() && received_plaintext.is_empty() {
+        process_input(io, input, received_plaintext, output, conn)?;
+    }
+
     loop {
         let (mut blocked_write, mut blocked_read) = (None, None);
         let until_handshaked = conn.is_handshaking();

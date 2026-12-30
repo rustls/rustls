@@ -918,6 +918,32 @@ fn test_server_stream_read(stream_kind: StreamKind, read_kind: ReadKind) {
 }
 
 #[test]
+fn stream_read_yields_already_buffered_input() {
+    let (mut client, mut server, mut buf) =
+        make_pair(KeyType::default(), &provider::DEFAULT_PROVIDER);
+    buf.handshake(&mut client, &mut server);
+
+    client
+        .write(b"hello".into(), &mut buf.client_output)
+        .unwrap();
+    transfer(&mut buf.client_output, &mut buf.server_input);
+
+    // The transport has nothing to read, so the data must come from `server_input`.
+    let mut received_plaintext = Vec::new();
+    let mut sock = TestNonBlockIo::default();
+    let mut stream = Stream::new(
+        &mut buf.server_input,
+        &mut received_plaintext,
+        &mut buf.server_output,
+        &mut server,
+        &mut sock,
+    );
+    let mut data = [0u8; 5];
+    stream.read_exact(&mut data).unwrap();
+    assert_eq!(&data, b"hello");
+}
+
+#[test]
 fn client_stream_read_after_renegotiation_refusal() {
     test_client_stream_read_after_renegotiation_refusal(StreamKind::Ref, ReadKind::Buf);
     test_client_stream_read_after_renegotiation_refusal(StreamKind::Owned, ReadKind::Buf);
