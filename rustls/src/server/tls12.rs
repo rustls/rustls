@@ -9,7 +9,6 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
 use super::config::ServerConfig;
-use super::hs::ApplicationState;
 use super::{
     CommonServerSessionValue, STATEFUL_SESSION_LIFETIME, ServerSessionKey, ServerSessionValue,
 };
@@ -18,8 +17,9 @@ use crate::check::inappropriate_message;
 use crate::common_state::{Event, HandshakeFlightTls12, HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, Context, DataKind, Encrypter, Handshaking, Input, Next, PeerInput, State,
-    TrafficState, Transport, VerifySidePeerIdentity, VerifyState, peer_states,
+    ConnectionRandoms, Context, DataKind, Encrypter, Handshaking, Input, Next, PeerInput,
+    PeerInputState, Processed, State, TlsInputBuffer, TrafficState, Transport,
+    VerifySidePeerIdentity, VerifyState, peer_states,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload, RecordDecrypter, RecordEncrypter};
 use crate::crypto::kx::{ActiveKeyExchange, SupportedKxGroup};
@@ -638,9 +638,7 @@ impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
 
 impl From<AwaitClientIdentityVerification> for Next<ServerSide> {
     fn from(value: AwaitClientIdentityVerification) -> Self {
-        Self::Application(ApplicationState::VerifyClientIdentity(VerifyState::Tls12(
-            value,
-        )))
+        Self::Verify(VerifyState::Tls12(value))
     }
 }
 

@@ -9,8 +9,8 @@ use crate::client::ClientSide;
 use crate::common_state::Protocol;
 pub use crate::common_state::Side;
 use crate::conn::{
-    ClientNext, CompletedHandshake, Connection, Context, Handshaking, NeedsInput, Next, PeerInput,
-    ReceivePath, ServerNext, SideData, Transport, VerifyPeerIdentity, sealed,
+    CompletedHandshake, Connection, Context, Handshaking, NeedsInput, PeerInput, PeerInputState,
+    Processed, ReceivePath, SideData, Transport, VerifyPeerIdentity, sealed,
 };
 use crate::crypto::cipher::{AeadKey, Iv, Payload};
 use crate::crypto::tls13::{Hkdf, HkdfExpander, Label, OkmBlock};
@@ -44,12 +44,17 @@ pub enum ClientHandshake {
     Complete(CompletedHandshake<ClientSide, Quic>),
 }
 
-impl From<Handshaking<Next<ClientSide>, ClientSide, Quic>> for ClientHandshake {
-    fn from(handshaking: Handshaking<Next<ClientSide>, ClientSide, Quic>) -> Self {
-        match ClientNext::from(handshaking) {
-            ClientNext::NeedsInput(next) => Self::NeedsInput(next),
-            ClientNext::VerifyServerIdentity(verify) => Self::VerifyServerIdentity(verify),
-            ClientNext::Complete(conn) => Self::Complete(conn),
+impl TryFrom<Processed<ClientSide, Quic>> for ClientHandshake {
+    type Error = Error;
+
+    fn try_from(processed: Processed<ClientSide, Quic>) -> Result<Self, Error> {
+        match processed {
+            Processed::Complete(done) => Ok(Self::Complete(done)),
+            Processed::NeedsInput(next) => Ok(Self::NeedsInput(next)),
+            Processed::VerifyPeerIdentity(verify) => Ok(Self::VerifyServerIdentity(verify)),
+            Processed::ChooseConfig(_) | Processed::EarlyData { .. } => {
+                Err(Error::Unreachable("unexpected client handshake state"))
+            }
         }
     }
 }
@@ -94,13 +99,16 @@ impl ServerHandshake {
     }
 }
 
-impl From<Handshaking<Next<ServerSide>, ServerSide, Quic>> for ServerHandshake {
-    fn from(handshaking: Handshaking<Next<ServerSide>, ServerSide, Quic>) -> Self {
-        match ServerNext::from(handshaking) {
-            ServerNext::NeedsInput(next) => Self::NeedsInput(next),
-            ServerNext::ChooseConfig(accepted) => Self::Accepted(accepted),
-            ServerNext::VerifyClientIdentity(verify) => Self::VerifyClientIdentity(verify),
-            ServerNext::Complete(conn) => Self::Complete(conn),
+impl TryFrom<Processed<ServerSide, Quic>> for ServerHandshake {
+    type Error = Error;
+
+    fn try_from(processed: Processed<ServerSide, Quic>) -> Result<Self, Error> {
+        match processed {
+            Processed::ChooseConfig(accepted) => Ok(Self::Accepted(accepted)),
+            Processed::Complete(done) => Ok(Self::Complete(done)),
+            Processed::NeedsInput(next) => Ok(Self::NeedsInput(next)),
+            Processed::VerifyPeerIdentity(verify) => Ok(Self::VerifyClientIdentity(verify)),
+            Processed::EarlyData { .. } => Err(Error::Unreachable("unexpected early data")),
         }
     }
 }
@@ -134,8 +142,8 @@ impl Handshaking<ChooseConfig, ServerSide, Quic> {
 
         // In QUIC mode, handshake output is emitted via `QuicEvent`s, not `tls`.
         debug_assert!(tls.is_empty());
-        output.extend(next.cx.transport.events());
-        Ok(ServerHandshake::from(next))
+        output.extend(next.transport_mut().events());
+        ServerHandshake::try_from(next)
     }
 }
 
@@ -180,18 +188,24 @@ impl<Side: SideData> NeedsInput<Side, Quic> {
     ///
     /// `output` has any resulting handshake messages or key changes appended to it.
     pub fn process(
-        self,
+        mut self,
         input: &mut dyn TlsInputBuffer,
         output: &mut Vec<QuicEvent>,
         space: Space,
     ) -> Result<Side::QuicHandshake, Error> {
-        self.into_handshaking()
-            .process(input, output, space)
+        let Context {
+            recv, transport, ..
+        } = self.context_mut();
+        transport.input_hs(input, space, recv)?;
+
+        let mut next = self.partial_process(input, &mut Vec::new())?;
+        output.extend(next.transport_mut().events());
+        Side::QuicHandshake::try_from(next)
     }
 }
 
 #[expect(private_bounds)]
-impl<St: Into<Side::PeerState>, Side: SideData> Handshaking<St, Side, Quic> {
+impl<St: PeerInputState<Side>, Side: SideData> Handshaking<St, Side, Quic> {
     /// Return the TLS-encoded transport parameters received from the peer.
     ///
     /// While the transport parameters are available before the handshake completes,
@@ -239,11 +253,9 @@ impl<St: Into<Side::PeerState>, Side: SideData> Handshaking<St, Side, Quic> {
         } = &mut self.cx;
         transport.input_hs(input, space, recv)?;
 
-        let mut next = self
-            .partial_process(input, &mut Vec::new())?
-            .into_progress()?;
-        output.extend(next.cx.transport.events());
-        Ok(Side::QuicHandshake::from(next))
+        let mut next = self.partial_process(input, &mut Vec::new())?;
+        output.extend(next.transport_mut().events());
+        Side::QuicHandshake::try_from(next)
     }
 }
 

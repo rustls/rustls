@@ -16,16 +16,16 @@ use core::ops::{ControlFlow, Deref};
 use pki_types::FipsStatus;
 
 use super::{
-    Connection, JoinOutput, KeyingMaterialExporter, MessageIter, Next, ReceivePath, Received,
-    SendPath, SideCommonOutput, SideData, TlsInputBuffer, TrafficState, VerifySidePeerIdentity,
+    Connection, HandshakeMachine, JoinOutput, KeyingMaterialExporter, MessageIter, Next,
+    ReceivePath, Received, SendPath, SideCommonOutput, SideData, TlsInputBuffer, TrafficState,
+    VerifySidePeerIdentity,
 };
-use crate::client::ClientSide;
 use crate::common_state::{ConnectionOutputs, Protocol, UnborrowedPayload, maybe_send_fatal_alert};
 use crate::crypto::VerifiedIdentity;
 use crate::error::Error;
 use crate::msgs::Delocator;
 use crate::quic::{Quic, QuicEvent, QuicOutput};
-use crate::server::{ApplicationState, ChooseConfig, ServerSide};
+use crate::server::ChooseConfig;
 
 /// A handshake that is in state `St`.
 ///
@@ -37,7 +37,7 @@ pub struct Handshaking<St, Side: SideData, T: Transport> {
 }
 
 #[expect(private_bounds)]
-impl<St: Into<Side::PeerState>, Side: SideData> Handshaking<St, Side, Tcp> {
+impl<St: PeerInputState<Side>, Side: SideData> Handshaking<St, Side, Tcp> {
     /// Progress the handshake by receiving further data.
     ///
     /// The data is obtained via `input`.  Any output produced is appended to `tls` and
@@ -65,14 +65,93 @@ impl<St: Into<Side::PeerState>, Side: SideData> Handshaking<St, Side, Tcp> {
 }
 
 #[expect(private_bounds)]
-impl<St: Into<Side::PeerState>, Side: SideData, T: Transport> Handshaking<St, Side, T> {
-    pub(crate) fn partial_process(
+impl<St: VerifySidePeerIdentity<Side>, Side: SideData> Handshaking<St, Side, Tcp> {
+    /// Progress the handshake by calling the pre-configured certificate verification trait.
+    pub fn with_config(self, tls: &mut Vec<u8>) -> Result<Side::Handshake, Error> {
+        let result = self.state.verify_with_config();
+        self.continue_with(result, tls)
+    }
+
+    /// Progress the handshake by incorporating the result of an external verification.
+    ///
+    /// Further data to send to the peer may be appended to `tls`.
+    ///
+    /// See [`VerifyPeerIdentity`] for important requirements related to resumption safety.
+    ///
+    /// If `verification_result` is an error, this error is returned and the handshake terminates.
+    /// An alert may be appended to `tls` for sending to the peer.
+    pub fn continue_with(
+        self,
+        verification_result: Result<VerifiedIdentity<'static>, Error>,
+        tls: &mut Vec<u8>,
+    ) -> Result<Side::Handshake, Error> {
+        self.partial_continue_with(verification_result, tls)
+            .and_then(Side::Handshake::try_from)
+    }
+}
+
+#[expect(private_bounds)]
+impl<St: VerifySidePeerIdentity<Side>, Side: SideData> Handshaking<St, Side, Quic> {
+    /// Progress the handshake by calling the pre-configured certificate verification trait.
+    pub fn with_config(self, output: &mut Vec<QuicEvent>) -> Result<Side::QuicHandshake, Error> {
+        let result = self.state.verify_with_config();
+        self.continue_with(result, output)
+    }
+
+    /// Progress the handshake by incorporating the result of an external verification.
+    ///
+    /// See [`VerifyPeerIdentity`] for important requirements related to resumption safety.
+    ///
+    /// If `verification_result` is an error, this error is returned and the handshake terminates.
+    ///
+    /// Events are appended to `output`.
+    pub fn continue_with(
+        self,
+        verification_result: Result<VerifiedIdentity<'static>, Error>,
+        output: &mut Vec<QuicEvent>,
+    ) -> Result<Side::QuicHandshake, Error> {
+        let mut next = self.partial_continue_with(verification_result, &mut Vec::new())?;
+        output.extend(next.transport_mut().events());
+        Side::QuicHandshake::try_from(next)
+    }
+}
+
+#[expect(private_bounds)]
+impl<St: VerifySidePeerIdentity<Side>, Side: SideData, T: Transport> Handshaking<St, Side, T> {
+    /// Inspect the identity that the peer has provided.
+    pub fn presented_identity(&self) -> Result<Side::PeerIdentity<'_>, Error> {
+        self.state.presented_identity()
+    }
+
+    fn partial_continue_with(
+        self,
+        verification_result: Result<VerifiedIdentity<'static>, Error>,
+        tls: &mut Vec<u8>,
+    ) -> Result<Processed<Side, T>, Error> {
+        let Handshaking { state, mut cx } = self;
+        let result = verification_result
+            .and_then(|verified| state.continue_with(verified, &mut cx.output(tls)));
+        cx.advance(result, tls)
+    }
+}
+
+impl<St, Side: SideData, T: Transport> Handshaking<St, Side, T> {
+    /// Returns data learned during the connection, specific to this side.
+    pub fn side(&self) -> &Side {
+        &self.cx.side
+    }
+}
+
+impl<St: PeerInputState<Side>, Side: SideData, T: Transport> PeerInput<Side, T>
+    for Handshaking<St, Side, T>
+{
+    fn partial_process(
         self,
         input: &mut dyn TlsInputBuffer,
         tls: &mut Vec<u8>,
     ) -> Result<Processed<Side, T>, Error> {
         let Self { state, mut cx } = self;
-        let mut state = Ok(state.into());
+        let mut state = Ok(St::Machine::from(state));
         let mut iter = MessageIter {
             input,
             tls,
@@ -105,106 +184,13 @@ impl<St: Into<Side::PeerState>, Side: SideData, T: Transport> Handshaking<St, Si
         input.discard(cx.recv.deframer.take_discard());
 
         Ok(match result? {
-            Some(ControlFlow::Break(state)) => Processed::Progress(Handshaking { state, cx }),
+            Some(ControlFlow::Break(output)) => St::Machine::finish(output, cx),
             Some(ControlFlow::Continue(data)) => Processed::EarlyData {
-                next: Handshaking { state: state?, cx },
+                next: state?.needs_input(cx),
                 data,
             },
-            None => Processed::Progress(Handshaking {
-                state: Next::Peer(state?),
-                cx,
-            }),
+            None => Processed::NeedsInput(state?.needs_input(cx)),
         })
-    }
-}
-
-#[expect(private_bounds)]
-impl<St: VerifySidePeerIdentity<Side>, Side: SideData> Handshaking<St, Side, Tcp> {
-    /// Progress the handshake by calling the pre-configured certificate verification trait.
-    pub fn with_config(self, tls: &mut Vec<u8>) -> Result<Side::Handshake, Error> {
-        let result = self.state.verify_with_config();
-        self.continue_with(result, tls)
-    }
-
-    /// Progress the handshake by incorporating the result of an external verification.
-    ///
-    /// Further data to send to the peer may be appended to `tls`.
-    ///
-    /// See [`VerifyPeerIdentity`] for important requirements related to resumption safety.
-    ///
-    /// If `verification_result` is an error, this error is returned and the handshake terminates.
-    /// An alert may be appended to `tls` for sending to the peer.
-    pub fn continue_with(
-        self,
-        verification_result: Result<VerifiedIdentity<'static>, Error>,
-        tls: &mut Vec<u8>,
-    ) -> Result<Side::Handshake, Error> {
-        self.partial_continue_with(verification_result, tls)
-            .map(Side::Handshake::from)
-    }
-}
-
-#[expect(private_bounds)]
-impl<St: VerifySidePeerIdentity<Side>, Side: SideData> Handshaking<St, Side, Quic> {
-    /// Progress the handshake by calling the pre-configured certificate verification trait.
-    pub fn with_config(self, output: &mut Vec<QuicEvent>) -> Result<Side::QuicHandshake, Error> {
-        let result = self.state.verify_with_config();
-        self.continue_with(result, output)
-    }
-
-    /// Progress the handshake by incorporating the result of an external verification.
-    ///
-    /// See [`VerifyPeerIdentity`] for important requirements related to resumption safety.
-    ///
-    /// If `verification_result` is an error, this error is returned and the handshake terminates.
-    ///
-    /// Events are appended to `output`.
-    pub fn continue_with(
-        self,
-        verification_result: Result<VerifiedIdentity<'static>, Error>,
-        output: &mut Vec<QuicEvent>,
-    ) -> Result<Side::QuicHandshake, Error> {
-        let mut next = self.partial_continue_with(verification_result, &mut Vec::new())?;
-        output.extend(next.cx.transport.events());
-        Ok(Side::QuicHandshake::from(next))
-    }
-}
-
-#[expect(private_bounds)]
-impl<St: VerifySidePeerIdentity<Side>, Side: SideData, T: Transport> Handshaking<St, Side, T> {
-    /// Inspect the identity that the peer has provided.
-    pub fn presented_identity(&self) -> Result<Side::PeerIdentity<'_>, Error> {
-        self.state.presented_identity()
-    }
-
-    fn partial_continue_with(
-        self,
-        verification_result: Result<VerifiedIdentity<'static>, Error>,
-        tls: &mut Vec<u8>,
-    ) -> Result<Handshaking<Next<Side>, Side, T>, Error> {
-        let Handshaking { state, mut cx } = self;
-        let result = verification_result
-            .and_then(|verified| state.continue_with(verified, &mut cx.output(tls)));
-        cx.advance(result, tls)
-    }
-}
-
-impl<St, Side: SideData, T: Transport> Handshaking<St, Side, T> {
-    /// Returns data learned during the connection, specific to this side.
-    pub fn side(&self) -> &Side {
-        &self.cx.side
-    }
-}
-
-impl<St: Into<Side::PeerState>, Side: SideData, T: Transport> PeerInput<Side, T>
-    for Handshaking<St, Side, T>
-{
-    fn into_handshaking(self) -> Handshaking<Side::PeerState, Side, T> {
-        let Self { state, cx } = self;
-        Handshaking {
-            state: state.into(),
-            cx,
-        }
     }
 
     fn context(&self) -> &Context<Side, T> {
@@ -268,8 +254,7 @@ impl<Side: SideData> NeedsInput<Side, Tcp> {
         input: &mut dyn TlsInputBuffer,
         tls: &mut Vec<u8>,
     ) -> Result<Side::Handshake, Error> {
-        self.into_handshaking()
-            .process(input, tls)
+        Side::Handshake::try_from(self.partial_process(input, tls)?)
     }
 
     #[doc = include_str!("../doc/early_exporter.md")]
@@ -288,27 +273,31 @@ impl<Side: SideData, T: Transport> NeedsInput<Side, T> {
 }
 
 impl<Side: SideData, T: Transport> PeerInput<Side, T> for NeedsInput<Side, T> {
-    fn into_handshaking(self) -> Handshaking<Side::PeerState, Side, T> {
+    fn partial_process(
+        self,
+        input: &mut dyn TlsInputBuffer,
+        tls: &mut Vec<u8>,
+    ) -> Result<Processed<Side, T>, Error> {
         match self {
-            Self::Initial(input) => input.into_handshaking(),
-            Self::Tls12(input) => input.into_handshaking(),
-            Self::Tls13(input) => input.into_handshaking(),
+            Self::Initial(st) => st.partial_process(input, tls),
+            Self::Tls12(st) => st.partial_process(input, tls),
+            Self::Tls13(st) => st.partial_process(input, tls),
         }
     }
 
     fn context(&self) -> &Context<Side, T> {
         match self {
-            Self::Initial(input) => input.context(),
-            Self::Tls12(input) => input.context(),
-            Self::Tls13(input) => input.context(),
+            Self::Initial(st) => st.context(),
+            Self::Tls12(st) => st.context(),
+            Self::Tls13(st) => st.context(),
         }
     }
 
     fn context_mut(&mut self) -> &mut Context<Side, T> {
         match self {
-            Self::Initial(input) => input.context_mut(),
-            Self::Tls12(input) => input.context_mut(),
-            Self::Tls13(input) => input.context_mut(),
+            Self::Initial(st) => st.context_mut(),
+            Self::Tls12(st) => st.context_mut(),
+            Self::Tls13(st) => st.context_mut(),
         }
     }
 }
@@ -330,12 +319,22 @@ impl<Side: SideData, T: Transport> fmt::Debug for NeedsInput<Side, T> {
 
 /// A handshake that needs input from the peer.
 pub(crate) trait PeerInput<Side: SideData, T: Transport> {
-    /// Yields the handshake in a form that covers all states that need input from the peer.
-    fn into_handshaking(self) -> Handshaking<Side::PeerState, Side, T>;
+    /// Progress the handshake as far as possible with the data in `input`.
+    fn partial_process(
+        self,
+        input: &mut dyn TlsInputBuffer,
+        tls: &mut Vec<u8>,
+    ) -> Result<Processed<Side, T>, Error>;
 
     fn context(&self) -> &Context<Side, T>;
 
     fn context_mut(&mut self) -> &mut Context<Side, T>;
+}
+
+/// A handshake state that needs input from the peer.
+pub(crate) trait PeerInputState<Side: SideData>: Sized {
+    /// What handles the input, for this state and any states following it.
+    type Machine: HandshakeMachine<Side> + From<Self>;
 }
 
 /// Defines the handshake states of one protocol version that need input from the peer.
@@ -364,9 +363,13 @@ macro_rules! peer_states {
         }
 
         impl<T: Transport> PeerInput<$side, T> for NeedsInput<T> {
-            fn into_handshaking(self) -> Handshaking<super::hs::PeerState, $side, T> {
+            fn partial_process(
+                self,
+                input: &mut dyn TlsInputBuffer,
+                tls: &mut Vec<u8>,
+            ) -> Result<Processed<$side, T>, Error> {
                 match self {
-                    $(Self::$variant(st) => st.into_handshaking(),)+
+                    $(Self::$variant(st) => st.partial_process(input, tls),)+
                 }
             }
 
@@ -424,6 +427,10 @@ macro_rules! peer_states {
                 }
             }
 
+            impl PeerInputState<$side> for $state {
+                type Machine = super::hs::PeerState;
+            }
+
             impl From<$state> for super::hs::PeerState {
                 fn from(state: $state) -> Self {
                     Self::$version(PeerState::$variant(state))
@@ -461,13 +468,13 @@ impl<Side: SideData, T: Transport> Context<Side, T> {
     }
 
     /// Progress to `next`, sending an alert if it is an error that warrants one.
-    pub(crate) fn advance<St>(
+    pub(crate) fn advance(
         mut self,
-        next: Result<St, Error>,
+        next: Result<Next<Side>, Error>,
         tls: &mut Vec<u8>,
-    ) -> Result<Handshaking<St, Side, T>, Error> {
+    ) -> Result<Processed<Side, T>, Error> {
         match next {
-            Ok(state) => Ok(Handshaking { state, cx: self }),
+            Ok(next) => Ok(Side::PeerState::finish(next, self)),
             Err(err) => {
                 maybe_send_fatal_alert(&mut self.send, &err, tls)?;
                 Err(err)
@@ -475,7 +482,7 @@ impl<Side: SideData, T: Transport> Context<Side, T> {
         }
     }
 
-    fn complete(self, state: Box<dyn TrafficState>) -> CompletedHandshake<Side, T> {
+    pub(crate) fn complete(self, state: Box<dyn TrafficState>) -> CompletedHandshake<Side, T> {
         let Self {
             side,
             outputs,
@@ -510,68 +517,29 @@ impl<Side: SideData, T: Transport> Context<Side, T> {
     }
 }
 
-/// The result of processing handshake input.
+/// What is needed to progress a handshake after processing input.
 pub(crate) enum Processed<Side: SideData, T: Transport> {
-    /// The handshake progressed as far as the available input allows.
-    Progress(Handshaking<Next<Side>, Side, T>),
-
+    ChooseConfig(Handshaking<ChooseConfig, Side, T>),
+    Complete(CompletedHandshake<Side, T>),
     /// A piece of early data was received.
     EarlyData {
-        next: Handshaking<Side::PeerState, Side, T>,
+        next: NeedsInput<Side, T>,
         data: Vec<u8>,
     },
+    NeedsInput(NeedsInput<Side, T>),
+    VerifyPeerIdentity(VerifyPeerIdentity<Side, T>),
 }
 
 impl<Side: SideData, T: Transport> Processed<Side, T> {
-    /// Returns the handshake, for transports or sides that never receive early data.
-    pub(crate) fn into_progress(self) -> Result<Handshaking<Next<Side>, Side, T>, Error> {
+    pub(crate) fn transport_mut(&mut self) -> &mut T {
         match self {
-            Self::Progress(next) => Ok(next),
-            Self::EarlyData { .. } => Err(Error::Unreachable("unexpected early data")),
-        }
-    }
-}
-
-/// The states a server handshake can be in, for any transport.
-pub(crate) enum ServerNext<T: Transport> {
-    NeedsInput(NeedsInput<ServerSide, T>),
-    ChooseConfig(Handshaking<ChooseConfig, ServerSide, T>),
-    VerifyClientIdentity(VerifyPeerIdentity<ServerSide, T>),
-    Complete(CompletedHandshake<ServerSide, T>),
-}
-
-impl<T: Transport> From<Handshaking<Next<ServerSide>, ServerSide, T>> for ServerNext<T> {
-    fn from(handshaking: Handshaking<Next<ServerSide>, ServerSide, T>) -> Self {
-        let Handshaking { state, cx } = handshaking;
-        match state {
-            Next::Application(ApplicationState::ChooseConfig(state)) => {
-                Self::ChooseConfig(Handshaking { state, cx })
+            Self::ChooseConfig(st) => &mut st.cx.transport,
+            Self::Complete(done) => &mut done.conn.transport,
+            Self::EarlyData { next, .. } | Self::NeedsInput(next) => {
+                &mut next.context_mut().transport
             }
-            Next::Application(ApplicationState::VerifyClientIdentity(state)) => {
-                Self::VerifyClientIdentity(VerifyPeerIdentity::new(state, cx))
-            }
-            Next::Traffic(state) => Self::Complete(cx.complete(state)),
-            Next::Peer(state) => Self::NeedsInput(Handshaking { state, cx }.into()),
-        }
-    }
-}
-
-/// The states a client handshake can be in, for any transport.
-pub(crate) enum ClientNext<T: Transport> {
-    NeedsInput(NeedsInput<ClientSide, T>),
-    VerifyServerIdentity(VerifyPeerIdentity<ClientSide, T>),
-    Complete(CompletedHandshake<ClientSide, T>),
-}
-
-impl<T: Transport> From<Handshaking<Next<ClientSide>, ClientSide, T>> for ClientNext<T> {
-    fn from(handshaking: Handshaking<Next<ClientSide>, ClientSide, T>) -> Self {
-        let Handshaking { state, cx } = handshaking;
-        match state {
-            Next::Application(state) => {
-                Self::VerifyServerIdentity(VerifyPeerIdentity::new(state, cx))
-            }
-            Next::Traffic(state) => Self::Complete(cx.complete(state)),
-            Next::Peer(state) => Self::NeedsInput(Handshaking { state, cx }.into()),
+            Self::VerifyPeerIdentity(VerifyPeerIdentity::Tls12(st)) => &mut st.cx.transport,
+            Self::VerifyPeerIdentity(VerifyPeerIdentity::Tls13(st)) => &mut st.cx.transport,
         }
     }
 }
@@ -677,7 +645,7 @@ impl<Side: SideData> VerifyPeerIdentity<Side, Quic> {
 }
 
 impl<Side: SideData, T: Transport> VerifyPeerIdentity<Side, T> {
-    fn new(state: VerifyState<Side>, cx: Context<Side, T>) -> Self {
+    pub(super) fn new(state: VerifyState<Side>, cx: Context<Side, T>) -> Self {
         match state {
             VerifyState::Tls12(state) => Self::Tls12(Handshaking { state, cx }),
             VerifyState::Tls13(state) => Self::Tls13(Handshaking { state, cx }),

@@ -33,7 +33,7 @@ pub use handy::ServerNameResolver;
 pub use handy::ServerSessionMemoryCache;
 
 mod hs;
-pub(crate) use hs::{ApplicationState, ServerHandler};
+pub(crate) use hs::ServerHandler;
 pub use hs::{ChooseConfig, ReadClientHello};
 
 /// States of TLS1.2 server handshakes.

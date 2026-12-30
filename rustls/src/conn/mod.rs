@@ -22,11 +22,11 @@ use crate::tls13::key_schedule::KeyScheduleTrafficSend;
 pub mod kernel;
 
 mod handshake;
-pub(crate) use handshake::{
-    ClientNext, Context, PeerInput, Processed, ServerNext, VerifyState, peer_states, sealed,
-};
 pub use handshake::{
     CompletedHandshake, Handshaking, NeedsInput, Tcp, Transport, VerifyPeerIdentity,
+};
+pub(crate) use handshake::{
+    Context, PeerInput, PeerInputState, Processed, VerifyState, peer_states, sealed,
 };
 
 mod receive;
@@ -524,10 +524,9 @@ impl<'q> Output<'_> for SideCommonOutput<'_, 'q> {
 #[expect(private_bounds)]
 pub trait SideData: SideOutput + fmt::Debug + private::Side + Sized + 'static {
     /// Type representing an in-progress TCP handshake.
-    type Handshake: TryFrom<Processed<Self, Tcp>, Error = Error>
-        + From<Handshaking<Next<Self>, Self, Tcp>>;
+    type Handshake: TryFrom<Processed<Self, Tcp>, Error = Error>;
     /// Type representing an in-progress QUIC handshake.
-    type QuicHandshake: From<Handshaking<Next<Self>, Self, Quic>>;
+    type QuicHandshake: TryFrom<Processed<Self, Quic>, Error = Error>;
 
     /// A handshake that needs input from the peer, and has not negotiated a protocol version yet.
     type InitialInput<T: Transport>: PeerInput<Self, T>;
@@ -550,9 +549,9 @@ pub(crate) mod private {
 
     pub(crate) trait Side: fmt::Debug + Sized {
         /// Handshake states that need input from the peer.
-        type PeerState: StateMachine<Output = Next<Self>>;
-        /// Handshake states that need input from the application.
-        type ApplicationState;
+        type PeerState: HandshakeMachine<Self, Output = Next<Self>>
+        where
+            Self: SideData;
     }
 
     pub(crate) trait SideOutput {
@@ -563,16 +562,16 @@ pub(crate) mod private {
 use private::SideOutput;
 
 /// What is needed to progress after handling a handshake message.
-pub(crate) enum Next<Side: private::Side> {
-    /// The handshake needs input from the application.
-    Application(Side::ApplicationState),
+pub(crate) enum Next<Side: SideData> {
     /// The handshake needs input from the peer.
     Peer(Side::PeerState),
     /// The handshake is complete.
     Traffic(Box<dyn TrafficState>),
+    /// The handshake needs the peer's identity to be verified.
+    Verify(VerifyState<Side>),
 }
 
-impl<Side: private::Side> Next<Side> {
+impl<Side: SideData> Next<Side> {
     /// Continues with states that need input from the peer.
     pub(crate) fn into_control_flow(self) -> ControlFlow<Self, Side::PeerState> {
         match self {
@@ -580,6 +579,25 @@ impl<Side: private::Side> Next<Side> {
             next => ControlFlow::Break(next),
         }
     }
+
+    pub(crate) fn into_processed<T: Transport>(self, cx: Context<Side, T>) -> Processed<Side, T> {
+        match self {
+            Self::Peer(state) => Processed::NeedsInput(state.needs_input(cx)),
+            Self::Traffic(state) => Processed::Complete(cx.complete(state)),
+            Self::Verify(state) => {
+                Processed::VerifyPeerIdentity(VerifyPeerIdentity::new(state, cx))
+            }
+        }
+    }
+}
+
+/// States of a handshake that progress by processing messages from the peer.
+pub(crate) trait HandshakeMachine<Side: SideData>: StateMachine {
+    /// Yields what the application needs to continue from `output`.
+    fn finish<T: Transport>(output: Self::Output, cx: Context<Side, T>) -> Processed<Side, T>;
+
+    /// Yields what the application needs to provide more input.
+    fn needs_input<T: Transport>(self, cx: Context<Side, T>) -> NeedsInput<Side, T>;
 }
 
 /// States that progress by processing messages from the peer.

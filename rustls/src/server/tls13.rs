@@ -10,14 +10,14 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use super::config::ServerConfig;
-use super::hs::ApplicationState;
 use super::{CommonServerSessionValue, ServerSessionKey, ServerSessionValue};
 use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, Context, DataKind, Handshaking, Input, Next, PeerInput, State, TrafficState,
-    TrafficTemperCounters, Transport, VerifySidePeerIdentity, VerifyState, peer_states,
+    ConnectionRandoms, Context, DataKind, Handshaking, Input, Next, PeerInput, PeerInputState,
+    Processed, State, TlsInputBuffer, TrafficState, TrafficTemperCounters, Transport,
+    VerifySidePeerIdentity, VerifyState, peer_states,
 };
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::NamedGroup;
@@ -1314,9 +1314,7 @@ impl VerifySidePeerIdentity<ServerSide> for AwaitClientIdentityVerification {
 
 impl From<AwaitClientIdentityVerification> for Next<ServerSide> {
     fn from(value: AwaitClientIdentityVerification) -> Self {
-        Self::Application(ApplicationState::VerifyClientIdentity(VerifyState::Tls13(
-            value,
-        )))
+        Self::Verify(VerifyState::Tls13(value))
     }
 }
 

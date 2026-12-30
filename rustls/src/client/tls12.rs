@@ -16,8 +16,9 @@ use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, Context, DataKind, Encrypter, Handshaking, Input, Next, PeerInput, State,
-    TrafficState, Transport, VerifySidePeerIdentity, VerifyState, peer_states,
+    ConnectionRandoms, Context, DataKind, Encrypter, Handshaking, Input, Next, PeerInput,
+    PeerInputState, Processed, State, TlsInputBuffer, TrafficState, Transport,
+    VerifySidePeerIdentity, VerifyState, peer_states,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload, RecordDecrypter, RecordEncrypter};
 use crate::crypto::kx::KeyExchangeAlgorithm;
@@ -972,7 +973,7 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
 
 impl From<AwaitServerIdentityVerification> for Next<ClientSide> {
     fn from(value: AwaitServerIdentityVerification) -> Self {
-        Self::Application(VerifyState::Tls12(value))
+        Self::Verify(VerifyState::Tls12(value))
     }
 }
 

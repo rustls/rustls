@@ -8,6 +8,7 @@ use core::ops::{ControlFlow, Deref};
 use pki_types::ServerName;
 
 use super::config::{ClientSessionKey, Tls12Resumption};
+use super::connection::InitialInput;
 use super::ech::{EchMode, EchState, EchStatus};
 use super::{
     ClientHelloDetails, ClientSessionCommon, ClientSide, Retrieved, Tls12Session, Tls13Session,
@@ -16,7 +17,10 @@ use super::{
 use crate::check::inappropriate_handshake_message;
 use crate::client::config::AlpnPolicy;
 use crate::common_state::{EarlyDataEvent, Event, Output, OutputEvent, Protocol};
-use crate::conn::{Input, Next, StateMachine};
+use crate::conn::{
+    Context, HandshakeMachine, Handshaking, Input, NeedsInput, Next, PeerInputState, Processed,
+    StateMachine, Transport,
+};
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::kx::KeyExchangeAlgorithm;
 use crate::crypto::{CipherSuite, CryptoProvider, rand};
@@ -83,10 +87,43 @@ impl StateMachine for PeerState {
     }
 }
 
+impl HandshakeMachine<ClientSide> for PeerState {
+    fn finish<T: Transport>(
+        output: Self::Output,
+        cx: Context<ClientSide, T>,
+    ) -> Processed<ClientSide, T> {
+        output.into_processed(cx)
+    }
+
+    fn needs_input<T: Transport>(self, cx: Context<ClientSide, T>) -> NeedsInput<ClientSide, T> {
+        match self {
+            Self::ServerHello(state) => {
+                NeedsInput::Initial(InitialInput::ServerHello(Handshaking { state, cx }))
+            }
+            Self::ServerHelloOrHelloRetryRequest(state) => {
+                NeedsInput::Initial(InitialInput::ServerHelloOrHelloRetryRequest(Handshaking {
+                    state,
+                    cx,
+                }))
+            }
+            Self::Tls12(state) => NeedsInput::Tls12(tls12::NeedsInput::new(state, cx)),
+            Self::Tls13(state) => NeedsInput::Tls13(tls13::NeedsInput::new(state, cx)),
+        }
+    }
+}
+
+impl PeerInputState<ClientSide> for ExpectServerHello {
+    type Machine = PeerState;
+}
+
 impl From<ExpectServerHello> for PeerState {
     fn from(state: ExpectServerHello) -> Self {
         Self::ServerHello(state)
     }
+}
+
+impl PeerInputState<ClientSide> for ExpectServerHelloOrHelloRetryRequest {
+    type Machine = PeerState;
 }
 
 impl From<ExpectServerHelloOrHelloRetryRequest> for PeerState {

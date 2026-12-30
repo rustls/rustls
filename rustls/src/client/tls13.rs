@@ -21,8 +21,9 @@ use crate::common_state::{
 };
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, Context, DataKind, Handshaking, Input, Next, PeerInput, State, TrafficState,
-    TrafficTemperCounters, Transport, VerifySidePeerIdentity, VerifyState, peer_states,
+    ConnectionRandoms, Context, DataKind, Handshaking, Input, Next, PeerInput, PeerInputState,
+    Processed, State, TlsInputBuffer, TrafficState, TrafficTemperCounters, Transport,
+    VerifySidePeerIdentity, VerifyState, peer_states,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::hash::Hash;
@@ -1353,7 +1354,7 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
 
 impl From<AwaitServerIdentityVerification> for Next<ClientSide> {
     fn from(value: AwaitServerIdentityVerification) -> Self {
-        Self::Application(VerifyState::Tls13(value))
+        Self::Verify(VerifyState::Tls13(value))
     }
 }
 

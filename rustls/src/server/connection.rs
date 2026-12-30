@@ -8,14 +8,14 @@ use super::{tls12, tls13};
 use crate::common_state::{Event, Side};
 use crate::conn::private::SideOutput;
 use crate::conn::{
-    CompletedHandshake, Context, DataKind, Handshaking, KeyingMaterialExporter, NeedsInput, Next,
-    PeerInput, Processed, SendPath, ServerNext, SideData, Tcp, Transport, VerifyPeerIdentity,
+    CompletedHandshake, Context, DataKind, Handshaking, KeyingMaterialExporter, NeedsInput,
+    PeerInput, PeerInputState, Processed, SendPath, SideData, Tcp, Transport, VerifyPeerIdentity,
 };
 use crate::crypto::cipher::OutboundPlain;
 use crate::error::{ApiMisuse, Error};
 use crate::msgs::ServerExtensionsInput;
 use crate::quic::ServerHandshake as QuicServerHandshake;
-use crate::server::hs::{ApplicationState, ChooseConfig, PeerState, ReadClientHello};
+use crate::server::hs::{ChooseConfig, PeerState, ReadClientHello};
 use crate::sync::Arc;
 use crate::tracing::trace;
 use crate::verify::ClientIdentity;
@@ -81,22 +81,14 @@ impl TryFrom<Processed<ServerSide, Tcp>> for ServerHandshake {
 
     fn try_from(processed: Processed<ServerSide, Tcp>) -> Result<Self, Error> {
         Ok(match processed {
-            Processed::Progress(next) => Self::from(next),
+            Processed::ChooseConfig(accepted) => Self::Accepted(accepted),
+            Processed::Complete(done) => Self::Complete(done),
             Processed::EarlyData { next, data } => {
                 Self::EarlyData(ReceivedEarlyData { data, next })
             }
+            Processed::NeedsInput(next) => Self::NeedsInput(next),
+            Processed::VerifyPeerIdentity(verify) => Self::VerifyClientIdentity(verify),
         })
-    }
-}
-
-impl From<Handshaking<Next<ServerSide>, ServerSide, Tcp>> for ServerHandshake {
-    fn from(handshaking: Handshaking<Next<ServerSide>, ServerSide, Tcp>) -> Self {
-        match ServerNext::from(handshaking) {
-            ServerNext::NeedsInput(next) => Self::NeedsInput(next),
-            ServerNext::ChooseConfig(accepted) => Self::Accepted(accepted),
-            ServerNext::VerifyClientIdentity(verify) => Self::VerifyClientIdentity(verify),
-            ServerNext::Complete(conn) => Self::Complete(conn),
-        }
     }
 }
 
@@ -129,7 +121,7 @@ impl<T: Transport> Handshaking<ChooseConfig, ServerSide, T> {
         config: Arc<ServerConfig>,
         exts: ServerExtensionsInput,
         tls: &mut Vec<u8>,
-    ) -> Result<Handshaking<Next<ServerSide>, ServerSide, T>, Error> {
+    ) -> Result<Processed<ServerSide, T>, Error> {
         let Handshaking { state, mut cx } = self;
         cx.outputs.fips = config.fips();
         let result = match cx
@@ -156,7 +148,7 @@ impl Handshaking<ChooseConfig, ServerSide, Tcp> {
         tls: &mut Vec<u8>,
     ) -> Result<ServerHandshake, Error> {
         self.partial_choose_config(config, ServerExtensionsInput::default(), tls)
-            .map(ServerHandshake::from)
+            .and_then(ServerHandshake::try_from)
     }
 }
 
@@ -178,7 +170,7 @@ impl NeedsInput<ServerSide, Tcp> {
 }
 
 #[expect(private_bounds)]
-impl<St: Into<PeerState>> Handshaking<St, ServerSide, Tcp> {
+impl<St: PeerInputState<ServerSide>> Handshaking<St, ServerSide, Tcp> {
     /// Returns an object you can use to send TLS1.3 half-RTT (a.k.a. "0.5-RTT") data to the client.
     ///
     /// This is application data sent before the client has completed the handshake.
@@ -192,17 +184,6 @@ impl<St: Into<PeerState>> Handshaking<St, ServerSide, Tcp> {
     /// - The server has sent its first flight of handshake messages.
     pub fn half_rtt_data(&mut self) -> Option<WriteHalfRttData<'_>> {
         WriteHalfRttData::new(&mut self.cx.send)
-    }
-}
-
-impl<T: Transport> From<Handshaking<PeerState, ServerSide, T>> for NeedsInput<ServerSide, T> {
-    fn from(handshaking: Handshaking<PeerState, ServerSide, T>) -> Self {
-        let Handshaking { state, cx } = handshaking;
-        match state {
-            PeerState::ReadClientHello(state) => Self::Initial(Handshaking { state, cx }),
-            PeerState::Tls12(state) => Self::Tls12(tls12::NeedsInput::new(state, cx)),
-            PeerState::Tls13(state) => Self::Tls13(tls13::NeedsInput::new(state, cx)),
-        }
     }
 }
 
@@ -302,7 +283,6 @@ impl SideOutput for ServerSide {
 
 impl crate::conn::private::Side for ServerSide {
     type PeerState = PeerState;
-    type ApplicationState = ApplicationState;
 }
 
 impl fmt::Debug for ServerSide {
@@ -326,7 +306,7 @@ impl fmt::Debug for ServerSide {
 /// [RFC 9846 appendix F.5]: https://www.rfc-editor.org/info/rfc9846#appendix-F.5
 pub struct ReceivedEarlyData {
     data: Vec<u8>,
-    next: Handshaking<PeerState, ServerSide, Tcp>,
+    next: NeedsInput<ServerSide, Tcp>,
 }
 
 impl ReceivedEarlyData {
@@ -335,12 +315,12 @@ impl ReceivedEarlyData {
     /// The returned [`NeedsInput`] should be given the same input buffer: it may
     /// already contain further messages from the client.
     pub fn into_next(self) -> (Vec<u8>, NeedsInput<ServerSide, Tcp>) {
-        (self.data, self.next.into())
+        (self.data, self.next)
     }
 
     #[doc = include_str!("../doc/early_exporter.md")]
     pub fn early_exporter(&mut self) -> Result<KeyingMaterialExporter, Error> {
-        self.next.cx.outputs.early_exporter()
+        self.next.early_exporter()
     }
 }
 

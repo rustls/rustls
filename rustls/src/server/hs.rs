@@ -11,7 +11,10 @@ use super::config::{CipherSuiteSelector, OfferedKxGroup, VersionSuiteSelector};
 use super::{AlpnPolicy, ClientHello, ServerConfig, tls12, tls13};
 use crate::SupportedCipherSuite;
 use crate::common_state::{Event, Output, OutputEvent, Protocol};
-use crate::conn::{ConnectionRandoms, Input, Next, StateMachine, VerifyState};
+use crate::conn::{
+    ConnectionRandoms, Context, HandshakeMachine, Handshaking, Input, NeedsInput, Next,
+    PeerInputState, Processed, StateMachine, Transport,
+};
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::{KeyExchangeAlgorithm, NamedGroup, SupportedKxGroup};
 use crate::crypto::{CipherSuite, CryptoProvider, SelectedCredential, SignatureScheme};
@@ -35,7 +38,6 @@ use crate::verify::VerifiedIdentity;
 
 /// Handshake states that need input from the client.
 pub(crate) enum PeerState {
-    ReadClientHello(ReadClientHello),
     Tls12(tls12::PeerState),
     Tls13(tls13::PeerState),
 }
@@ -49,7 +51,6 @@ impl StateMachine for PeerState {
         output: &mut dyn Output<'m>,
     ) -> Result<ControlFlow<Self::Output, Self>, Error> {
         match self {
-            Self::ReadClientHello(r) => r.handle(input, output),
             Self::Tls12(st) => st
                 .suite()
                 .server_handler()
@@ -63,13 +64,20 @@ impl StateMachine for PeerState {
     }
 }
 
-/// Handshake states that need input from the application.
-pub(crate) enum ApplicationState {
-    /// Choose a [`ServerConfig`] based on the received ClientHello.
-    ChooseConfig(ChooseConfig),
+impl HandshakeMachine<ServerSide> for PeerState {
+    fn finish<T: Transport>(
+        output: Self::Output,
+        cx: Context<ServerSide, T>,
+    ) -> Processed<ServerSide, T> {
+        output.into_processed(cx)
+    }
 
-    /// Verifying the client's present certificate chain.
-    VerifyClientIdentity(VerifyState<ServerSide>),
+    fn needs_input<T: Transport>(self, cx: Context<ServerSide, T>) -> NeedsInput<ServerSide, T> {
+        match self {
+            Self::Tls12(state) => NeedsInput::Tls12(tls12::NeedsInput::new(state, cx)),
+            Self::Tls13(state) => NeedsInput::Tls13(tls13::NeedsInput::new(state, cx)),
+        }
+    }
 }
 
 pub(super) struct Tls12Extensions {
@@ -392,34 +400,42 @@ impl ReadClientHello {
     pub(crate) fn new(protocol: Protocol) -> Self {
         Self { protocol }
     }
+}
 
-    pub(crate) fn handle<'m>(
+impl PeerInputState<ServerSide> for ReadClientHello {
+    type Machine = Self;
+}
+
+impl StateMachine for ReadClientHello {
+    type Output = ChooseConfig;
+
+    fn handle<'m>(
         self,
         input: Input<'m>,
-        _output: &mut dyn Output<'_>,
-    ) -> Result<Next<ServerSide>, Error> {
+        _output: &mut dyn Output<'m>,
+    ) -> Result<ControlFlow<Self::Output, Self>, Error> {
         ClientHelloInput::from_input(&input)?;
-        Ok(ChooseConfig {
+        Ok(ControlFlow::Break(ChooseConfig {
             client_hello: Input {
                 message: input.message.into_owned(),
                 aligned_handshake: input.aligned_handshake,
             },
             resumption_data: Vec::new(),
             protocol: self.protocol,
-        }
-        .into())
+        }))
     }
 }
 
-impl From<ReadClientHello> for PeerState {
-    fn from(value: ReadClientHello) -> Self {
-        Self::ReadClientHello(value)
+impl HandshakeMachine<ServerSide> for ReadClientHello {
+    fn finish<T: Transport>(
+        state: Self::Output,
+        cx: Context<ServerSide, T>,
+    ) -> Processed<ServerSide, T> {
+        Processed::ChooseConfig(Handshaking { state, cx })
     }
-}
 
-impl From<ReadClientHello> for Next<ServerSide> {
-    fn from(value: ReadClientHello) -> Self {
-        Self::Peer(value.into())
+    fn needs_input<T: Transport>(self, cx: Context<ServerSide, T>) -> NeedsInput<ServerSide, T> {
+        NeedsInput::Initial(Handshaking { state: self, cx })
     }
 }
 
@@ -463,12 +479,6 @@ impl ChooseConfig {
 
     pub(crate) fn set_resumption_data(&mut self, resumption_data: &[u8]) {
         self.resumption_data = resumption_data.to_vec();
-    }
-}
-
-impl From<ChooseConfig> for Next<ServerSide> {
-    fn from(value: ChooseConfig) -> Self {
-        Self::Application(ApplicationState::ChooseConfig(value))
     }
 }
 
