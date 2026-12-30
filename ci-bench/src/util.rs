@@ -355,7 +355,8 @@ pub(crate) mod transport {
     //! but that doesn't matter (we are measuring performance differences, and overhead is automatically
     //! ignored as long as it remains constant).
 
-    use rustls::{ClientSide, Connection, ServerSide, SideData, SliceInput, Tcp};
+    use rustls::{ClientSide, Connection, ServerSide, SliceInput, Tcp};
+    use rustls_test::{LazyConnection, LazySide};
 
     use super::async_io::{AsyncRead, AsyncWrite};
 
@@ -391,7 +392,7 @@ pub(crate) mod transport {
     /// more details).
     pub(crate) async fn read_handshake_message(
         output: &mut Vec<u8>,
-        conn: &mut Connection<impl SideData, Tcp>,
+        conn: &mut LazyConnection<impl LazySide>,
         reader: &mut impl AsyncRead,
         buf: &mut [u8],
     ) -> anyhow::Result<usize> {

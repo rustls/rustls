@@ -24,7 +24,7 @@ use rustls::{
     ClientConfig, ClientSide, Connection, HandshakeKind, RootCertStore, ServerConfig, ServerSide,
     Tcp,
 };
-use rustls_test::KeyType;
+use rustls_test::{ClientConnectionBuilderExt, KeyType, LazyConnection};
 
 use crate::benchmark::{
     AuthKeySource, Benchmark, BenchmarkKind, BenchmarkParams, ResumptionKind,
@@ -717,7 +717,7 @@ impl<R: AsyncRead, W: AsyncWrite> BenchStepper for ClientSideStepper<'_, R, W> {
         let mut client = self
             .config
             .connect(server_name)
-            .build(&mut self.output)
+            .build_lazy(&mut self.output)
             .unwrap();
 
         loop {
@@ -748,7 +748,7 @@ impl<R: AsyncRead, W: AsyncWrite> BenchStepper for ClientSideStepper<'_, R, W> {
             .await?;
         }
 
-        Ok(client)
+        Ok(client.into_connected()?)
     }
 
     async fn sync_before_resumed_handshake(&mut self) -> anyhow::Result<()> {
@@ -809,7 +809,7 @@ impl<R: AsyncRead, W: AsyncWrite> BenchStepper for ServerSideStepper<'_, R, W> {
     type Endpoint = Connection<ServerSide, Tcp>;
 
     async fn handshake(&mut self) -> anyhow::Result<Self::Endpoint> {
-        let mut server = Connection::new(self.config.clone()).unwrap();
+        let mut server = LazyConnection::new(self.config.clone()).unwrap();
 
         while server.is_handshaking() {
             read_handshake_message(
@@ -822,7 +822,7 @@ impl<R: AsyncRead, W: AsyncWrite> BenchStepper for ServerSideStepper<'_, R, W> {
             send_handshake_message(&mut self.output, self.io.writer).await?;
         }
 
-        Ok(server)
+        Ok(server.into_connected()?)
     }
 
     async fn sync_before_resumed_handshake(&mut self) -> anyhow::Result<()> {
