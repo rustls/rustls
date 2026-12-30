@@ -314,9 +314,8 @@ impl<T: Transport> NeedsInput<ClientSide, T> {
 
         let protocol = cx.transport.protocol();
         let mut output = cx.output(tls);
-        let input =
-            ClientHelloInput::new(name, &extra_exts, protocol, &mut output, config.clone())?;
-        let state = input.start_handshake(extra_exts, &mut output)?;
+        let input = ClientHelloInput::new(name, &extra_exts, protocol, &mut output, &config)?;
+        let state = input.start_handshake(extra_exts, &config, &mut output)?;
         Ok(state.needs_input(config, cx))
     }
 }

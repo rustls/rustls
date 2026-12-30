@@ -80,7 +80,7 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
         server_hello: &ServerHelloPayload,
         input: &Input<'_>,
         mut st: ExpectServerHello,
-        _config: &Arc<ClientConfig>,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         // Start our handshake hash, and input the server-hello.
@@ -115,7 +115,6 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
             .ok_or(PeerMisbehaved::MissingKeyShare)?;
 
         let ClientHelloInput {
-            config,
             resuming,
             mut sent_tls13_fake_ccs,
             mut hello,
@@ -293,7 +292,6 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
 
         Ok(ExpectEncryptedExtensions {
             hs: HandshakeState {
-                config,
                 suite,
                 session_key,
                 randoms,
@@ -638,7 +636,7 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
     fn handle(
         mut self,
         Input { message, .. }: Input<'_>,
-        _config: &Arc<ClientConfig>,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         let exts = require_handshake_msg!(
@@ -660,7 +658,7 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
         // use error 0x0178 to terminate a connection when ALPN negotiation fails."
         let alpn_policy = match self.hs.key_schedule.is_quic() {
             true => AlpnPolicy::Strict,
-            false => self.hs.config.alpn_policy,
+            false => config.alpn_policy,
         };
 
         process_alpn_protocol(
@@ -673,8 +671,7 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
 
         if exts.client_certificate_type.is_some() {
             check_cert_type(
-                self.hs
-                    .config
+                config
                     .resolver()
                     .supported_certificate_types(),
                 exts.client_certificate_type,
@@ -682,8 +679,7 @@ impl State<ClientSide> for ExpectEncryptedExtensions {
         }
 
         check_cert_type(
-            self.hs
-                .config
+            config
                 .verifier()
                 .supported_certificate_types(),
             exts.server_certificate_type,
@@ -832,7 +828,7 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificateOrCertReq {
     fn handle(
         self,
         input: Input<'_>,
-        _config: &Arc<ClientConfig>,
+        config: &Arc<ClientConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         match input.message.payload {
@@ -858,7 +854,7 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificateOrCertReq {
                 ech: self.ech,
                 expected_certificate_type: self.expected_certificate_type,
             }
-            .handle_input(input),
+            .handle_input(input, config),
 
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::CertificateRequestTls13(..)),
@@ -871,7 +867,7 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificateOrCertReq {
                 expected_certificate_type: self.expected_certificate_type,
                 negotiated_client_type: self.negotiated_client_type,
             }
-            .handle_input(input),
+            .handle_input(input, config),
 
             payload => Err(inappropriate_handshake_message(
                 &payload,
@@ -899,7 +895,7 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificate {
     fn handle(
         self,
         input: Input<'_>,
-        _config: &Arc<ClientConfig>,
+        config: &Arc<ClientConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         match input.message.payload {
@@ -925,7 +921,7 @@ impl State<ClientSide> for ExpectCertificateOrCompressedCertificate {
                 ech: self.ech,
                 expected_certificate_type: self.expected_certificate_type,
             }
-            .handle_input(input),
+            .handle_input(input, config),
 
             payload => Err(inappropriate_handshake_message(
                 &payload,
@@ -952,7 +948,7 @@ impl State<ClientSide> for ExpectCertificateOrCertReq {
     fn handle(
         self,
         input: Input<'_>,
-        _config: &Arc<ClientConfig>,
+        config: &Arc<ClientConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         match input.message.payload {
@@ -979,7 +975,7 @@ impl State<ClientSide> for ExpectCertificateOrCertReq {
                 expected_certificate_type: self.expected_certificate_type,
                 negotiated_client_type: self.negotiated_client_type,
             }
-            .handle_input(input),
+            .handle_input(input, config),
 
             payload => Err(inappropriate_handshake_message(
                 &payload,
@@ -1006,7 +1002,11 @@ struct ExpectCertificateRequest {
 }
 
 impl ExpectCertificateRequest {
-    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<Next<ClientSide>, Error> {
+    fn handle_input(
+        mut self,
+        Input { message, .. }: Input<'_>,
+        config: &ClientConfig,
+    ) -> Result<Next<ClientSide>, Error> {
         let certreq = &require_handshake_msg!(
             message,
             HandshakeType::CertificateRequest,
@@ -1043,8 +1043,7 @@ impl ExpectCertificateRequest {
             .certificate_compression_algorithms
             .as_deref()
             .and_then(|offered| {
-                self.hs
-                    .config
+                config
                     .cert_compressors
                     .iter()
                     .find(|compressor| offered.contains(&compressor.algorithm()))
@@ -1053,9 +1052,7 @@ impl ExpectCertificateRequest {
 
         let negotiated_client_type = match self.negotiated_client_type {
             Some(negotiated) => negotiated,
-            None => match self
-                .hs
-                .config
+            None => match config
                 .resolver()
                 .supported_certificate_types()
             {
@@ -1067,7 +1064,7 @@ impl ExpectCertificateRequest {
 
         let client_auth = ClientAuthDetails::resolve(
             negotiated_client_type,
-            self.hs.config.resolver().as_ref(),
+            config.resolver().as_ref(),
             certreq
                 .extensions
                 .authority_names
@@ -1108,7 +1105,11 @@ struct ExpectCompressedCertificate {
 }
 
 impl ExpectCompressedCertificate {
-    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<Next<ClientSide>, Error> {
+    fn handle_input(
+        mut self,
+        Input { message, .. }: Input<'_>,
+        config: &ClientConfig,
+    ) -> Result<Next<ClientSide>, Error> {
         self.hs.transcript.add_message(&message);
         let compressed_cert = require_handshake_msg_move!(
             message,
@@ -1116,9 +1117,7 @@ impl ExpectCompressedCertificate {
             HandshakePayload::CompressedCertificate
         )?;
 
-        let selected_decompressor = self
-            .hs
-            .config
+        let selected_decompressor = config
             .cert_decompressors
             .iter()
             .find(|item| item.algorithm() == compressed_cert.alg);
@@ -1299,13 +1298,11 @@ impl AwaitServerIdentityVerification {
     fn handle_verified(
         self,
         peer_identity: VerifiedIdentity<'static>,
-        _config: &Arc<ClientConfig>,
+        config: &Arc<ClientConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         // 2. Verify their signature on the handshake.
-        let sig_verified = self
-            .hs
-            .config
+        let sig_verified = config
             .verifier()
             .verify_tls13_signature(&SignatureVerificationInput {
                 message: construct_server_verify_message(&self.handshake_hash).as_ref(),
@@ -1338,13 +1335,13 @@ impl HandshakePhase for AwaitServerIdentityVerification {
 impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
     fn presented_identity(
         &self,
-        _config: &ClientConfig,
+        config: &ClientConfig,
     ) -> Result<ServerIdentity<'static, '_>, Error> {
         Ok(ServerIdentity {
             identity: &self.peer_identity,
             server_name: &self.hs.session_key.server_name,
             ocsp_response: &self.ocsp_response,
-            now: self.hs.config.current_time()?,
+            now: config.current_time()?,
         })
     }
 
@@ -1352,8 +1349,7 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
         &self,
         config: &ClientConfig,
     ) -> Result<VerifiedIdentity<'static>, Error> {
-        self.hs
-            .config
+        config
             .verifier()
             .verify_identity(&self.presented_identity(config)?)
     }
@@ -1485,7 +1481,7 @@ impl State<ClientSide> for ExpectFinished {
     fn handle(
         self,
         input: Input<'_>,
-        _config: &Arc<ClientConfig>,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         let mut st = self;
@@ -1555,7 +1551,7 @@ impl State<ClientSide> for ExpectFinished {
                             &credentials,
                             auth_context,
                             compressor,
-                            &st.hs.config,
+                            config,
                         );
                     } else {
                         emit_certificate_tls13(&mut flight, Some(&credentials), auth_context);
@@ -1571,7 +1567,7 @@ impl State<ClientSide> for ExpectFinished {
             .into_pre_finished_client_traffic(
                 hash_after_handshake,
                 flight.transcript.current_hash(),
-                &*st.hs.config.key_log,
+                &*config.key_log,
                 &st.hs.randoms.client,
             );
 
@@ -1579,16 +1575,14 @@ impl State<ClientSide> for ExpectFinished {
         flight.finish(output)?;
 
         // Remember what KX group the server liked for next time.
-        st.hs
-            .config
+        config
             .resumption
             .store
             .set_kx_hint(st.hs.session_key.clone(), st.hs.kx_group);
 
         /* We're now sure this server supports TLS1.3.  But if we run out of TLS1.3 tickets
          * when connecting to it again, we definitely don't want to attempt a TLS1.2 resumption. */
-        st.hs
-            .config
+        config
             .resumption
             .store
             .remove_tls12_session(&st.hs.session_key);
@@ -1642,8 +1636,8 @@ impl State<ClientSide> for ExpectFinished {
         let is_quic = key_schedule_recv.is_quic();
 
         let st = ExpectTraffic {
-            config: st.hs.config.clone(),
-            session_storage: st.hs.config.resumption.store.clone(),
+            config: config.clone(),
+            session_storage: config.resumption.store.clone(),
             session_key: st.hs.session_key,
             session_input: st.session_input,
             key_schedule_recv,
@@ -1662,7 +1656,6 @@ impl State<ClientSide> for ExpectFinished {
 }
 
 struct HandshakeState {
-    config: Arc<ClientConfig>,
     suite: Tls13ProtocolSuite,
     session_key: ClientSessionKey<'static>,
     randoms: ConnectionRandoms,

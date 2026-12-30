@@ -65,7 +65,7 @@ mod server_hello {
             server_hello: &ServerHelloPayload,
             Input { message, .. }: &Input<'_>,
             st: ExpectServerHello,
-            _config: &Arc<ClientConfig>,
+            config: &Arc<ClientConfig>,
             output: &mut dyn Output<'_>,
         ) -> Result<Next<ClientSide>, Error> {
             // Start our handshake hash, and input the server-hello.
@@ -83,10 +83,7 @@ mod server_hello {
             // both the server random and TLS12_DOWNGRADE_SENTINEL are
             // public values and don't require constant time comparison
             let has_downgrade_marker = randoms.server[24..] == tls12::DOWNGRADE_SENTINEL;
-            if st
-                .input
-                .config
-                .supports_version(ProtocolVersion::TLSv1_3, Protocol::Tcp)
+            if config.supports_version(ProtocolVersion::TLSv1_3, Protocol::Tcp)
                 && has_downgrade_marker
             {
                 return Err(PeerMisbehaved::AttemptedDowngradeToTls12WhenTls13IsSupported.into());
@@ -112,11 +109,7 @@ mod server_hello {
                 return Err(PeerMisbehaved::UnsolicitedServerHelloExtension.into());
             }
 
-            let ClientHelloInput {
-                config,
-                session_key,
-                ..
-            } = st.input;
+            let ClientHelloInput { session_key, .. } = st.input;
 
             let resuming_session = st
                 .input
@@ -197,7 +190,6 @@ mod server_hello {
                     let sig_verified = HandshakeSignatureValid::assertion();
 
                     let hs = HandshakeState {
-                        config,
                         suite,
                         session_id: server_hello.session_id,
                         session_key,
@@ -232,7 +224,6 @@ mod server_hello {
             output.output(OutputEvent::HandshakeKind(HandshakeKind::Full));
             Ok(ExpectCertificate {
                 hs: HandshakeState {
-                    config,
                     suite,
                     session_id: server_hello.session_id,
                     session_key,
@@ -613,7 +604,7 @@ impl State<ClientSide> for ExpectServerDoneOrCertReq {
     fn handle(
         mut self,
         input: Input<'_>,
-        _config: &Arc<ClientConfig>,
+        config: &Arc<ClientConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         if matches!(
@@ -631,7 +622,7 @@ impl State<ClientSide> for ExpectServerDoneOrCertReq {
                 must_issue_new_ticket: self.must_issue_new_ticket,
                 negotiated_client_type: self.negotiated_client_type,
             }
-            .handle_input(input)
+            .handle_input(input, config)
         } else {
             self.hs.transcript.abandon_client_auth();
 
@@ -658,7 +649,11 @@ struct ExpectCertificateRequest {
 }
 
 impl ExpectCertificateRequest {
-    fn handle_input(mut self, Input { message, .. }: Input<'_>) -> Result<Next<ClientSide>, Error> {
+    fn handle_input(
+        mut self,
+        Input { message, .. }: Input<'_>,
+        config: &ClientConfig,
+    ) -> Result<Next<ClientSide>, Error> {
         let certreq = require_handshake_msg!(
             message,
             HandshakeType::CertificateRequest,
@@ -687,7 +682,7 @@ impl ExpectCertificateRequest {
         let client_auth = ClientAuthDetails::resolve(
             self.negotiated_client_type
                 .unwrap_or(CertificateType::X509),
-            self.hs.config.resolver().as_ref(),
+            config.resolver().as_ref(),
             Some(&certreq.canames),
             &signature_schemes,
             NO_CONTEXT,
@@ -786,7 +781,7 @@ impl AwaitServerIdentityVerification {
     fn handle_verified(
         mut self,
         peer_identity: VerifiedIdentity<'static>,
-        _config: &Arc<ClientConfig>,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         let suite = self.hs.suite;
@@ -825,8 +820,7 @@ impl AwaitServerIdentityVerification {
                 return Err(PeerMisbehaved::SignedKxWithWrongAlgorithm.into());
             }
 
-            self.hs
-                .config
+            config
                 .verifier()
                 .verify_tls12_signature(&SignatureVerificationInput {
                     message: &message,
@@ -852,16 +846,13 @@ impl AwaitServerIdentityVerification {
             &self.server_kx.kx_params,
         )?;
         let maybe_skxg = match &kx_params {
-            ServerKeyExchangeParams::Ecdh(ecdh) => self
-                .hs
-                .config
+            ServerKeyExchangeParams::Ecdh(ecdh) => config
                 .provider()
                 .find_kx_group(ecdh.curve_params.named_group, ProtocolVersion::TLSv1_2),
             ServerKeyExchangeParams::Dh(dh) => {
                 let ffdhe_group = dh.as_ffdhe_group();
 
-                self.hs
-                    .config
+                config
                     .provider()
                     .kx_groups
                     .iter()
@@ -908,7 +899,7 @@ impl AwaitServerIdentityVerification {
         emit_ccs(output)?;
 
         // 4f. Now commit secrets.
-        self.hs.config.key_log.log(
+        config.key_log.log(
             "CLIENT_RANDOM",
             &secrets.randoms.client,
             secrets.master_secret(),
@@ -958,13 +949,13 @@ impl HandshakePhase for AwaitServerIdentityVerification {
 impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
     fn presented_identity(
         &self,
-        _config: &ClientConfig,
+        config: &ClientConfig,
     ) -> Result<ServerIdentity<'static, '_>, Error> {
         Ok(ServerIdentity {
             identity: &self.peer_identity,
             server_name: &self.hs.session_key.server_name,
             ocsp_response: &self.ocsp_response,
-            now: self.hs.config.current_time()?,
+            now: config.current_time()?,
         })
     }
 
@@ -972,8 +963,7 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
         &self,
         config: &ClientConfig,
     ) -> Result<VerifiedIdentity<'static>, Error> {
-        self.hs
-            .config
+        config
             .verifier()
             .verify_identity(&self.presented_identity(config)?)
     }
@@ -1111,7 +1101,7 @@ pub struct ExpectFinished {
 
 impl ExpectFinished {
     // -- Waiting for their finished --
-    fn save_session(&mut self) {
+    fn save_session(&mut self, config: &ClientConfig) {
         // Save a ticket.  If we got a new ticket, save that.  Otherwise, save the
         // original ticket again.
         let (mut ticket, mut lifetime) = match self.ticket.take() {
@@ -1138,7 +1128,7 @@ impl ExpectFinished {
             Some((resuming_session, _)) => {
                 UnixTime::since_unix_epoch(Duration::from_secs(resuming_session.epoch))
             }
-            None => match self.hs.config.current_time() {
+            None => match config.current_time() {
                 Ok(now) => now,
                 Err(_) => {
                     debug!("Could not get current time");
@@ -1158,8 +1148,7 @@ impl ExpectFinished {
             self.hs.using_ems,
         );
 
-        self.hs
-            .config
+        config
             .resumption
             .store
             .set_tls12_session(self.hs.session_key.clone(), session_value);
@@ -1168,10 +1157,9 @@ impl ExpectFinished {
     // we could not decrypt the encrypted handshake message with session resumption
     // this might mean that the ticket was invalid for some reason, so we remove it
     // from the store to restart a session from scratch
-    fn handle_decrypt_error(&mut self, _config: &ClientConfig) {
+    fn handle_decrypt_error(&mut self, config: &ClientConfig) {
         if self.resuming.is_some() {
-            self.hs
-                .config
+            config
                 .resumption
                 .store
                 .remove_tls12_session(&self.hs.session_key);
@@ -1183,7 +1171,7 @@ impl State<ClientSide> for ExpectFinished {
     fn handle(
         self,
         input: Input<'_>,
-        _config: &Arc<ClientConfig>,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         let mut st = self;
@@ -1216,7 +1204,7 @@ impl State<ClientSide> for ExpectFinished {
             .transcript
             .add_message(&input.message);
 
-        st.save_session();
+        st.save_session(config);
 
         if let Some((_, encrypter)) = st.resuming.take() {
             emit_ccs(output)?;
@@ -1231,9 +1219,7 @@ impl State<ClientSide> for ExpectFinished {
             emit_finished(&st.secrets, &mut st.hs.transcript, output, &proof)?;
         }
 
-        let extracted_secrets = st
-            .hs
-            .config
+        let extracted_secrets = config
             .enable_secret_extraction
             .then(|| st.secrets.extract_secrets(Side::Client));
 
@@ -1254,7 +1240,6 @@ impl State<ClientSide> for ExpectFinished {
 }
 
 struct HandshakeState {
-    config: Arc<ClientConfig>,
     suite: &'static Tls12CipherSuite,
     session_id: SessionId,
     session_key: ClientSessionKey<'static>,

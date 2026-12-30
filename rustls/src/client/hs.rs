@@ -207,7 +207,7 @@ impl ExpectServerHello {
                     .selected_protocol
                     .as_ref()
                     .map(|s| s.as_ref()),
-                self.input.config.alpn_policy,
+                config.alpn_policy,
             )?;
         }
 
@@ -225,7 +225,7 @@ impl ExpectServerHello {
             .offered_cipher_suites
             .contains(&server_hello.cipher_suite)
             .then(|| {
-                <CryptoProvider as Borrow<[&'static T]>>::borrow(self.input.config.provider())
+                <CryptoProvider as Borrow<[&'static T]>>::borrow(config.provider())
                     .iter()
                     .find(|cs| cs.common().suite == server_hello.cipher_suite)
             })
@@ -483,6 +483,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
             self.extra_exts,
             Some(cs),
             self.next.input,
+            config,
             output,
             self.next.ech_state,
             self.next.ech_status,
@@ -526,7 +527,6 @@ impl ExpectServerHelloOrHelloRetryRequest {
 const HRR_COOKIE_MAX_LEN: usize = 1024;
 
 pub(crate) struct ClientHelloInput {
-    pub(super) config: Arc<ClientConfig>,
     pub(super) resuming: Option<Retrieved<ClientSessionValue>>,
     pub(super) random: Random,
     pub(super) sent_tls13_fake_ccs: bool,
@@ -543,13 +543,13 @@ impl ClientHelloInput {
         extra_exts: &ClientExtensionsInput,
         protocol: Protocol,
         output: &mut dyn Output<'_>,
-        config: Arc<ClientConfig>,
+        config: &ClientConfig,
     ) -> Result<Self, Error> {
         let session_key = ClientSessionKey {
             config_hash: config.config_hash(),
             server_name,
         };
-        let mut resuming = ClientSessionValue::retrieve(&session_key, &config, output);
+        let mut resuming = ClientSessionValue::retrieve(&session_key, config, output);
         let session_id = match &mut resuming {
             Some(resuming) => {
                 debug!("Resuming session");
@@ -593,7 +593,6 @@ impl ClientHelloInput {
 
         let random = Random::new(config.provider().secure_random)?;
         Ok(Self {
-            config,
             resuming,
             random,
             sent_tls13_fake_ccs: false,
@@ -608,11 +607,11 @@ impl ClientHelloInput {
     pub(super) fn start_handshake(
         self,
         extra_exts: ClientExtensionsInput,
+        config: &ClientConfig,
         output: &mut dyn Output<'_>,
     ) -> Result<PeerState, Error> {
         let mut transcript_buffer = HandshakeHashBuffer::new();
-        if !self
-            .config
+        if !config
             .resolver()
             .supported_certificate_types()
             .is_empty()
@@ -620,18 +619,15 @@ impl ClientHelloInput {
             transcript_buffer.set_client_auth_enabled();
         }
 
-        let key_shares = if self
-            .config
-            .supports_version(ProtocolVersion::TLSv1_3, self.protocol)
-        {
-            Some(tls13::KeyShares::initial(&self.session_key, &self.config)?)
+        let key_shares = if config.supports_version(ProtocolVersion::TLSv1_3, self.protocol) {
+            Some(tls13::KeyShares::initial(&self.session_key, config)?)
         } else {
             None
         };
 
-        let ech_state = match self.config.ech_mode.as_ref() {
+        let ech_state = match config.ech_mode.as_ref() {
             Some(EchMode::Enable(ech_config)) => {
-                Some(ech_config.state(self.session_key.server_name.clone(), &self.config)?)
+                Some(ech_config.state(self.session_key.server_name.clone(), config)?)
             }
             _ => None,
         };
@@ -643,6 +639,7 @@ impl ClientHelloInput {
             extra_exts,
             None,
             self,
+            config,
             output,
             ech_state,
             EchStatus::default(),
@@ -662,11 +659,11 @@ fn emit_client_hello_for_retry(
     extra_exts: ClientExtensionsInput,
     suite: Option<SupportedCipherSuite>,
     mut input: ClientHelloInput,
+    config: &ClientConfig,
     output: &mut dyn Output<'_>,
     mut ech_state: Option<EchState>,
     mut ech_status: EchStatus,
 ) -> Result<PeerState, Error> {
-    let config = &input.config;
     // Defense in depth: the ECH state should be None if ECH is disabled based on config
     // builder semantics.
     let forbids_tls12 = input.protocol.is_quic() || ech_state.is_some();
