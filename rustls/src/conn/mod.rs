@@ -728,9 +728,7 @@ impl<'q> Output<'_> for SideCommonOutput<'_, 'q> {
         self.common
             .recv
             .may_receive_application_data = true;
-        self.common
-            .send
-            .start_outgoing_traffic();
+        self.common.send.start_traffic();
     }
 
     fn receive(&mut self) -> &mut ReceivePath {

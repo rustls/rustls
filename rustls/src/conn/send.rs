@@ -14,7 +14,6 @@ use crate::tracing::{debug, error};
 pub(crate) struct SendPath {
     encrypt_state: EncryptionState,
     pub(crate) may_send_application_data: bool,
-    may_send_half_rtt_data: bool,
     /// If we signaled end of stream.
     has_sent_close_notify: bool,
     fragmenter: Fragmenter,
@@ -84,11 +83,6 @@ impl SendPath {
     pub(crate) fn set_max_fragment_size(&mut self, new: Option<usize>) -> Result<(), Error> {
         self.fragmenter
             .set_max_fragment_size(new)
-    }
-
-    pub(super) fn start_outgoing_traffic(&mut self) {
-        self.may_send_application_data = true;
-        debug_assert!(matches!(self.encrypt_state, EncryptionState::Encrypting(_)));
     }
 
     pub(super) fn refresh_traffic_keys(&mut self, tls: &mut Vec<u8>) -> Result<(), Error> {
@@ -211,8 +205,8 @@ impl SendOutput for SendPath {
     }
 
     fn start_traffic(&mut self) {
-        self.may_send_half_rtt_data = true;
-        self.start_outgoing_traffic();
+        self.may_send_application_data = true;
+        debug_assert!(matches!(self.encrypt_state, EncryptionState::Encrypting(_)));
     }
 
     /// Send a raw TLS message, fragmenting it if needed.
