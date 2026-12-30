@@ -29,7 +29,7 @@ use rustls_test::{
     make_server_config, make_server_config_with_kx_groups,
     make_server_config_with_mandatory_client_auth, server_name, transfer, transfer_eof,
 };
-use rustls_util::{Stream, StreamOwned, complete_io};
+use rustls_util::{HandshakeError, Stream, StreamOwned, complete_handshake, complete_io};
 
 use super::provider;
 
@@ -914,6 +914,179 @@ fn test_server_stream_read(stream_kind: StreamKind, read_kind: ReadKind) {
 
             test_stream_read(read_kind, stream, data)
         }
+    }
+}
+
+#[test]
+fn complete_handshake_with_nonblocking_io() {
+    for (client_config, server_config, _) in MultiTest::new(provider::DEFAULT_PROVIDER) {
+        let (mut client_io, mut server_io) = (MemoryIo::default(), MemoryIo::default());
+        let (mut client_input, mut server_input) = (VecInput::default(), VecInput::default());
+        let (mut client_output, mut server_output) = (Vec::new(), Vec::new());
+
+        let mut client_handshake = client_config
+            .connect(server_name("localhost"))
+            .start_handshake(&mut client_output)
+            .unwrap();
+        let mut server_handshake = ServerHandshake::start();
+
+        let (mut client, mut server) = loop {
+            let client = complete_handshake(
+                client_handshake,
+                &mut client_io,
+                &mut client_input,
+                &mut client_output,
+            );
+            server_io
+                .incoming
+                .append(&mut client_io.outgoing);
+
+            let server = match complete_handshake(
+                server_handshake,
+                &mut server_io,
+                &mut server_input,
+                &mut server_output,
+            ) {
+                Ok(ServerHandshake::Accepted(accepted)) => {
+                    let ServerHandshake::NeedsInput(handshake) = accepted
+                        .choose_config(server_config.clone(), &mut server_output)
+                        .unwrap()
+                    else {
+                        panic!("unexpected state");
+                    };
+                    complete_handshake(
+                        handshake,
+                        &mut server_io,
+                        &mut server_input,
+                        &mut server_output,
+                    )
+                }
+                result => result,
+            };
+            client_io
+                .incoming
+                .append(&mut server_io.outgoing);
+
+            // One side always completes first. It has nothing left to receive at that point, so
+            // finish the other side using what was already sent.
+            (client_handshake, server_handshake) = match (client, server) {
+                (Ok(client), Ok(ServerHandshake::Complete(server))) => break (client, server),
+                (
+                    Err(HandshakeError::WouldBlock(client)),
+                    Err(HandshakeError::WouldBlock(server)),
+                ) => (*client, *server),
+                (
+                    Err(HandshakeError::WouldBlock(client)),
+                    Ok(ServerHandshake::Complete(server)),
+                ) => {
+                    let client = complete_handshake(
+                        *client,
+                        &mut client_io,
+                        &mut client_input,
+                        &mut client_output,
+                    )
+                    .unwrap();
+                    break (client, server);
+                }
+                (client, server) => panic!("unexpected results {client:?} {server:?}"),
+            };
+        };
+
+        client
+            .write(b"hello".into(), &mut client_output)
+            .unwrap();
+        server_io
+            .incoming
+            .append(&mut client_output);
+        let mut received = [0u8; 5];
+        Stream::new(
+            &mut server_input,
+            &mut Vec::new(),
+            &mut server_output,
+            &mut server,
+            &mut server_io,
+        )
+        .read_exact(&mut received)
+        .unwrap();
+        assert_eq!(&received, b"hello");
+    }
+}
+
+#[test]
+fn complete_handshake_eof() {
+    let mut output = Vec::new();
+    let handshake = Arc::new(make_client_config(
+        KeyType::default(),
+        &provider::DEFAULT_PROVIDER,
+    ))
+    .connect(server_name("localhost"))
+    .start_handshake(&mut output)
+    .unwrap();
+
+    let error = complete_handshake(
+        handshake,
+        &mut FakeStream(b""),
+        &mut VecInput::default(),
+        &mut output,
+    )
+    .unwrap_err();
+    assert_eq!(io::Error::from(error).kind(), io::ErrorKind::UnexpectedEof);
+    assert!(output.is_empty());
+}
+
+#[test]
+fn complete_handshake_sends_alert_on_error() {
+    let mut io = MemoryIo {
+        incoming: encoding::record_framing(
+            ContentType::Handshake,
+            ProtocolVersion::TLSv1_2,
+            encoding::handshake_framing(HandshakeType::ServerHello, vec![]),
+        ),
+        outgoing: Vec::new(),
+    };
+
+    let error = complete_handshake(
+        ServerHandshake::start(),
+        &mut io,
+        &mut VecInput::default(),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    let HandshakeError::Io(error) = error else {
+        panic!("unexpected error {error:?}");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(io.outgoing[0], u8::from(ContentType::Alert));
+}
+
+/// Non-blocking IO that keeps everything in memory.
+#[derive(Default)]
+struct MemoryIo {
+    incoming: Vec<u8>,
+    outgoing: Vec<u8>,
+}
+
+impl Read for MemoryIo {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.incoming.is_empty() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+
+        let len = Ord::min(buf.len(), self.incoming.len());
+        buf[..len].copy_from_slice(&self.incoming[..len]);
+        self.incoming.drain(..len);
+        Ok(len)
+    }
+}
+
+impl Write for MemoryIo {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.outgoing.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
