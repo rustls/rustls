@@ -18,8 +18,8 @@ use crate::check::inappropriate_handshake_message;
 use crate::client::config::AlpnPolicy;
 use crate::common_state::{EarlyDataEvent, Event, Output, OutputEvent, Protocol};
 use crate::conn::{
-    Context, HandshakeMachine, Handshaking, Input, NeedsInput, Next, PeerInputState, Processed,
-    StateMachine, Transport,
+    Context, HandshakeMachine, HandshakePhase, Handshaking, Input, NeedsInput, Next,
+    PeerInputState, Processed, StateMachine, Transport,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload};
 use crate::crypto::kx::KeyExchangeAlgorithm;
@@ -56,33 +56,35 @@ pub(crate) enum PeerState {
 
 impl StateMachine for PeerState {
     type Output = Next<ClientSide>;
+    type Config = Arc<ClientConfig>;
 
     fn handle<'m>(
         self,
         input: Input<'m>,
+        config: &Self::Config,
         output: &mut dyn Output<'m>,
     ) -> Result<ControlFlow<Self::Output, Self>, Error> {
         match self {
-            Self::ServerHello(e) => e.handle(input, output),
-            Self::ServerHelloOrHelloRetryRequest(e) => e.handle(input, output),
+            Self::ServerHello(e) => e.handle(input, config, output),
+            Self::ServerHelloOrHelloRetryRequest(e) => e.handle(input, config, output),
             Self::Tls12(st) => st
                 .suite()
                 .client_handler()
-                .handle(st, input, output),
+                .handle(st, input, config, output),
             Self::Tls13(st) => st
                 .suite()
                 .suite()
                 .client_handler()
-                .handle(st, input, output),
+                .handle(st, input, config, output),
         }
         .map(Next::into_control_flow)
     }
 
-    fn handle_decrypt_error(&mut self) {
+    fn handle_decrypt_error(&mut self, config: &Self::Config) {
         if let Self::Tls12(st) = self {
             st.suite()
                 .client_handler()
-                .handle_decrypt_error(st);
+                .handle_decrypt_error(st, config);
         }
     }
 }
@@ -90,27 +92,39 @@ impl StateMachine for PeerState {
 impl HandshakeMachine<ClientSide> for PeerState {
     fn finish<T: Transport>(
         output: Self::Output,
+        config: Self::Config,
         cx: Context<ClientSide, T>,
     ) -> Processed<ClientSide, T> {
-        output.into_processed(cx)
+        output.into_processed(config, cx)
     }
 
-    fn needs_input<T: Transport>(self, cx: Context<ClientSide, T>) -> NeedsInput<ClientSide, T> {
+    fn needs_input<T: Transport>(
+        self,
+        config: Self::Config,
+        cx: Context<ClientSide, T>,
+    ) -> NeedsInput<ClientSide, T> {
         match self {
             Self::ServerHello(state) => {
-                NeedsInput::Initial(InitialInput::ServerHello(Handshaking { state, cx }))
+                NeedsInput::Initial(InitialInput::ServerHello(Handshaking { state, config, cx }))
             }
             Self::ServerHelloOrHelloRetryRequest(state) => {
                 NeedsInput::Initial(InitialInput::ServerHelloOrHelloRetryRequest(Handshaking {
                     state,
+                    config,
                     cx,
                 }))
             }
-            Self::Tls12(state) => NeedsInput::Tls12(tls12::NeedsInput::new(state, cx)),
-            Self::Tls13(state) => NeedsInput::Tls13(tls13::NeedsInput::new(state, cx)),
+            Self::Tls12(state) => NeedsInput::Tls12(tls12::NeedsInput::new(state, config, cx)),
+            Self::Tls13(state) => NeedsInput::Tls13(tls13::NeedsInput::new(state, config, cx)),
         }
     }
 }
+
+impl HandshakePhase for ExpectServerHello {
+    type Config = Arc<ClientConfig>;
+}
+
+impl Sealed for ExpectServerHello {}
 
 impl PeerInputState<ClientSide> for ExpectServerHello {
     type Machine = PeerState;
@@ -121,6 +135,12 @@ impl From<ExpectServerHello> for PeerState {
         Self::ServerHello(state)
     }
 }
+
+impl HandshakePhase for ExpectServerHelloOrHelloRetryRequest {
+    type Config = Arc<ClientConfig>;
+}
+
+impl Sealed for ExpectServerHelloOrHelloRetryRequest {}
 
 impl PeerInputState<ClientSide> for ExpectServerHelloOrHelloRetryRequest {
     type Machine = PeerState;
@@ -156,6 +176,7 @@ impl ExpectServerHello {
         mut self,
         server_hello: &ServerHelloPayload,
         input: &Input<'_>,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error>
     where
@@ -227,7 +248,7 @@ impl ExpectServerHello {
         // handshake_traffic_secret.
         suite
             .client_handler()
-            .handle_server_hello(suite, server_hello, input, self, output)
+            .handle_server_hello(suite, server_hello, input, self, config, output)
     }
 }
 
@@ -235,6 +256,7 @@ impl ExpectServerHello {
     fn handle(
         self,
         input: Input<'_>,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         let server_hello = require_handshake_msg!(
@@ -248,8 +270,6 @@ impl ExpectServerHello {
         if self.done_retry && server_hello.selected_version != Some(ProtocolVersion::TLSv1_3) {
             return Err(PeerMisbehaved::SelectedDifferentProtocolVersionAfterRetry.into());
         }
-
-        let config = &self.input.config;
 
         // TLS1.3 is selected with the `supported_versions` extension alone;
         // a server doing so sets `legacy_version` to TLS1.2, and without the
@@ -273,7 +293,7 @@ impl ExpectServerHello {
             ProtocolVersion::TLSv1_3
                 if config.supports_version(ProtocolVersion::TLSv1_3, self.input.protocol) =>
             {
-                self.with_version::<Tls13CipherSuite>(server_hello, &input, output)
+                self.with_version::<Tls13CipherSuite>(server_hello, &input, config, output)
             }
             ProtocolVersion::TLSv1_2
                 if config.supports_version(ProtocolVersion::TLSv1_2, self.input.protocol) =>
@@ -288,7 +308,7 @@ impl ExpectServerHello {
                     return Err(PeerMisbehaved::SelectedTls12UsingTls13VersionExtension.into());
                 }
 
-                self.with_version::<Tls12CipherSuite>(server_hello, &input, output)
+                self.with_version::<Tls12CipherSuite>(server_hello, &input, config, output)
             }
             _ => {
                 let reason = match server_version {
@@ -313,6 +333,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
     fn handle_hello_retry_request(
         mut self,
         input: Input<'_>,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         let hrr = require_handshake_msg!(
@@ -327,8 +348,6 @@ impl ExpectServerHelloOrHelloRetryRequest {
         // A retry request is illegal if it asks for retry of a group we
         // already sent a share for, whether or not it also carries a cookie.
         // <https://www.rfc-editor.org/rfc/rfc9846#section-4.3.8>
-        let config = &self.next.input.config;
-
         if let Some(req_group) = hrr.key_share {
             if self
                 .next
@@ -476,17 +495,18 @@ impl ExpectServerHelloOrHelloRetryRequest {
     fn handle<'m>(
         self,
         input: Input<'m>,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'m>,
     ) -> Result<Next<ClientSide>, Error> {
         match input.message.payload {
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::ServerHello(..)),
                 ..
-            } => self.next.handle(input, output),
+            } => self.next.handle(input, config, output),
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::HelloRetryRequest(..)),
                 ..
-            } => self.handle_hello_retry_request(input, output),
+            } => self.handle_hello_retry_request(input, config, output),
             payload => Err(inappropriate_handshake_message(
                 &payload,
                 &[ContentType::Handshake],
@@ -1220,6 +1240,7 @@ pub(crate) trait ClientHandler<T: Suite>: fmt::Debug + Sealed + Send + Sync {
         server_hello: &ServerHelloPayload,
         input: &Input<'_>,
         st: ExpectServerHello,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error>;
 
@@ -1228,6 +1249,7 @@ pub(crate) trait ClientHandler<T: Suite>: fmt::Debug + Sealed + Send + Sync {
         &self,
         state: T::ClientPeerState,
         input: Input<'m>,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'m>,
     ) -> Result<Next<ClientSide>, Error>;
 
@@ -1236,8 +1258,9 @@ pub(crate) trait ClientHandler<T: Suite>: fmt::Debug + Sealed + Send + Sync {
         &self,
         state: T::AwaitServerIdentityVerification,
         verified: VerifiedIdentity<'static>,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error>;
 
-    fn handle_decrypt_error(&self, _state: &mut T::ClientPeerState) {}
+    fn handle_decrypt_error(&self, _state: &mut T::ClientPeerState, _config: &ClientConfig) {}
 }

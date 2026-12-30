@@ -16,8 +16,8 @@ use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{HandshakeKind, Output, OutputEvent, Side};
 use crate::conn::kernel::KernelState;
 use crate::conn::{
-    ConnectionRandoms, Context, DataKind, Encrypter, Handshaking, Input, Next, PeerInput,
-    PeerInputState, Processed, State, TlsInputBuffer, TrafficState, Transport,
+    ConnectionRandoms, Context, DataKind, Encrypter, HandshakePhase, Handshaking, Input, Next,
+    PeerInput, PeerInputState, Processed, State, TlsInputBuffer, TrafficState, Transport,
     VerifySidePeerIdentity, VerifyState, peer_states,
 };
 use crate::crypto::cipher::{EncodableVersion, Payload, RecordDecrypter, RecordEncrypter};
@@ -32,6 +32,7 @@ use crate::msgs::{
     Message, MessagePayload, NewSessionTicketPayload, NewSessionTicketPayloadTls13,
     ServerKeyExchangeParams, SessionId, SizedPayload,
 };
+use crate::sealed::Sealed;
 use crate::suites::{PartiallyExtractedSecrets, Suite};
 use crate::sync::Arc;
 use crate::tls12::{self, ConnectionSecrets, Tls12CipherSuite};
@@ -64,6 +65,7 @@ mod server_hello {
             server_hello: &ServerHelloPayload,
             Input { message, .. }: &Input<'_>,
             st: ExpectServerHello,
+            _config: &Arc<ClientConfig>,
             output: &mut dyn Output<'_>,
         ) -> Result<Next<ClientSide>, Error> {
             // Start our handshake hash, and input the server-hello.
@@ -249,23 +251,25 @@ mod server_hello {
             &self,
             state: PeerState,
             input: Input<'m>,
+            config: &Arc<ClientConfig>,
             output: &mut dyn Output<'m>,
         ) -> Result<Next<ClientSide>, Error> {
-            state.handle(input, output)
+            state.handle(input, config, output)
         }
 
         fn continue_with(
             &self,
             state: AwaitServerIdentityVerification,
             verified: VerifiedIdentity<'static>,
+            config: &Arc<ClientConfig>,
             output: &mut dyn Output<'_>,
         ) -> Result<Next<ClientSide>, Error> {
-            state.handle_verified(verified, output)
+            state.handle_verified(verified, config, output)
         }
 
-        fn handle_decrypt_error(&self, state: &mut PeerState) {
+        fn handle_decrypt_error(&self, state: &mut PeerState, config: &ClientConfig) {
             if let PeerState::Finished(finished) = state {
-                finished.handle_decrypt_error();
+                finished.handle_decrypt_error(config);
             }
         }
     }
@@ -274,7 +278,7 @@ mod server_hello {
 }
 
 peer_states! {
-    Tls12, ClientSide, &'static Tls12CipherSuite;
+    Tls12, ClientSide, ClientConfig, &'static Tls12CipherSuite;
     Ccs(ExpectCcs): hs.suite,
     Certificate(ExpectCertificate): hs.suite,
     CertificateStatusOrServerKx(ExpectCertificateStatusOrServerKx): hs.suite,
@@ -298,6 +302,7 @@ impl State<ClientSide> for ExpectCertificate {
     fn handle(
         mut self,
         Input { message, .. }: Input<'_>,
+        _config: &Arc<ClientConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         self.hs.transcript.add_message(&message);
@@ -342,6 +347,7 @@ impl State<ClientSide> for ExpectCertificateStatusOrServerKx {
     fn handle(
         self,
         input: Input<'_>,
+        _config: &Arc<ClientConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         match input.message.payload {
@@ -469,6 +475,7 @@ impl State<ClientSide> for ExpectServerKx {
     fn handle(
         self,
         input: Input<'_>,
+        _config: &Arc<ClientConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         self.handle_input(input)
@@ -606,6 +613,7 @@ impl State<ClientSide> for ExpectServerDoneOrCertReq {
     fn handle(
         mut self,
         input: Input<'_>,
+        _config: &Arc<ClientConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         if matches!(
@@ -755,6 +763,7 @@ impl State<ClientSide> for ExpectServerDone {
     fn handle(
         self,
         input: Input<'_>,
+        _config: &Arc<ClientConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         self.handle_input(input)
@@ -777,6 +786,7 @@ impl AwaitServerIdentityVerification {
     fn handle_verified(
         mut self,
         peer_identity: VerifiedIdentity<'static>,
+        _config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         let suite = self.hs.suite;
@@ -941,8 +951,15 @@ impl AwaitServerIdentityVerification {
     }
 }
 
+impl HandshakePhase for AwaitServerIdentityVerification {
+    type Config = Arc<ClientConfig>;
+}
+
 impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
-    fn presented_identity(&self) -> Result<ServerIdentity<'static, '_>, Error> {
+    fn presented_identity(
+        &self,
+        _config: &ClientConfig,
+    ) -> Result<ServerIdentity<'static, '_>, Error> {
         Ok(ServerIdentity {
             identity: &self.peer_identity,
             server_name: &self.hs.session_key.server_name,
@@ -951,25 +968,31 @@ impl VerifySidePeerIdentity<ClientSide> for AwaitServerIdentityVerification {
         })
     }
 
-    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error> {
+    fn verify_with_config(
+        &self,
+        config: &ClientConfig,
+    ) -> Result<VerifiedIdentity<'static>, Error> {
         self.hs
             .config
             .verifier()
-            .verify_identity(&self.presented_identity()?)
+            .verify_identity(&self.presented_identity(config)?)
     }
 
     fn continue_with(
         self,
         verified: VerifiedIdentity<'static>,
+        config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         // Dispatch via the handler, to maintain static unreachability of `handle_verified()`.
         self.hs
             .suite
             .client_handler()
-            .continue_with(self, verified, output)
+            .continue_with(self, verified, config, output)
     }
 }
+
+impl Sealed for AwaitServerIdentityVerification {}
 
 impl From<AwaitServerIdentityVerification> for Next<ClientSide> {
     fn from(value: AwaitServerIdentityVerification) -> Self {
@@ -991,6 +1014,7 @@ impl State<ClientSide> for ExpectNewTicket {
     fn handle(
         mut self,
         Input { message, .. }: Input<'_>,
+        _config: &Arc<ClientConfig>,
         _output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         self.hs.transcript.add_message(&message);
@@ -1041,6 +1065,7 @@ impl State<ClientSide> for ExpectCcs {
     fn handle(
         self,
         input: Input<'_>,
+        _config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         match input.message.payload {
@@ -1143,7 +1168,7 @@ impl ExpectFinished {
     // we could not decrypt the encrypted handshake message with session resumption
     // this might mean that the ticket was invalid for some reason, so we remove it
     // from the store to restart a session from scratch
-    fn handle_decrypt_error(&mut self) {
+    fn handle_decrypt_error(&mut self, _config: &ClientConfig) {
         if self.resuming.is_some() {
             self.hs
                 .config
@@ -1158,6 +1183,7 @@ impl State<ClientSide> for ExpectFinished {
     fn handle(
         self,
         input: Input<'_>,
+        _config: &Arc<ClientConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ClientSide>, Error> {
         let mut st = self;

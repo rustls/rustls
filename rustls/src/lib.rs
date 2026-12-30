@@ -384,9 +384,9 @@ pub mod internal {
 pub use crate::builder::{ConfigBuilder, ConfigSide, WantsVerifier};
 pub use crate::common_state::{ConnectionOutputs, HandshakeKind, Protocol};
 pub use crate::conn::{
-    CompletedHandshake, Connection, Handshaking, IoState, KeyingMaterialExporter, MessageHandler,
-    NeedsInput, SideData, SliceInput, Tcp, TlsInputBuffer, Transport, VecInput, VerifyPeerIdentity,
-    kernel,
+    CompletedHandshake, Connection, HandshakePhase, Handshaking, IoState, KeyingMaterialExporter,
+    MessageHandler, NeedsInput, SideData, SliceInput, Tcp, TlsInputBuffer, Transport, VecInput,
+    VerifyPeerIdentity, kernel,
 };
 /// Types related to "split" mode.
 ///

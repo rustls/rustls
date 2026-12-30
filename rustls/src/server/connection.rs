@@ -24,6 +24,7 @@ impl<T: Transport> Handshaking<ReadClientHello, ServerSide, T> {
     pub(crate) fn for_acceptor(transport: T) -> Self {
         Self {
             state: ReadClientHello::new(transport.protocol()),
+            config: (),
             cx: Context::new(
                 ServerSide::default(),
                 Side::Server,
@@ -122,16 +123,20 @@ impl<T: Transport> Handshaking<ChooseConfig, ServerSide, T> {
         exts: ServerExtensionsInput,
         tls: &mut Vec<u8>,
     ) -> Result<Processed<ServerSide, T>, Error> {
-        let Handshaking { state, mut cx } = self;
+        let Handshaking {
+            state,
+            config: (),
+            mut cx,
+        } = self;
         cx.outputs.fips = config.fips();
         let result = match cx
             .send
             .set_max_fragment_size(config.max_fragment_size)
         {
-            Ok(()) => state.use_config(config, exts, &mut cx.output(tls)),
+            Ok(()) => state.use_config(&config, exts, &mut cx.output(tls)),
             Err(err) => Err(err),
         };
-        cx.advance(result, tls)
+        cx.advance(result, config, tls)
     }
 }
 
@@ -283,6 +288,7 @@ impl SideOutput for ServerSide {
 
 impl crate::conn::private::Side for ServerSide {
     type PeerState = PeerState;
+    type Config = ServerConfig;
 }
 
 impl fmt::Debug for ServerSide {

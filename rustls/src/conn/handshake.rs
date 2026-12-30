@@ -25,14 +25,17 @@ use crate::crypto::VerifiedIdentity;
 use crate::error::Error;
 use crate::msgs::Delocator;
 use crate::quic::{Quic, QuicEvent, QuicOutput};
+use crate::sealed::Sealed;
 use crate::server::ChooseConfig;
+use crate::sync::Arc;
 
 /// A handshake that is in state `St`.
 ///
 /// What can be done to progress the handshake depends on the state. The states themselves are
 /// opaque, and can be used to refer to a handshake that needs specific input.
-pub struct Handshaking<St, Side: SideData, T: Transport> {
+pub struct Handshaking<St: HandshakePhase, Side: SideData, T: Transport> {
     pub(crate) state: St,
+    pub(crate) config: St::Config,
     pub(crate) cx: Context<Side, T>,
 }
 
@@ -68,7 +71,9 @@ impl<St: PeerInputState<Side>, Side: SideData> Handshaking<St, Side, Tcp> {
 impl<St: VerifySidePeerIdentity<Side>, Side: SideData> Handshaking<St, Side, Tcp> {
     /// Progress the handshake by calling the pre-configured certificate verification trait.
     pub fn with_config(self, tls: &mut Vec<u8>) -> Result<Side::Handshake, Error> {
-        let result = self.state.verify_with_config();
+        let result = self
+            .state
+            .verify_with_config(&self.config);
         self.continue_with(result, tls)
     }
 
@@ -94,7 +99,9 @@ impl<St: VerifySidePeerIdentity<Side>, Side: SideData> Handshaking<St, Side, Tcp
 impl<St: VerifySidePeerIdentity<Side>, Side: SideData> Handshaking<St, Side, Quic> {
     /// Progress the handshake by calling the pre-configured certificate verification trait.
     pub fn with_config(self, output: &mut Vec<QuicEvent>) -> Result<Side::QuicHandshake, Error> {
-        let result = self.state.verify_with_config();
+        let result = self
+            .state
+            .verify_with_config(&self.config);
         self.continue_with(result, output)
     }
 
@@ -120,7 +127,8 @@ impl<St: VerifySidePeerIdentity<Side>, Side: SideData> Handshaking<St, Side, Qui
 impl<St: VerifySidePeerIdentity<Side>, Side: SideData, T: Transport> Handshaking<St, Side, T> {
     /// Inspect the identity that the peer has provided.
     pub fn presented_identity(&self) -> Result<Side::PeerIdentity<'_>, Error> {
-        self.state.presented_identity()
+        self.state
+            .presented_identity(&self.config)
     }
 
     fn partial_continue_with(
@@ -128,14 +136,18 @@ impl<St: VerifySidePeerIdentity<Side>, Side: SideData, T: Transport> Handshaking
         verification_result: Result<VerifiedIdentity<'static>, Error>,
         tls: &mut Vec<u8>,
     ) -> Result<Processed<Side, T>, Error> {
-        let Handshaking { state, mut cx } = self;
+        let Handshaking {
+            state,
+            config,
+            mut cx,
+        } = self;
         let result = verification_result
-            .and_then(|verified| state.continue_with(verified, &mut cx.output(tls)));
-        cx.advance(result, tls)
+            .and_then(|verified| state.continue_with(verified, &config, &mut cx.output(tls)));
+        cx.advance(result, config, tls)
     }
 }
 
-impl<St, Side: SideData, T: Transport> Handshaking<St, Side, T> {
+impl<St: HandshakePhase, Side: SideData, T: Transport> Handshaking<St, Side, T> {
     /// Returns data learned during the connection, specific to this side.
     pub fn side(&self) -> &Side {
         &self.cx.side
@@ -150,13 +162,18 @@ impl<St: PeerInputState<Side>, Side: SideData, T: Transport> PeerInput<Side, T>
         input: &mut dyn TlsInputBuffer,
         tls: &mut Vec<u8>,
     ) -> Result<Processed<Side, T>, Error> {
-        let Self { state, mut cx } = self;
+        let Self {
+            state,
+            config,
+            mut cx,
+        } = self;
         let mut state = Ok(St::Machine::from(state));
         let mut iter = MessageIter {
             input,
             tls,
             recv: &mut cx.recv,
             state: &mut state,
+            config: &config,
             output: JoinOutput {
                 outputs: Some(&mut cx.outputs),
                 quic: cx.transport.quic(),
@@ -184,12 +201,12 @@ impl<St: PeerInputState<Side>, Side: SideData, T: Transport> PeerInput<Side, T>
         input.discard(cx.recv.deframer.take_discard());
 
         Ok(match result? {
-            Some(ControlFlow::Break(output)) => St::Machine::finish(output, cx),
+            Some(ControlFlow::Break(output)) => St::Machine::finish(output, config, cx),
             Some(ControlFlow::Continue(data)) => Processed::EarlyData {
-                next: state?.needs_input(cx),
+                next: state?.needs_input(config, cx),
                 data,
             },
-            None => Processed::NeedsInput(state?.needs_input(cx)),
+            None => Processed::NeedsInput(state?.needs_input(config, cx)),
         })
     }
 
@@ -202,7 +219,7 @@ impl<St: PeerInputState<Side>, Side: SideData, T: Transport> PeerInput<Side, T>
     }
 }
 
-impl<St, Side: SideData, T: Transport> Deref for Handshaking<St, Side, T> {
+impl<St: HandshakePhase, Side: SideData, T: Transport> Deref for Handshaking<St, Side, T> {
     type Target = ConnectionOutputs;
 
     fn deref(&self) -> &Self::Target {
@@ -210,7 +227,7 @@ impl<St, Side: SideData, T: Transport> Deref for Handshaking<St, Side, T> {
     }
 }
 
-impl<St, Side: SideData, T: Transport> fmt::Debug for Handshaking<St, Side, T> {
+impl<St: HandshakePhase, Side: SideData, T: Transport> fmt::Debug for Handshaking<St, Side, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Handshaking")
             .finish_non_exhaustive()
@@ -332,9 +349,17 @@ pub(crate) trait PeerInput<Side: SideData, T: Transport> {
 }
 
 /// A handshake state that needs input from the peer.
-pub(crate) trait PeerInputState<Side: SideData>: Sized {
+pub(crate) trait PeerInputState<Side: SideData>: HandshakePhase {
     /// What handles the input, for this state and any states following it.
-    type Machine: HandshakeMachine<Side> + From<Self>;
+    type Machine: HandshakeMachine<Side, Config = Self::Config> + From<Self>;
+}
+
+/// A state that a [`Handshaking`] handshake can be in, and the phase of the handshake it belongs to.
+pub trait HandshakePhase: Sealed + Sized {
+    /// The configuration that is available in this state.
+    ///
+    /// Servers do not have any configuration until they have received a `ClientHello`.
+    type Config;
 }
 
 /// Defines the handshake states of one protocol version that need input from the peer.
@@ -342,7 +367,7 @@ pub(crate) trait PeerInputState<Side: SideData>: Sized {
 /// For each state, this takes the path to the field that has the negotiated cipher suite.
 macro_rules! peer_states {
     (
-        $version:ident, $side:ty, $suite:ty;
+        $version:ident, $side:ty, $config:ty, $suite:ty;
         $($variant:ident($state:ty): $($path:ident).+,)+
     ) => {
         /// A handshake that needs input from the peer, for each state it can be in.
@@ -355,9 +380,9 @@ macro_rules! peer_states {
         }
 
         impl<T: Transport> NeedsInput<T> {
-            pub(super) fn new(state: PeerState, cx: Context<$side, T>) -> Self {
+            pub(super) fn new(state: PeerState, config: Arc<$config>, cx: Context<$side, T>) -> Self {
                 match state {
-                    $(PeerState::$variant(state) => Self::$variant(Handshaking { state, cx }),)+
+                    $(PeerState::$variant(state) => Self::$variant(Handshaking { state, config, cx }),)+
                 }
             }
         }
@@ -406,10 +431,11 @@ macro_rules! peer_states {
             fn handle<'m>(
                 self,
                 input: Input<'m>,
+                config: &Arc<$config>,
                 output: &mut dyn Output<'m>,
             ) -> Result<Next<$side>, Error> {
                 match self {
-                    $(Self::$variant(state) => state.handle(input, output),)+
+                    $(Self::$variant(state) => state.handle(input, config, output),)+
                 }
             }
 
@@ -426,6 +452,12 @@ macro_rules! peer_states {
                     Self::Peer(state.into())
                 }
             }
+
+            impl HandshakePhase for $state {
+                type Config = Arc<$config>;
+            }
+
+            impl Sealed for $state {}
 
             impl PeerInputState<$side> for $state {
                 type Machine = super::hs::PeerState;
@@ -471,10 +503,11 @@ impl<Side: SideData, T: Transport> Context<Side, T> {
     pub(crate) fn advance(
         mut self,
         next: Result<Next<Side>, Error>,
+        config: Arc<Side::Config>,
         tls: &mut Vec<u8>,
     ) -> Result<Processed<Side, T>, Error> {
         match next {
-            Ok(next) => Ok(Side::PeerState::finish(next, self)),
+            Ok(next) => Ok(Side::PeerState::finish(next, config, self)),
             Err(err) => {
                 maybe_send_fatal_alert(&mut self.send, &err, tls)?;
                 Err(err)
@@ -645,10 +678,14 @@ impl<Side: SideData> VerifyPeerIdentity<Side, Quic> {
 }
 
 impl<Side: SideData, T: Transport> VerifyPeerIdentity<Side, T> {
-    pub(super) fn new(state: VerifyState<Side>, cx: Context<Side, T>) -> Self {
+    pub(super) fn new(
+        state: VerifyState<Side>,
+        config: Arc<Side::Config>,
+        cx: Context<Side, T>,
+    ) -> Self {
         match state {
-            VerifyState::Tls12(state) => Self::Tls12(Handshaking { state, cx }),
-            VerifyState::Tls13(state) => Self::Tls13(Handshaking { state, cx }),
+            VerifyState::Tls12(state) => Self::Tls12(Handshaking { state, config, cx }),
+            VerifyState::Tls13(state) => Self::Tls13(Handshaking { state, config, cx }),
         }
     }
 

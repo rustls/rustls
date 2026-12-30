@@ -16,6 +16,7 @@ use crate::kernel::KernelState;
 use crate::msgs::{Delocator, Message, Random};
 use crate::quic::{Quic, QuicOutput};
 use crate::suites::{ExtractedSecrets, PartiallyExtractedSecrets, SupportedCipherSuite};
+use crate::sync::Arc;
 use crate::tls13::key_schedule::KeyScheduleTrafficSend;
 
 // pub so that it can be re-exported from the crate root
@@ -23,7 +24,7 @@ pub mod kernel;
 
 mod handshake;
 pub use handshake::{
-    CompletedHandshake, Handshaking, NeedsInput, Tcp, Transport, VerifyPeerIdentity,
+    CompletedHandshake, HandshakePhase, Handshaking, NeedsInput, Tcp, Transport, VerifyPeerIdentity,
 };
 pub(crate) use handshake::{
     Context, PeerInput, PeerInputState, Processed, VerifyState, peer_states, sealed,
@@ -77,6 +78,7 @@ impl<Side: SideData, T: Transport> Connection<Side, T> {
             tls,
             recv: &mut self.recv,
             state: &mut self.state,
+            config: &(),
             output: JoinOutput {
                 outputs: None,
                 quic: self.transport.quic(),
@@ -331,8 +333,12 @@ impl fmt::Debug for MessageHandler<'_, '_> {
 /// that version.
 pub(crate) trait State<Side: SideData> {
     /// Progress using `input` and emitting data to `output`.
-    fn handle<'m>(self, input: Input<'m>, output: &mut dyn Output<'m>)
-    -> Result<Next<Side>, Error>;
+    fn handle<'m>(
+        self,
+        input: Input<'m>,
+        config: &Arc<Side::Config>,
+        output: &mut dyn Output<'m>,
+    ) -> Result<Next<Side>, Error>;
 }
 
 /// Dynamically-dispatched state for a completed handshake, to maintain static unreachability of
@@ -352,12 +358,16 @@ pub(crate) trait TrafficState: Send + Sync {
 }
 
 /// A handshake state that needs the peer's identity to be verified.
-pub(crate) trait VerifySidePeerIdentity<Side: SideData> {
-    fn presented_identity(&self) -> Result<Side::PeerIdentity<'_>, Error>;
-    fn verify_with_config(&self) -> Result<VerifiedIdentity<'static>, Error>;
+pub(crate) trait VerifySidePeerIdentity<Side: SideData>:
+    HandshakePhase<Config = Arc<Side::Config>>
+{
+    fn presented_identity(&self, config: &Side::Config) -> Result<Side::PeerIdentity<'_>, Error>;
+    fn verify_with_config(&self, config: &Side::Config)
+    -> Result<VerifiedIdentity<'static>, Error>;
     fn continue_with(
         self,
         verified: VerifiedIdentity<'static>,
+        config: &Arc<Side::Config>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<Side>, Error>;
 }
@@ -549,9 +559,11 @@ pub(crate) mod private {
 
     pub(crate) trait Side: fmt::Debug + Sized {
         /// Handshake states that need input from the peer.
-        type PeerState: HandshakeMachine<Self, Output = Next<Self>>
+        type PeerState: HandshakeMachine<Self, Config = Arc<Self::Config>, Output = Next<Self>>
         where
             Self: SideData;
+        /// The configuration for this side.
+        type Config;
     }
 
     pub(crate) trait SideOutput {
@@ -580,12 +592,16 @@ impl<Side: SideData> Next<Side> {
         }
     }
 
-    pub(crate) fn into_processed<T: Transport>(self, cx: Context<Side, T>) -> Processed<Side, T> {
+    pub(crate) fn into_processed<T: Transport>(
+        self,
+        config: Arc<Side::Config>,
+        cx: Context<Side, T>,
+    ) -> Processed<Side, T> {
         match self {
-            Self::Peer(state) => Processed::NeedsInput(state.needs_input(cx)),
+            Self::Peer(state) => Processed::NeedsInput(state.needs_input(config, cx)),
             Self::Traffic(state) => Processed::Complete(cx.complete(state)),
             Self::Verify(state) => {
-                Processed::VerifyPeerIdentity(VerifyPeerIdentity::new(state, cx))
+                Processed::VerifyPeerIdentity(VerifyPeerIdentity::new(state, config, cx))
             }
         }
     }
@@ -594,10 +610,18 @@ impl<Side: SideData> Next<Side> {
 /// States of a handshake that progress by processing messages from the peer.
 pub(crate) trait HandshakeMachine<Side: SideData>: StateMachine {
     /// Yields what the application needs to continue from `output`.
-    fn finish<T: Transport>(output: Self::Output, cx: Context<Side, T>) -> Processed<Side, T>;
+    fn finish<T: Transport>(
+        output: Self::Output,
+        config: Self::Config,
+        cx: Context<Side, T>,
+    ) -> Processed<Side, T>;
 
     /// Yields what the application needs to provide more input.
-    fn needs_input<T: Transport>(self, cx: Context<Side, T>) -> NeedsInput<Side, T>;
+    fn needs_input<T: Transport>(
+        self,
+        config: Self::Config,
+        cx: Context<Side, T>,
+    ) -> NeedsInput<Side, T>;
 }
 
 /// States that progress by processing messages from the peer.
@@ -605,22 +629,28 @@ pub(crate) trait StateMachine: Sized {
     /// What this yields once it no longer needs messages from the peer.
     type Output;
 
+    /// What is needed to process messages, in addition to the state itself.
+    type Config;
+
     /// Advance the state machine using `input` and emitting data to `output`.
     fn handle<'m>(
         self,
         input: Input<'m>,
+        config: &Self::Config,
         output: &mut dyn Output<'m>,
     ) -> Result<ControlFlow<Self::Output, Self>, Error>;
 
-    fn handle_decrypt_error(&mut self) {}
+    fn handle_decrypt_error(&mut self, _config: &Self::Config) {}
 }
 
 impl StateMachine for Box<dyn TrafficState> {
     type Output = Infallible;
+    type Config = ();
 
     fn handle<'m>(
         self,
         input: Input<'m>,
+        _config: &Self::Config,
         output: &mut dyn Output<'m>,
     ) -> Result<ControlFlow<Self::Output, Self>, Error> {
         TrafficState::handle(self, input, output).map(ControlFlow::Continue)

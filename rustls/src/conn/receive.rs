@@ -22,11 +22,12 @@ use crate::msgs::{
 use crate::quic::QuicOutput;
 use crate::tracing::{trace, warn};
 
-pub(crate) struct MessageIter<'a, 'm, St, Send: SendOutput + 'a> {
+pub(crate) struct MessageIter<'a, 'm, St: StateMachine, Send: SendOutput + 'a> {
     pub(super) input: &'m mut dyn TlsInputBuffer,
     pub(super) tls: &'a mut Vec<u8>,
     pub(super) recv: &'a mut ReceivePath,
     pub(super) state: &'a mut Result<St, Error>,
+    pub(super) config: &'a St::Config,
     pub(super) output: JoinOutput<'a, Send>,
 }
 
@@ -63,7 +64,7 @@ impl<St: StateMachine, Send: SendOutput> MessageIter<'_, '_, St, Send> {
                 Err(e) => {
                     let _ = maybe_send_fatal_alert(output.other.send, &e, output.tls);
                     if let Error::DecryptError = e {
-                        st.handle_decrypt_error();
+                        st.handle_decrypt_error(self.config);
                     }
                     *self.state = Err(e.clone());
                     return Some(Err(e));
@@ -106,7 +107,7 @@ impl<St: StateMachine, Send: SendOutput> MessageIter<'_, '_, St, Send> {
                     .recv
                     .receive_record(record, hs_aligned, output.tls, output.other.send)
                 {
-                    Ok(Some(input)) => st.handle(input, &mut output),
+                    Ok(Some(input)) => st.handle(input, self.config, &mut output),
                     Ok(None) => Ok(ControlFlow::Continue(st)),
                     Err(e) => Err(e),
                 };

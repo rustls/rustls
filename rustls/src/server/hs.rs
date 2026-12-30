@@ -12,8 +12,8 @@ use super::{AlpnPolicy, ClientHello, ServerConfig, tls12, tls13};
 use crate::SupportedCipherSuite;
 use crate::common_state::{Event, Output, OutputEvent, Protocol};
 use crate::conn::{
-    ConnectionRandoms, Context, HandshakeMachine, Handshaking, Input, NeedsInput, Next,
-    PeerInputState, Processed, StateMachine, Transport,
+    ConnectionRandoms, Context, HandshakeMachine, HandshakePhase, Handshaking, Input, NeedsInput,
+    Next, PeerInputState, Processed, StateMachine, Transport,
 };
 use crate::crypto::cipher::Payload;
 use crate::crypto::kx::{KeyExchangeAlgorithm, NamedGroup, SupportedKxGroup};
@@ -44,21 +44,23 @@ pub(crate) enum PeerState {
 
 impl StateMachine for PeerState {
     type Output = Next<ServerSide>;
+    type Config = Arc<ServerConfig>;
 
     fn handle<'m>(
         self,
         input: Input<'m>,
+        config: &Self::Config,
         output: &mut dyn Output<'m>,
     ) -> Result<ControlFlow<Self::Output, Self>, Error> {
         match self {
             Self::Tls12(st) => st
                 .suite()
                 .server_handler()
-                .handle(st, input, output),
+                .handle(st, input, config, output),
             Self::Tls13(st) => st
                 .suite()
                 .server_handler()
-                .handle(st, input, output),
+                .handle(st, input, config, output),
         }
         .map(Next::into_control_flow)
     }
@@ -67,15 +69,20 @@ impl StateMachine for PeerState {
 impl HandshakeMachine<ServerSide> for PeerState {
     fn finish<T: Transport>(
         output: Self::Output,
+        config: Self::Config,
         cx: Context<ServerSide, T>,
     ) -> Processed<ServerSide, T> {
-        output.into_processed(cx)
+        output.into_processed(config, cx)
     }
 
-    fn needs_input<T: Transport>(self, cx: Context<ServerSide, T>) -> NeedsInput<ServerSide, T> {
+    fn needs_input<T: Transport>(
+        self,
+        config: Self::Config,
+        cx: Context<ServerSide, T>,
+    ) -> NeedsInput<ServerSide, T> {
         match self {
-            Self::Tls12(state) => NeedsInput::Tls12(tls12::NeedsInput::new(state, cx)),
-            Self::Tls13(state) => NeedsInput::Tls13(tls13::NeedsInput::new(state, cx)),
+            Self::Tls12(state) => NeedsInput::Tls12(tls12::NeedsInput::new(state, config, cx)),
+            Self::Tls13(state) => NeedsInput::Tls13(tls13::NeedsInput::new(state, config, cx)),
         }
     }
 }
@@ -402,16 +409,24 @@ impl ReadClientHello {
     }
 }
 
+impl HandshakePhase for ReadClientHello {
+    type Config = ();
+}
+
+impl Sealed for ReadClientHello {}
+
 impl PeerInputState<ServerSide> for ReadClientHello {
     type Machine = Self;
 }
 
 impl StateMachine for ReadClientHello {
     type Output = ChooseConfig;
+    type Config = ();
 
     fn handle<'m>(
         self,
         input: Input<'m>,
+        _config: &Self::Config,
         _output: &mut dyn Output<'m>,
     ) -> Result<ControlFlow<Self::Output, Self>, Error> {
         ClientHelloInput::from_input(&input)?;
@@ -429,13 +444,22 @@ impl StateMachine for ReadClientHello {
 impl HandshakeMachine<ServerSide> for ReadClientHello {
     fn finish<T: Transport>(
         state: Self::Output,
+        config: Self::Config,
         cx: Context<ServerSide, T>,
     ) -> Processed<ServerSide, T> {
-        Processed::ChooseConfig(Handshaking { state, cx })
+        Processed::ChooseConfig(Handshaking { state, config, cx })
     }
 
-    fn needs_input<T: Transport>(self, cx: Context<ServerSide, T>) -> NeedsInput<ServerSide, T> {
-        NeedsInput::Initial(Handshaking { state: self, cx })
+    fn needs_input<T: Transport>(
+        self,
+        config: Self::Config,
+        cx: Context<ServerSide, T>,
+    ) -> NeedsInput<ServerSide, T> {
+        NeedsInput::Initial(Handshaking {
+            state: self,
+            config,
+            cx,
+        })
     }
 }
 
@@ -451,12 +475,21 @@ pub struct ChooseConfig {
 impl ChooseConfig {
     pub(crate) fn use_config(
         self,
-        config: Arc<ServerConfig>,
+        config: &Arc<ServerConfig>,
         extra_exts: ServerExtensionsInput,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
-        ExpectClientHello::new(config, extra_exts, self.resumption_data, self.protocol)
-            .with_input(ClientHelloInput::from_input(&self.client_hello)?, output)
+        ExpectClientHello::new(
+            config.clone(),
+            extra_exts,
+            self.resumption_data,
+            self.protocol,
+        )
+        .with_input(
+            ClientHelloInput::from_input(&self.client_hello)?,
+            config,
+            output,
+        )
     }
 
     pub(crate) fn client_hello(&self) -> ClientHello<'_> {
@@ -481,6 +514,12 @@ impl ChooseConfig {
         self.resumption_data = resumption_data.to_vec();
     }
 }
+
+impl HandshakePhase for ChooseConfig {
+    type Config = ();
+}
+
+impl Sealed for ChooseConfig {}
 
 pub(crate) struct ExpectClientHello {
     pub(super) config: Arc<ServerConfig>,
@@ -522,6 +561,7 @@ impl ExpectClientHello {
     pub(super) fn with_input(
         self,
         input: ClientHelloInput<'_>,
+        config: &Arc<ServerConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error> {
         let tls13_enabled = self
@@ -534,13 +574,13 @@ impl ExpectClientHello {
         // Are we doing TLS1.3?
         if let Some(versions) = &input.client_hello.supported_versions {
             if versions.tls13 && tls13_enabled {
-                self.with_version::<Tls13CipherSuite>(input, output)
+                self.with_version::<Tls13CipherSuite>(input, config, output)
             } else if !versions.tls12 || !tls12_enabled {
                 Err(PeerIncompatible::Tls12NotOfferedOrEnabled.into())
             } else if self.protocol.is_quic() {
                 Err(PeerIncompatible::Tls13RequiredForQuic.into())
             } else {
-                self.with_version::<Tls12CipherSuite>(input, output)
+                self.with_version::<Tls12CipherSuite>(input, config, output)
             }
         } else if u16::from(input.client_hello.client_version) < u16::from(ProtocolVersion::TLSv1_2)
         {
@@ -550,13 +590,14 @@ impl ExpectClientHello {
         } else if !tls12_enabled && tls13_enabled {
             Err(PeerIncompatible::SupportedVersionsExtensionRequired.into())
         } else {
-            self.with_version::<Tls12CipherSuite>(input, output)
+            self.with_version::<Tls12CipherSuite>(input, config, output)
         }
     }
 
     fn with_version<T: Suite + 'static>(
         mut self,
         input: ClientHelloInput<'_>,
+        config: &Arc<ServerConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error>
     where
@@ -622,7 +663,7 @@ impl ExpectClientHello {
 
         suite
             .server_handler()
-            .handle_client_hello(suite, skxg, credentials, input, self, output)
+            .handle_client_hello(suite, skxg, credentials, input, self, config, output)
     }
 
     fn choose_suite_and_kx_group<T: Suite + 'static>(
@@ -769,6 +810,7 @@ pub(crate) trait ServerHandler<T: Suite>: fmt::Debug + Sealed + Send + Sync {
         credentials: SelectedCredential,
         input: ClientHelloInput<'_>,
         st: ExpectClientHello,
+        config: &Arc<ServerConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error>;
 
@@ -777,6 +819,7 @@ pub(crate) trait ServerHandler<T: Suite>: fmt::Debug + Sealed + Send + Sync {
         &self,
         state: T::ServerPeerState,
         input: Input<'m>,
+        config: &Arc<ServerConfig>,
         output: &mut dyn Output<'m>,
     ) -> Result<Next<ServerSide>, Error>;
 
@@ -785,6 +828,7 @@ pub(crate) trait ServerHandler<T: Suite>: fmt::Debug + Sealed + Send + Sync {
         &self,
         state: T::AwaitClientIdentityVerification,
         verified: VerifiedIdentity<'static>,
+        config: &Arc<ServerConfig>,
         output: &mut dyn Output<'_>,
     ) -> Result<Next<ServerSide>, Error>;
 }

@@ -271,6 +271,7 @@ impl<Side: SideData> ReceiveTraffic<Side> {
             tls: &mut tls_unused,
             recv: &mut recv,
             state: &mut state,
+            config: &(),
             output,
         };
         let received_plain = match iter.next() {
