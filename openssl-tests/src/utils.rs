@@ -1,4 +1,33 @@
-use std::sync::LazyLock;
+use std::net::TcpStream;
+use std::sync::{Arc, LazyLock};
+
+use rustls::server::ServerHandshake;
+use rustls::{Connection, ServerConfig, ServerSide, Tcp, VecInput};
+use rustls_util::complete_handshake;
+
+/// Completes a server handshake over `stream` using `config`.
+pub(crate) fn accept(
+    config: Arc<ServerConfig>,
+    stream: &mut TcpStream,
+    input: &mut VecInput,
+    output: &mut Vec<u8>,
+) -> Connection<ServerSide, Tcp> {
+    let mut handshake = ServerHandshake::start();
+    loop {
+        let mut next = complete_handshake(handshake, stream, input, output).unwrap();
+        if let ServerHandshake::Accepted(accepted) = next {
+            next = accepted
+                .choose_config(config.clone(), output)
+                .unwrap();
+        }
+
+        handshake = match next {
+            ServerHandshake::NeedsInput(handshake) => handshake,
+            ServerHandshake::Complete(conn) => return conn,
+            state => panic!("unexpected handshake state {state:?}"),
+        };
+    }
+}
 
 pub(crate) fn verify_openssl3_available() {
     static VERIFIED: LazyLock<()> = LazyLock::new(verify_openssl3_available_internal);

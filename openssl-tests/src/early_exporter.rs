@@ -7,9 +7,10 @@ use openssl::ssl::{SslConnector, SslMethod, SslSession, SslStream};
 use rustls::crypto::Identity;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::ServerHandshake;
 use rustls::{ServerConfig, VecInput};
 use rustls_aws_lc_rs as provider;
-use rustls_util::complete_io;
+use rustls_util::{complete_handshake, complete_io};
 
 use crate::utils::verify_openssl3_available;
 
@@ -36,46 +37,57 @@ fn test_early_exporter() {
 
         let mut received_plaintext = Vec::new();
         for _ in 0..ITERS {
-            let mut server = rustls::Connection::new(config.clone()).unwrap();
             let (mut tcp_stream, _addr) = listener.accept().unwrap();
             let mut input = VecInput::default();
             let mut output = Vec::new();
 
             // drive the handshake, collecting early data as it arrives
             let mut early_data = Vec::new();
-            while server.is_handshaking() {
-                if !output.is_empty() {
-                    tcp_stream.write_all(&output).unwrap();
-                    tcp_stream.flush().unwrap();
-                    output.clear();
+            let mut secret = None;
+            let mut handshake = ServerHandshake::start();
+            let mut server = loop {
+                let mut next =
+                    complete_handshake(handshake, &mut tcp_stream, &mut input, &mut output)
+                        .unwrap();
+                if let ServerHandshake::Accepted(accepted) = next {
+                    next = accepted
+                        .choose_config(config.clone(), &mut output)
+                        .unwrap();
                 }
 
-                input.read(&mut tcp_stream).unwrap();
-                let mut handler = server.read_tls(&mut input, &mut output);
-                while let Some(result) = handler.next_early_data() {
-                    early_data.extend_from_slice(result.unwrap().bytes());
+                handshake = match next {
+                    ServerHandshake::NeedsInput(handshake) => handshake,
+                    ServerHandshake::EarlyData(mut received) => {
+                        if secret.is_none() {
+                            secret = Some(
+                                received
+                                    .early_exporter()
+                                    .unwrap()
+                                    .derive(b"label", Some(b"context"), [0u8; 64])
+                                    .unwrap(),
+                            );
+                        }
+
+                        let (data, handshake) = received.into_next();
+                        early_data.extend_from_slice(&data);
+                        handshake
+                    }
+                    ServerHandshake::Complete(conn) => break conn,
+                    state => panic!("unexpected handshake state {state:?}"),
+                };
+            };
+
+            let message = match secret {
+                Some(secret) => {
+                    let mut buf = b"early data: ".to_vec();
+                    buf.extend_from_slice(&early_data);
+                    buf.push(b'\n');
+                    buf.extend_from_slice(b"exported: ");
+                    buf.extend_from_slice(format!("{:02x?}", secret).as_bytes());
+                    buf.push(b'\n');
+                    buf
                 }
-                handler
-                    .handle_all(&mut Vec::new())
-                    .unwrap();
-            }
-
-            let message = if !early_data.is_empty() {
-                let mut buf = b"early data: ".to_vec();
-                buf.extend_from_slice(&early_data);
-                buf.push(b'\n');
-
-                let secret = server
-                    .early_exporter()
-                    .unwrap()
-                    .derive(b"label", Some(b"context"), [0u8; 64])
-                    .unwrap();
-                buf.extend_from_slice(b"exported: ");
-                buf.extend_from_slice(format!("{:02x?}", secret).as_bytes());
-                buf.push(b'\n');
-                buf
-            } else {
-                b"no early data\n".to_vec()
+                None => b"no early data\n".to_vec(),
             };
 
             server

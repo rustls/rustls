@@ -22,7 +22,7 @@ mod client {
     use rustls::server::danger::SignatureVerificationInput;
     use rustls::{ClientConfig, Error, VecInput};
     use rustls_aws_lc_rs as provider;
-    use rustls_util::Stream;
+    use rustls_util::{Stream, complete_handshake};
 
     /// Build a `ClientConfig` with the given client private key and a server public key to trust.
     pub(super) fn make_config(client_private_key: &str, server_pub_key: &str) -> ClientConfig {
@@ -62,12 +62,13 @@ mod client {
     pub(super) fn run_client(config: ClientConfig, port: u16) -> Result<String, io::Error> {
         let server_name = "0.0.0.0".try_into().unwrap();
         let mut output = Vec::new();
-        let mut conn = Arc::new(config)
+        let handshake = Arc::new(config)
             .connect(server_name)
-            .build(&mut output)
+            .start_handshake(&mut output)
             .unwrap();
         let mut sock = TcpStream::connect(format!("[::]:{port}")).unwrap();
         let mut input = VecInput::default();
+        let mut conn = complete_handshake(handshake, &mut sock, &mut input, &mut output)?;
         let mut received_plaintext = Vec::new();
         let mut tls = Stream::new(
             &mut input,
@@ -169,9 +170,11 @@ mod server {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{PrivateKeyDer, SubjectPublicKeyInfoDer};
     use rustls::server::danger::{ClientIdentity, ClientVerifier, SignatureVerificationInput};
-    use rustls::{Connection, DistinguishedName, ServerConfig, VecInput};
+    use rustls::{DistinguishedName, ServerConfig, VecInput};
     use rustls_aws_lc_rs as provider;
     use rustls_util::complete_io;
+
+    use crate::utils::accept;
 
     /// Build a `ServerConfig` with the given server private key and a client public key to trust.
     pub(super) fn make_config(server_private_key: &str, client_pub_key: &str) -> ServerConfig {
@@ -215,17 +218,10 @@ mod server {
     ) -> Result<String, io::Error> {
         let (mut stream, _) = listener.accept()?;
 
-        let mut conn = Connection::new(Arc::new(config)).unwrap();
         let mut input = VecInput::default();
         let mut received_plaintext = Vec::new();
         let mut output = Vec::new();
-        complete_io(
-            &mut stream,
-            &mut input,
-            &mut received_plaintext,
-            &mut output,
-            &mut conn,
-        )?;
+        let mut conn = accept(Arc::new(config), &mut stream, &mut input, &mut output);
 
         conn.write(b"Hello from the server".into(), &mut output)
             .unwrap();

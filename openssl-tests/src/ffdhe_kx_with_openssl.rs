@@ -8,12 +8,12 @@ use openssl::ssl::{SslAcceptor, SslConnector, SslFiletype, SslMethod};
 use rustls::crypto::{CryptoProvider, Identity};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::{ClientConfig, Connection, RootCertStore, ServerConfig, VecInput};
+use rustls::{ClientConfig, RootCertStore, ServerConfig, VecInput};
 use rustls_aws_lc_rs as provider;
-use rustls_util::complete_io;
+use rustls_util::{complete_handshake, complete_io};
 
 use crate::ffdhe::{self, FFDHE2048_GROUP};
-use crate::utils::verify_openssl3_available;
+use crate::utils::{accept, verify_openssl3_available};
 
 #[test]
 fn rustls_server_with_ffdhe_kx_tls13() {
@@ -37,18 +37,10 @@ fn test_rustls_server_with_ffdhe_kx(provider: CryptoProvider, iters: usize) {
         let config = Arc::new(server_config_with_ffdhe_kx(provider));
         let mut received_plaintext = Vec::new();
         for _ in 0..iters {
-            let mut server = Connection::new(config.clone()).unwrap();
             let (mut tcp_stream, _addr) = listener.accept().unwrap();
             let mut input = VecInput::default();
             let mut output = Vec::new();
-            complete_io(
-                &mut tcp_stream,
-                &mut input,
-                &mut received_plaintext,
-                &mut output,
-                &mut server,
-            )
-            .unwrap();
+            let mut server = accept(config.clone(), &mut tcp_stream, &mut input, &mut output);
 
             server
                 .write(message.as_bytes().into(), &mut output)
@@ -154,22 +146,18 @@ fn test_rustls_client_with_ffdhe_kx(iters: usize) {
         .unwrap(),
     );
     let server_name = ServerName::try_from("localhost").unwrap();
-    let mut received_plaintext = Vec::new();
     for _ in 0..iters {
         let mut tcp_stream = TcpStream::connect(("localhost", port)).unwrap();
         let mut output = Vec::new();
-        let mut client = config
+        let handshake = config
             .connect(server_name.clone())
-            .build(&mut output)
+            .start_handshake(&mut output)
             .unwrap();
-        let mut input = VecInput::default();
-
-        complete_io(
+        let mut client = complete_handshake(
+            handshake,
             &mut tcp_stream,
-            &mut input,
-            &mut received_plaintext,
+            &mut VecInput::default(),
             &mut output,
-            &mut client,
         )
         .unwrap();
 
