@@ -505,7 +505,7 @@ impl ClientHelloInput {
             config_hash: config.config_hash(),
             server_name,
         };
-        let mut resuming = ClientSessionValue::retrieve(&session_key, &config, output);
+        let mut resuming = ClientSessionValue::retrieve(&session_key, protocol, &config, output);
         let session_id = match &mut resuming {
             Some(resuming) => {
                 debug!("Resuming session");
@@ -1064,15 +1064,6 @@ fn prepare_resumption<'a>(
         suite.can_resume_from(tls13.suite.suite())?;
     }
 
-    // Similarly, if the suite is not usable for the protocol.
-    if !tls13
-        .suite
-        .suite()
-        .usable_for_protocol(protocol)
-    {
-        return None;
-    }
-
     let early_data_enabled =
         tls13::prepare_resumption(config, output, &tls13, exts, suite.is_some());
     Some((tls13, early_data_enabled))
@@ -1118,6 +1109,7 @@ pub(super) enum ClientSessionValue {
 impl ClientSessionValue {
     fn retrieve(
         key: &ClientSessionKey<'static>,
+        protocol: Protocol,
         config: &ClientConfig,
         output: &mut dyn Output<'_>,
     ) -> Option<Retrieved<Self>> {
@@ -1136,6 +1128,7 @@ impl ClientSessionValue {
                     .tls12_session(key)
                     .map(ClientSessionValue::Tls12)
             })
+            .filter(|resuming| resuming.established_over(protocol))
             .and_then(|resuming| {
                 let now = config
                     .current_time()
@@ -1163,6 +1156,16 @@ impl ClientSessionValue {
         }
 
         found
+    }
+
+    /// Was this session established over `protocol`?
+    ///
+    /// A session is never resumed over a different protocol.
+    fn established_over(&self, protocol: Protocol) -> bool {
+        match self {
+            Self::Tls13(inner) => inner.suite.is_quic() == protocol.is_quic(),
+            Self::Tls12(_) => !protocol.is_quic(),
+        }
     }
 
     fn common(&self) -> &ClientSessionCommon {

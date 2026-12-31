@@ -15,8 +15,8 @@ use rustls::error::{
 use rustls::quic::{self, ClientHandshake, Quic, QuicEvent, ServerHandshake, Side, Space};
 use rustls::server::Tls13Tickets;
 use rustls::{
-    CipherSuiteCommon, ClientSide, Connection, HandshakeKind, ServerSide, SideData, SliceInput,
-    Tls13CipherSuite,
+    CipherSuiteCommon, ClientConfig, ClientSide, Connection, HandshakeKind, ServerConfig,
+    ServerSide, SideData, SliceInput, Tls13CipherSuite,
 };
 use rustls_test::{
     ClientStorage, KeyType, MultiTest, encoding, make_client_config,
@@ -1841,6 +1841,67 @@ fn quic_client_ignores_stored_session_with_non_quic_suite() {
     do_quic_handshake(&mut client, &mut server);
     assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
     assert_eq!(server.handshake_kind(), Some(HandshakeKind::Full));
+}
+
+#[test]
+fn client_does_not_resume_tcp_session_over_quic() {
+    let (client_config, server_config, storage) = configs_sharing_session_storage();
+
+    let (mut client, mut server, mut buf) =
+        make_pair_for_arc_configs(&client_config, &server_config);
+    buf.handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+    assert!(stored_tls13_ticket(&storage));
+
+    let mut client = client_config
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, vec![])
+        .unwrap();
+    let mut server = Connection::new_quic(server_config, quic::Version::V1, vec![]).unwrap();
+    do_quic_handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+    assert_eq!(server.handshake_kind(), Some(HandshakeKind::Full));
+}
+
+#[test]
+fn client_does_not_resume_quic_session_over_tcp() {
+    let (client_config, server_config, storage) = configs_sharing_session_storage();
+
+    let mut client = client_config
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, vec![])
+        .unwrap();
+    let mut server =
+        Connection::new_quic(server_config.clone(), quic::Version::V1, vec![]).unwrap();
+    do_quic_handshake(&mut client, &mut server);
+    quic_transfer(&mut server, &mut client).unwrap();
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+    assert!(stored_tls13_ticket(&storage));
+
+    let (mut client, mut server, mut buf) =
+        make_pair_for_arc_configs(&client_config, &server_config);
+    buf.handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+    assert_eq!(server.handshake_kind(), Some(HandshakeKind::Full));
+}
+
+fn configs_sharing_session_storage() -> (Arc<ClientConfig>, Arc<ServerConfig>, Arc<ClientStorage>) {
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let storage = Arc::new(ClientStorage::new());
+    let mut client_config = make_client_config(KeyType::default(), &provider);
+    client_config.resumption = Resumption::store(storage.clone());
+    (
+        Arc::new(client_config),
+        Arc::new(make_server_config(KeyType::default(), &provider)),
+        storage,
+    )
+}
+
+fn stored_tls13_ticket(storage: &ClientStorage) -> bool {
+    storage
+        .ops()
+        .iter()
+        .any(|op| matches!(op, rustls_test::ClientStorageOp::InsertTls13Ticket(_)))
 }
 
 /// TLS13_AES_128_GCM_SHA256 which doesn't support QUIC.
