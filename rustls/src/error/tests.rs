@@ -474,7 +474,7 @@ fn alert_mapping() {
         ),
         (
             Error::InvalidCertRevocationList(CertRevocationListError::BadSignature),
-            Err(()),
+            Ok(AlertDescription::UnknownCa),
         ),
         (Error::AlertReceived(AlertDescription::UnknownCa), Err(())),
         (ApiMisuse::ExporterNotAvailable.into(), Err(())),
