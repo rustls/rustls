@@ -171,6 +171,8 @@ impl TryFrom<&Error> for AlertDescription {
                 Self::UnexpectedMessage
             }
             Error::InvalidCertificate(e) => Self::from(e),
+            // As for `CertificateError::UnknownRevocationStatus`.
+            Error::InvalidCertRevocationList(_) => Self::UnknownCa,
             Error::InvalidMessage(e) => Self::from(*e),
             Error::NoApplicationProtocol => Self::NoApplicationProtocol,
             Error::NoSuitableCertificate => Self::HandshakeFailure,
