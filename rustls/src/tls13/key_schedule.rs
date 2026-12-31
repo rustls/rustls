@@ -42,7 +42,11 @@ impl KeyScheduleEarlyClient {
             .client_early_traffic_secret(hs_hash, key_log, client_random);
         EarlyTrafficEncrypter {
             encrypter: self.0.ks.derive_encrypter(&secret),
-            secret,
+            quic: self
+                .0
+                .ks
+                .inner
+                .derive_quic_early(secret),
         }
     }
 }
@@ -57,7 +61,7 @@ impl Deref for KeyScheduleEarlyClient {
 
 pub(crate) struct EarlyTrafficEncrypter {
     pub(crate) encrypter: Encrypter,
-    pub(crate) secret: OkmBlock,
+    pub(crate) quic: Option<quic::EarlySecret>,
 }
 
 pub(crate) struct KeyScheduleEarlyServer(KeyScheduleEarly);
@@ -77,14 +81,18 @@ impl KeyScheduleEarlyServer {
             .client_early_traffic_secret(hs_hash, key_log, client_random);
         EarlyTrafficDecrypter {
             decrypter: self.0.ks.derive_decrypter(&secret),
-            secret,
+            quic: self
+                .0
+                .ks
+                .inner
+                .derive_quic_early(secret),
         }
     }
 }
 
 pub(crate) struct EarlyTrafficDecrypter {
     pub(crate) decrypter: Box<dyn RecordDecrypter>,
-    pub(crate) secret: OkmBlock,
+    pub(crate) quic: Option<quic::EarlySecret>,
 }
 
 impl Deref for KeyScheduleEarlyServer {
@@ -916,6 +924,17 @@ struct KeyScheduleSuite {
 }
 
 impl KeyScheduleSuite {
+    fn derive_quic_early(&self, secret: OkmBlock) -> Option<quic::EarlySecret> {
+        let Tls13ProtocolSuite::Quic(suite) = &self.state else {
+            return None;
+        };
+
+        Some(quic::EarlySecret {
+            suite: *suite,
+            secret,
+        })
+    }
+
     fn derive_quic(
         &self,
         client_secret: &OkmBlock,

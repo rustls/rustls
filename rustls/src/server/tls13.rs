@@ -726,10 +726,16 @@ mod client_hello {
         let mut early_exporter = None;
         let key_schedule_pre_handshake = if let Some(PskAcceptance { session, .. }) = resuming {
             let early_key_schedule = KeyScheduleEarlyServer::new(suite, session.secret.bytes())?;
-            let EarlyTrafficDecrypter { decrypter, secret } = early_key_schedule
-                .client_early_traffic_secret(&client_hello_hash, &*config.key_log, &randoms.client);
+            let EarlyTrafficDecrypter {
+                decrypter,
+                quic: quic_secret,
+            } = early_key_schedule.client_early_traffic_secret(
+                &client_hello_hash,
+                &*config.key_log,
+                &randoms.client,
+            );
 
-            if let Some(quic) = output.quic() {
+            if let (Some(quic), Some(secret)) = (output.quic(), quic_secret) {
                 // If 0-RTT should be rejected, this will be clobbered by
                 // `decide_if_early_data_allowed` before the application can see.
                 quic.early_secret(Some(secret));

@@ -16,7 +16,6 @@ use crate::crypto::tls13::{Hkdf, HkdfExpander, Label, OkmBlock};
 use crate::error::{ApiMisuse, Error, PeerMisbehaved};
 use crate::msgs::{Message, MessagePayload, ServerExtensionsInput, TransportParameters};
 use crate::server::{ServerConfig, ServerSide};
-use crate::suites::SupportedCipherSuite;
 use crate::sync::Arc;
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::{
@@ -207,7 +206,7 @@ impl<Side: SideData> NeedsInput<Side> {
 
     /// Compute the keys for encrypting/decrypting 0-RTT packets, if available.
     pub fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
-        self.0.transport.zero_rtt_keys(&self.0)
+        self.0.transport.zero_rtt_keys()
     }
 
     /// Progress the handshake by receiving further unencrypted TLS handshake data.
@@ -335,7 +334,7 @@ impl<Side: SideData> Connection<Side, Quic> {
 
     /// Compute the keys for encrypting/decrypting 0-RTT packets, if available
     pub fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
-        self.transport.zero_rtt_keys(self)
+        self.transport.zero_rtt_keys()
     }
 
     /// Return the TLS-encoded transport parameters for the session's peer.
@@ -358,7 +357,7 @@ pub struct Quic {
     /// QUIC transport parameters received from the peer during the handshake
     pub(crate) params: Option<Vec<u8>>,
     pub(crate) events: Vec<QuicEvent>,
-    pub(crate) early_secret: Option<OkmBlock>,
+    pub(crate) early_secret: Option<EarlySecret>,
 }
 
 impl Quic {
@@ -385,24 +384,9 @@ impl Quic {
         mem::take(&mut self.events).into_iter()
     }
 
-    fn zero_rtt_keys(&self, outputs: &ConnectionOutputs) -> Option<DirectionalKeys> {
-        let suite = outputs
-            .negotiated_cipher_suite()
-            .and_then(|suite| match suite {
-                SupportedCipherSuite::Tls13(suite) => Some(suite),
-                _ => None,
-            })?;
-
-        let suite = Suite {
-            inner: suite,
-            quic: suite.quic?,
-        };
-
-        Some(DirectionalKeys::new(
-            suite,
-            self.early_secret.as_ref()?,
-            self.version,
-        ))
+    fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
+        let EarlySecret { suite, secret } = self.early_secret.as_ref()?;
+        Some(DirectionalKeys::new(*suite, secret, self.version))
     }
 
     fn transport_parameters(&self) -> Option<&[u8]> {
@@ -427,7 +411,7 @@ impl QuicOutput for Quic {
         self.params = Some(params);
     }
 
-    fn early_secret(&mut self, secret: Option<OkmBlock>) {
+    fn early_secret(&mut self, secret: Option<EarlySecret>) {
         self.early_secret = secret;
     }
 
@@ -457,7 +441,7 @@ impl QuicOutput for Quic {
 pub(crate) trait QuicOutput {
     fn transport_parameters(&mut self, params: Vec<u8>);
 
-    fn early_secret(&mut self, secret: Option<OkmBlock>);
+    fn early_secret(&mut self, secret: Option<EarlySecret>);
 
     fn handshake_secrets(&mut self, secrets: SecretUpdate);
 
@@ -524,6 +508,11 @@ impl Secrets {
             Side::Server => (&self.server, &self.client),
         }
     }
+}
+
+pub(crate) struct EarlySecret {
+    pub(crate) suite: Suite,
+    pub(crate) secret: OkmBlock,
 }
 
 pub(crate) struct SecretUpdate {

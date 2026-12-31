@@ -537,10 +537,12 @@ pub(super) fn derive_early_traffic_secret(
     emit_fake_ccs(sent_tls13_fake_ccs, output)?;
 
     let client_hello_hash = transcript_buffer.hash_given(hash_alg, &[]);
-    let EarlyTrafficEncrypter { encrypter, secret } =
-        early_key_schedule.client_early_traffic_secret(&client_hello_hash, key_log, client_random);
+    let EarlyTrafficEncrypter {
+        encrypter,
+        quic: quic_secret,
+    } = early_key_schedule.client_early_traffic_secret(&client_hello_hash, key_log, client_random);
 
-    if let Some(quic) = output.quic() {
+    if let (Some(quic), Some(secret)) = (output.quic(), quic_secret) {
         quic.early_secret(Some(secret));
     }
 
