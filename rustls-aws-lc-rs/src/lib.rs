@@ -42,8 +42,8 @@ use core::time::Duration;
 
 use pki_types::{FipsStatus, PrivateKeyDer};
 use rustls::crypto::{
-    CryptoProvider, GetRandomFailed, KeyProvider, SecureRandom, SigningKey, TicketProducer,
-    TicketerFactory,
+    CryptoProvider, GetRandomFailed, KeyProvider, QuicProvider, SecureRandom, SigningKey,
+    TicketProducer, TicketerFactory,
 };
 use rustls::error::{Error, OtherError};
 #[cfg(feature = "std")]
@@ -65,6 +65,7 @@ pub(crate) mod kx;
 pub use kx::{ALL_KX_GROUPS, DEFAULT_KX_GROUPS};
 
 pub(crate) mod quic;
+pub use quic::{ALL_QUIC_CIPHER_SUITES, DEFAULT_QUIC_CIPHER_SUITES};
 
 #[cfg(feature = "std")]
 pub(crate) mod ticketer;
@@ -104,6 +105,13 @@ pub const DEFAULT_FIPS_PROVIDER: CryptoProvider = DEFAULT_PROVIDER;
 pub const DEFAULT_PROVIDER: CryptoProvider = CryptoProvider {
     tls12_cipher_suites: Cow::Borrowed(DEFAULT_TLS12_CIPHER_SUITES),
     tls13_cipher_suites: Cow::Borrowed(DEFAULT_TLS13_CIPHER_SUITES),
+    quic: Some(QuicProvider {
+        cipher_suites: Cow::Borrowed(DEFAULT_QUIC_CIPHER_SUITES),
+        initial: rustls::quic::InitialSuite {
+            hkdf_sha256: tls13::HKDF_SHA256,
+            aes_128: quic::AES_128,
+        },
+    }),
     kx_groups: Cow::Borrowed(DEFAULT_KX_GROUPS),
     signature_verification_algorithms: SUPPORTED_SIG_ALGS,
     secure_random: &AwsLcRs,
@@ -122,6 +130,7 @@ pub const DEFAULT_TLS13_PROVIDER: CryptoProvider = CryptoProvider {
 /// Use of TLS1.3 is **strongly** recommended.
 pub const DEFAULT_TLS12_PROVIDER: CryptoProvider = CryptoProvider {
     tls13_cipher_suites: Cow::Borrowed(&[]),
+    quic: None,
     ..DEFAULT_PROVIDER
 };
 
@@ -221,6 +230,9 @@ const SIX_HOURS: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// All defined cipher suites supported by aws-lc-rs appear in this module.
 pub mod cipher_suite {
+    pub use super::quic::{
+        QUIC_AES_128_GCM_SHA256, QUIC_AES_256_GCM_SHA384, QUIC_CHACHA20_POLY1305_SHA256,
+    };
     pub use super::tls12::{
         TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
         TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,

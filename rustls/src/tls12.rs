@@ -11,7 +11,7 @@ use crate::conn::{ConnectionRandoms, Exporter};
 use crate::crypto::cipher::{AeadKey, RecordDecrypter, RecordEncrypter, Tls12AeadAlgorithm};
 use crate::crypto::kx::{ActiveKeyExchange, KeyExchangeAlgorithm};
 use crate::crypto::tls12::PrfSecret;
-use crate::crypto::{self, CipherSuite, SignatureAlgorithm, SignatureScheme, hash};
+use crate::crypto::{self, CipherSuite, CryptoProvider, SignatureAlgorithm, SignatureScheme, hash};
 use crate::enums::ProtocolVersion;
 use crate::error::{ApiMisuse, Error, InvalidMessage};
 use crate::msgs::{Codec, HandshakeAlignedProof, KxDecode, Reader};
@@ -98,7 +98,7 @@ impl Suite for Tls12CipherSuite {
     /// Does this suite support the `proto` protocol?
     ///
     /// All TLS1.2 suites support TCP-TLS. No TLS1.2 suites support QUIC.
-    fn usable_for_protocol(&self, proto: Protocol) -> bool {
+    fn usable_for_protocol(&self, proto: Protocol, _provider: &CryptoProvider) -> bool {
         matches!(proto, Protocol::Tcp)
     }
 

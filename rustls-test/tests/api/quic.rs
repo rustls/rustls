@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use rustls::client::Resumption;
-use rustls::crypto::{CipherSuite, CryptoProvider};
+use rustls::crypto::{CipherSuite, CryptoProvider, QuicProvider};
 use rustls::enums::{HandshakeType, ProtocolVersion};
 use rustls::error::{
     AlertDescription, ApiMisuse, CertificateError, Error, InvalidMessage, PeerIncompatible,
@@ -15,8 +15,8 @@ use rustls::error::{
 use rustls::quic::{self, ClientHandshake, Quic, QuicEvent, ServerHandshake, Side, Space};
 use rustls::server::Tls13Tickets;
 use rustls::{
-    CipherSuiteCommon, ClientSide, Connection, HandshakeKind, ServerSide, SideData, SliceInput,
-    Tls13CipherSuite,
+    ClientConfig, ClientSide, Connection, HandshakeKind, ServerConfig, ServerSide, SideData,
+    SliceInput,
 };
 use rustls_test::{
     ClientStorage, KeyType, MultiTest, encoding, make_client_config,
@@ -897,7 +897,7 @@ fn test_quic_server_config_check() {
     );
 
     let provider = CryptoProvider {
-        tls13_cipher_suites: Cow::Owned(vec![TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC]),
+        quic: None,
         ..provider::DEFAULT_PROVIDER
     };
     assert_eq!(
@@ -909,14 +909,24 @@ fn test_quic_server_config_check() {
 
     let provider = CryptoProvider {
         tls13_cipher_suites: Cow::Owned(vec![provider::cipher_suite::TLS13_AES_256_GCM_SHA384]),
+        quic: Some(QUIC_128_PROVIDER),
         ..provider::DEFAULT_PROVIDER
     };
     assert_eq!(
         make_server_config(kt, &provider)
             .check_quic()
             .unwrap_err(),
-        ApiMisuse::NoQuicInitialCipherSuite.into()
+        ApiMisuse::NoQuicCompatibleCipherSuites.into()
     );
+
+    // can configure just TLS13_AES_256_GCM_SHA384 and pass `check_quic()`
+    let provider = CryptoProvider {
+        tls13_cipher_suites: Cow::Owned(vec![provider::cipher_suite::TLS13_AES_256_GCM_SHA384]),
+        ..provider::DEFAULT_PROVIDER
+    };
+    make_server_config(kt, &provider)
+        .check_quic()
+        .unwrap();
 
     let mut server_config = make_server_config(kt, &provider::DEFAULT_TLS13_PROVIDER);
     server_config.max_early_data_size = 5;
@@ -1332,8 +1342,7 @@ fn test_quic_resumption_data_0rtt() {
 
 #[test]
 fn packet_key_api() {
-    use provider::cipher_suite::TLS13_AES_128_GCM_SHA256;
-    use rustls::quic::{Keys, Version};
+    use rustls::quic::Version;
 
     // Test vectors: https://www.rfc-editor.org/info/rfc9001#name-client-initial
     const CONNECTION_ID: &[u8] = &[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08];
@@ -1363,12 +1372,9 @@ fn packet_key_api() {
         0x04, 0x80, 0x00, 0xff, 0xff,
     ];
 
-    let client_keys = Keys::initial(
-        Version::V1,
-        quic::Suite::try_from(TLS13_AES_128_GCM_SHA256).unwrap(),
-        CONNECTION_ID,
-        Side::Client,
-    );
+    let client_keys = QUIC_128_PROVIDER
+        .initial
+        .keys(CONNECTION_ID, Side::Client, Version::V1);
     assert_eq!(client_keys.local.packet.tag_len(), 16);
 
     let mut buf = Vec::new();
@@ -1484,12 +1490,9 @@ fn packet_key_api() {
     let (first, rest) = header.split_at_mut(1);
     let sample = &payload[..sample_len];
 
-    let server_keys = Keys::initial(
-        Version::V1,
-        quic::Suite::try_from(TLS13_AES_128_GCM_SHA256).unwrap(),
-        CONNECTION_ID,
-        Side::Server,
-    );
+    let server_keys = QUIC_128_PROVIDER
+        .initial
+        .keys(CONNECTION_ID, Side::Server, Version::V1);
     server_keys
         .remote
         .header
@@ -1736,8 +1739,9 @@ fn server_rejects_client_choosing_non_quic_suite() {
 const NO_QUIC_256_PROVIDER: CryptoProvider = CryptoProvider {
     tls13_cipher_suites: Cow::Borrowed(&[
         provider::cipher_suite::TLS13_AES_128_GCM_SHA256,
-        TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC,
+        provider::cipher_suite::TLS13_AES_256_GCM_SHA384,
     ]),
+    quic: Some(QUIC_128_PROVIDER),
     kx_groups: Cow::Borrowed(&[provider::kx_group::SECP256R1]),
     ..provider::DEFAULT_PROVIDER
 };
@@ -1791,7 +1795,8 @@ fn quic_client_rejects_ticket_with_invalid_max_early_data_size() {
 #[test]
 fn quic_client_ignores_stored_session_with_non_quic_suite() {
     let tcp_provider = CryptoProvider {
-        tls13_cipher_suites: Cow::Owned(vec![TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC]),
+        tls13_cipher_suites: Cow::Owned(vec![provider::cipher_suite::TLS13_AES_256_GCM_SHA384]),
+        quic: None,
         ..provider::DEFAULT_TLS13_PROVIDER
     };
 
@@ -1818,8 +1823,9 @@ fn quic_client_ignores_stored_session_with_non_quic_suite() {
     let quic_provider = CryptoProvider {
         tls13_cipher_suites: Cow::Owned(vec![
             provider::cipher_suite::TLS13_AES_128_GCM_SHA256,
-            TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC,
+            provider::cipher_suite::TLS13_AES_256_GCM_SHA384,
         ]),
+        quic: Some(QUIC_128_PROVIDER),
         ..provider::DEFAULT_TLS13_PROVIDER
     };
     let mut client_config = make_client_config(KeyType::default(), &quic_provider);
@@ -1843,44 +1849,72 @@ fn quic_client_ignores_stored_session_with_non_quic_suite() {
     assert_eq!(server.handshake_kind(), Some(HandshakeKind::Full));
 }
 
-/// TLS13_AES_128_GCM_SHA256 which doesn't support QUIC.
-///
-/// Once `clone` is const this can be more directly written.
-const TLS13_AES_128_GCM_SHA256_WITHOUT_QUIC: &Tls13CipherSuite = &Tls13CipherSuite {
-    common: CipherSuiteCommon {
-        suite: provider::cipher_suite::TLS13_AES_128_GCM_SHA256
-            .common
-            .suite,
-        hash_provider: provider::cipher_suite::TLS13_AES_128_GCM_SHA256
-            .common
-            .hash_provider,
-        confidentiality_limit: provider::cipher_suite::TLS13_AES_128_GCM_SHA256
-            .common
-            .confidentiality_limit,
-    },
-    protocol_version: provider::cipher_suite::TLS13_AES_128_GCM_SHA256.protocol_version,
-    hkdf_provider: provider::cipher_suite::TLS13_AES_128_GCM_SHA256.hkdf_provider,
-    aead_alg: provider::cipher_suite::TLS13_AES_128_GCM_SHA256.aead_alg,
-    quic: None,
-};
+#[test]
+fn client_does_not_resume_tcp_session_over_quic() {
+    let (client_config, server_config, storage) = configs_sharing_session_storage();
 
-/// TLS13_AES_256_GCM_SHA384 which doesn't support QUIC.
-///
-/// Once `clone` is const this can be more directly written.
-const TLS13_AES_256_GCM_SHA384_WITHOUT_QUIC: &Tls13CipherSuite = &Tls13CipherSuite {
-    common: CipherSuiteCommon {
-        suite: provider::cipher_suite::TLS13_AES_256_GCM_SHA384
-            .common
-            .suite,
-        hash_provider: provider::cipher_suite::TLS13_AES_256_GCM_SHA384
-            .common
-            .hash_provider,
-        confidentiality_limit: provider::cipher_suite::TLS13_AES_256_GCM_SHA384
-            .common
-            .confidentiality_limit,
+    let (mut client, mut server, mut buf) =
+        make_pair_for_arc_configs(&client_config, &server_config);
+    buf.handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+    assert!(stored_tls13_ticket(&storage));
+
+    let mut client = client_config
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, vec![])
+        .unwrap();
+    let mut server = Connection::new_quic(server_config, quic::Version::V1, vec![]).unwrap();
+    do_quic_handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+    assert_eq!(server.handshake_kind(), Some(HandshakeKind::Full));
+}
+
+#[test]
+fn client_does_not_resume_quic_session_over_tcp() {
+    let (client_config, server_config, storage) = configs_sharing_session_storage();
+
+    let mut client = client_config
+        .connect(server_name("localhost"))
+        .build_quic(quic::Version::V1, vec![])
+        .unwrap();
+    let mut server =
+        Connection::new_quic(server_config.clone(), quic::Version::V1, vec![]).unwrap();
+    do_quic_handshake(&mut client, &mut server);
+    quic_transfer(&mut server, &mut client).unwrap();
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+    assert!(stored_tls13_ticket(&storage));
+
+    let (mut client, mut server, mut buf) =
+        make_pair_for_arc_configs(&client_config, &server_config);
+    buf.handshake(&mut client, &mut server);
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+    assert_eq!(server.handshake_kind(), Some(HandshakeKind::Full));
+}
+
+fn configs_sharing_session_storage() -> (Arc<ClientConfig>, Arc<ServerConfig>, Arc<ClientStorage>) {
+    let provider = provider::DEFAULT_TLS13_PROVIDER;
+    let storage = Arc::new(ClientStorage::new());
+    let mut client_config = make_client_config(KeyType::default(), &provider);
+    client_config.resumption = Resumption::store(storage.clone());
+    (
+        Arc::new(client_config),
+        Arc::new(make_server_config(KeyType::default(), &provider)),
+        storage,
+    )
+}
+
+fn stored_tls13_ticket(storage: &ClientStorage) -> bool {
+    storage
+        .ops()
+        .iter()
+        .any(|op| matches!(op, rustls_test::ClientStorageOp::InsertTls13Ticket(_)))
+}
+
+/// QUIC support for only TLS13_AES_128_GCM_SHA256.
+const QUIC_128_PROVIDER: QuicProvider = QuicProvider {
+    cipher_suites: Cow::Borrowed(&[provider::cipher_suite::QUIC_AES_128_GCM_SHA256]),
+    initial: match &provider::DEFAULT_PROVIDER.quic {
+        Some(quic) => quic.initial,
+        None => panic!("default provider supports QUIC"),
     },
-    protocol_version: provider::cipher_suite::TLS13_AES_256_GCM_SHA384.protocol_version,
-    hkdf_provider: provider::cipher_suite::TLS13_AES_256_GCM_SHA384.hkdf_provider,
-    aead_alg: provider::cipher_suite::TLS13_AES_256_GCM_SHA384.aead_alg,
-    quic: None,
 };

@@ -4,7 +4,7 @@ use core::fmt;
 use pki_types::FipsStatus;
 
 use crate::common_state::Protocol;
-use crate::crypto::{self, CipherSuite, SignatureScheme, hash};
+use crate::crypto::{self, CipherSuite, CryptoProvider, SignatureScheme, hash};
 use crate::enums::ProtocolVersion;
 use crate::quic;
 use crate::suites::{CipherSuiteCommon, Suite, SupportedCipherSuite};
@@ -22,7 +22,7 @@ impl Tls13ProtocolSuite {
     pub(crate) fn suite(&self) -> &'static Tls13CipherSuite {
         match self {
             Self::Tcp(suite) => suite,
-            Self::Quic(quic) => quic.inner,
+            Self::Quic(quic) => quic.tls13,
         }
     }
 
@@ -64,13 +64,6 @@ pub struct Tls13CipherSuite {
     /// [`RecordDecrypter`]: crate::crypto::cipher::RecordDecrypter
     /// [`RecordEncrypter`]: crate::crypto::cipher::RecordEncrypter
     pub aead_alg: &'static dyn crypto::cipher::Tls13AeadAlgorithm,
-
-    /// How to create QUIC header and record protection algorithms
-    /// for this suite.
-    ///
-    /// Provide `None` to opt out of QUIC support for this suite.  It will
-    /// not be offered in QUIC handshakes.
-    pub quic: Option<&'static dyn quic::Algorithm>,
 }
 
 impl Tls13CipherSuite {
@@ -89,15 +82,10 @@ impl Tls13CipherSuite {
             protocol_version: _,
             hkdf_provider,
             aead_alg,
-            quic,
         } = self;
 
-        let mut status = Ord::min(common.fips(), hkdf_provider.fips());
-        status = Ord::min(status, aead_alg.fips());
-        match quic {
-            Some(quic) => Ord::min(status, quic.fips()),
-            None => status,
-        }
+        let status = Ord::min(common.fips(), hkdf_provider.fips());
+        Ord::min(status, aead_alg.fips())
     }
 }
 
@@ -112,11 +100,12 @@ impl Suite for Tls13CipherSuite {
 
     /// Does this suite support the `proto` protocol?
     ///
-    /// All TLS1.3 suites support TCP-TLS. QUIC support is conditional on `quic` slot.
-    fn usable_for_protocol(&self, proto: Protocol) -> bool {
+    /// All TLS1.3 suites support TCP-TLS. QUIC support is conditional on `provider`
+    /// having a QUIC suite for this suite.
+    fn usable_for_protocol(&self, proto: Protocol, provider: &CryptoProvider) -> bool {
         match proto {
             Protocol::Tcp => true,
-            Protocol::Quic(_) => self.quic.is_some(),
+            Protocol::Quic(_) => provider.quic_suite(self).is_some(),
         }
     }
 

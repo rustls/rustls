@@ -9,7 +9,7 @@ use rustls::crypto::{
 };
 use rustls::enums::ContentType;
 use rustls::pki_types::SignatureVerificationAlgorithm;
-use rustls::{ConnectionTrafficSecrets, SupportedCipherSuite};
+use rustls::{ConnectionTrafficSecrets, SupportedCipherSuite, quic};
 
 mod hash;
 mod hpke;
@@ -38,6 +38,7 @@ pub fn test(under_test: &CryptoProvider, reference: &CryptoProvider) -> Result<R
     let CryptoProvider {
         tls12_cipher_suites,
         tls13_cipher_suites,
+        quic,
         kx_groups,
         signature_verification_algorithms,
         secure_random,
@@ -63,6 +64,10 @@ pub fn test(under_test: &CryptoProvider, reference: &CryptoProvider) -> Result<R
 
     for cs in tls13_cipher_suites.as_ref() {
         tls13::test_cipher_suite(&mut r, cs)?;
+    }
+
+    if let Some(quic) = quic {
+        tls13::test_quic(&mut r, quic)?;
     }
 
     for kxg in kx_groups.as_ref() {
@@ -211,6 +216,8 @@ pub enum ReportItem {
         scheme: SignatureScheme,
     },
     PrivateKeyFormat(String),
+    QuicInitialSuite,
+    QuicSuite(&'static quic::Suite),
     SignatureVerification(&'static dyn SignatureVerificationAlgorithm),
     Ticketer,
 }

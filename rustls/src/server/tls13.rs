@@ -62,7 +62,6 @@ mod client_hello {
         PresharedKeyOffer, PskKeyExchangeModes, Random, ServerExtensions, ServerHelloPayload,
         ServerNamePayload, SessionId, SizedPayload,
     };
-    use crate::quic;
     use crate::sealed::Sealed;
     use crate::server::Tls13ServerSessionValue;
     use crate::server::hs::{
@@ -333,10 +332,10 @@ mod client_hello {
                 };
             };
 
-            let suite = match cx.protocol {
-                Protocol::Tcp => Tls13ProtocolSuite::Tcp(self.suite),
-                Protocol::Quic(_) => Tls13ProtocolSuite::Quic(quic::Suite::try_from(self.suite)?),
-            };
+            let suite = cx
+                .config
+                .provider
+                .tls13_protocol_suite(self.suite, cx.protocol)?;
 
             let mut resuming = handle_psk_offer(
                 hello.preshared_key_offer,
@@ -726,10 +725,16 @@ mod client_hello {
         let mut early_exporter = None;
         let key_schedule_pre_handshake = if let Some(PskAcceptance { session, .. }) = resuming {
             let early_key_schedule = KeyScheduleEarlyServer::new(suite, session.secret.bytes())?;
-            let EarlyTrafficDecrypter { decrypter, secret } = early_key_schedule
-                .client_early_traffic_secret(&client_hello_hash, &*config.key_log, &randoms.client);
+            let EarlyTrafficDecrypter {
+                decrypter,
+                quic: quic_secret,
+            } = early_key_schedule.client_early_traffic_secret(
+                &client_hello_hash,
+                &*config.key_log,
+                &randoms.client,
+            );
 
-            if let Some(quic) = output.quic() {
+            if let (Some(quic), Some(secret)) = (output.quic(), quic_secret) {
                 // If 0-RTT should be rejected, this will be clobbered by
                 // `decide_if_early_data_allowed` before the application can see.
                 quic.early_secret(Some(secret));

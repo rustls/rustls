@@ -42,16 +42,8 @@ pub static TLS13_CHACHA20_POLY1305_SHA256: &Tls13CipherSuite = &Tls13CipherSuite
         confidentiality_limit: u64::MAX,
     },
     protocol_version: TLS13_VERSION,
-    hkdf_provider: &AwsLcHkdf(hkdf::HKDF_SHA256, hmac::HMAC_SHA256),
+    hkdf_provider: HKDF_SHA256,
     aead_alg: &Chacha20Poly1305Aead(AeadAlgorithm(&aead::CHACHA20_POLY1305)),
-    quic: Some(&super::quic::KeyBuilder {
-        packet_alg: &aead::CHACHA20_POLY1305,
-        header_alg: &aead::quic::CHACHA20,
-        // ref: <https://www.rfc-editor.org/info/rfc9001#section-6.6>
-        confidentiality_limit: u64::MAX,
-        // ref: <https://www.rfc-editor.org/info/rfc9001#section-6.6>
-        integrity_limit: 1 << 36,
-    }),
 };
 
 /// The TLS1.3 ciphersuite TLS_AES_256_GCM_SHA384
@@ -64,14 +56,6 @@ pub static TLS13_AES_256_GCM_SHA384: &Tls13CipherSuite = &Tls13CipherSuite {
     protocol_version: TLS13_VERSION,
     hkdf_provider: &AwsLcHkdf(hkdf::HKDF_SHA384, hmac::HMAC_SHA384),
     aead_alg: &Aes256GcmAead(AeadAlgorithm(&aead::AES_256_GCM)),
-    quic: Some(&super::quic::KeyBuilder {
-        packet_alg: &aead::AES_256_GCM,
-        header_alg: &aead::quic::AES_256,
-        // ref: <https://www.rfc-editor.org/info/rfc9001#section-b.1.1>
-        confidentiality_limit: 1 << 23,
-        // ref: <https://www.rfc-editor.org/info/rfc9001#section-b.1.2>
-        integrity_limit: 1 << 52,
-    }),
 };
 
 /// The TLS1.3 ciphersuite TLS_AES_128_GCM_SHA256
@@ -82,17 +66,11 @@ pub static TLS13_AES_128_GCM_SHA256: &Tls13CipherSuite = &Tls13CipherSuite {
         confidentiality_limit: 1 << 24,
     },
     protocol_version: TLS13_VERSION,
-    hkdf_provider: &AwsLcHkdf(hkdf::HKDF_SHA256, hmac::HMAC_SHA256),
+    hkdf_provider: HKDF_SHA256,
     aead_alg: &Aes128GcmAead(AeadAlgorithm(&aead::AES_128_GCM)),
-    quic: Some(&super::quic::KeyBuilder {
-        packet_alg: &aead::AES_128_GCM,
-        header_alg: &aead::quic::AES_128,
-        // ref: <https://www.rfc-editor.org/info/rfc9001#section-b.1.1>
-        confidentiality_limit: 1 << 23,
-        // ref: <https://www.rfc-editor.org/info/rfc9001#section-b.1.2>
-        integrity_limit: 1 << 52,
-    }),
 };
+
+pub(crate) static HKDF_SHA256: &dyn Hkdf = &AwsLcHkdf(hkdf::HKDF_SHA256, hmac::HMAC_SHA256);
 
 struct Chacha20Poly1305Aead(AeadAlgorithm);
 

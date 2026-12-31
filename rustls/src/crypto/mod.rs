@@ -8,6 +8,7 @@ use core::time::Duration;
 
 use pki_types::{FipsStatus, PrivateKeyDer, SignatureVerificationAlgorithm};
 
+use crate::common_state::Protocol;
 use crate::crypto::kx::KeyExchangeAlgorithm;
 use crate::enums::ProtocolVersion;
 #[cfg(feature = "webpki")]
@@ -15,6 +16,7 @@ use crate::error::PeerMisbehaved;
 use crate::error::{ApiMisuse, Error};
 use crate::msgs::ALL_KEY_EXCHANGE_ALGORITHMS;
 use crate::sync::Arc;
+use crate::tls13::Tls13ProtocolSuite;
 #[cfg(feature = "webpki")]
 pub use crate::webpki::{verify_tls12_signature, verify_tls13_signature};
 #[cfg(doc)]
@@ -118,6 +120,7 @@ pub use crate::suites::CipherSuiteCommon;
 /// - **Random** - see [`SecureRandom::fill()`].
 /// - **Cipher suites** - see [`SupportedCipherSuite`], [`Tls12CipherSuite`], and
 ///   [`Tls13CipherSuite`].
+/// - **QUIC** - see [`QuicProvider`].
 /// - **Key exchange groups** - see [`SupportedKxGroup`].
 /// - **Signature verification algorithms** - see [`WebPkiSupportedAlgorithms`].
 /// - **Authentication key loading** - see [`KeyProvider::load_private_key()`] and
@@ -152,6 +155,11 @@ pub struct CryptoProvider {
     ///
     /// The `Tls13CipherSuite` type carries both configuration and implementation.
     pub tls13_cipher_suites: Cow<'static, [&'static Tls13CipherSuite]>,
+
+    /// How this provider supports QUIC.
+    ///
+    /// Provide `None` to opt out of QUIC support.
+    pub quic: Option<QuicProvider>,
 
     /// List of supported key exchange groups, in preference order -- the
     /// first element is the highest priority.
@@ -192,6 +200,7 @@ impl CryptoProvider {
         let Self {
             tls12_cipher_suites,
             tls13_cipher_suites,
+            quic,
             kx_groups,
             signature_verification_algorithms,
             secure_random,
@@ -210,6 +219,9 @@ impl CryptoProvider {
         }
         for cs in tls13_cipher_suites.iter() {
             status = Ord::min(status, cs.fips());
+        }
+        if let Some(quic) = quic {
+            status = Ord::min(status, quic.fips());
         }
         for kx in kx_groups.iter() {
             status = Ord::min(status, kx.fips());
@@ -280,27 +292,50 @@ impl CryptoProvider {
             )
     }
 
-    /// Check that this configuration can be used for QUIC connections.
+    /// Check that this provider can be used for QUIC connections.
     ///
-    /// QUIC requires TLS 1.3 with a QUIC-compatible `TLS13_AES_128_GCM_SHA256` cipher suite to
-    /// protect initial packets (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>).
-    /// [`ServerConfig::max_early_data_size`] must be either 0 or 2^32-1.
-    ///
-    /// These are the same checks made when creating a QUIC server connection.
-    pub(crate) fn quic_initial(&self) -> Result<quic::Suite, Error> {
+    /// The provider has to support TLS1.3 with at least one cipher suite that supports QUIC.
+    pub(crate) fn quic_initial(&self) -> Result<quic::InitialSuite, Error> {
         let suites = &self.tls13_cipher_suites;
         if suites.is_empty() {
             return Err(ApiMisuse::QuicRequiresTls13Support.into());
         }
 
-        suites
+        match &self.quic {
+            Some(quic)
+                if suites
+                    .iter()
+                    .any(|suite| self.quic_suite(suite).is_some()) =>
+            {
+                Ok(quic.initial)
+            }
+            _ => Err(ApiMisuse::NoQuicCompatibleCipherSuites.into()),
+        }
+    }
+
+    /// Find the QUIC suite for the TLS1.3 cipher suite `suite`.
+    pub(crate) fn quic_suite(&self, suite: &Tls13CipherSuite) -> Option<quic::Suite> {
+        self.quic
+            .as_ref()?
+            .cipher_suites
             .iter()
-            .find_map(|&scs| match scs.common.suite {
-                CipherSuite::TLS13_AES_128_GCM_SHA256 => Some(quic::Suite::try_from(scs)),
-                _ => None,
-            })
-            .transpose()?
-            .ok_or_else(|| ApiMisuse::NoQuicInitialCipherSuite.into())
+            .find(|quic| quic.tls13 == suite)
+            .map(|quic| **quic)
+    }
+
+    /// Pair up `suite` with what `protocol` needs from it.
+    pub(crate) fn tls13_protocol_suite(
+        &self,
+        suite: &'static Tls13CipherSuite,
+        protocol: Protocol,
+    ) -> Result<Tls13ProtocolSuite, Error> {
+        Ok(match protocol {
+            Protocol::Tcp => Tls13ProtocolSuite::Tcp(suite),
+            Protocol::Quic(_) => Tls13ProtocolSuite::Quic(
+                self.quic_suite(suite)
+                    .ok_or(ApiMisuse::NoQuicCompatibleCipherSuites)?,
+            ),
+        })
     }
 
     /// We support a given TLS version if at least one ciphersuite for the version
@@ -337,6 +372,38 @@ impl Borrow<[&'static Tls12CipherSuite]> for CryptoProvider {
 impl Borrow<[&'static Tls13CipherSuite]> for CryptoProvider {
     fn borrow(&self) -> &[&'static Tls13CipherSuite] {
         &self.tls13_cipher_suites
+    }
+}
+
+/// The QUIC-specific cryptography of a [`CryptoProvider`].
+#[expect(clippy::exhaustive_structs)]
+#[derive(Debug, Clone)]
+pub struct QuicProvider {
+    /// List of TLS1.3 cipher suites which can be used with QUIC.
+    ///
+    /// A QUIC connection negotiates only those [`CryptoProvider::tls13_cipher_suites`] which
+    /// also appear here; the preference order is that of `tls13_cipher_suites`.
+    pub cipher_suites: Cow<'static, [&'static quic::Suite]>,
+
+    /// How to protect Initial packets.
+    ///
+    /// This is needed irrespective of which cipher suite is negotiated.  See
+    /// <https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>.
+    pub initial: quic::InitialSuite,
+}
+
+impl QuicProvider {
+    fn fips(&self) -> FipsStatus {
+        let Self {
+            cipher_suites,
+            initial,
+        } = self;
+
+        let mut status = Ord::min(initial.aes_128.fips(), initial.hkdf_sha256.fips());
+        for suite in cipher_suites.iter() {
+            status = Ord::min(status, suite.fips());
+        }
+        status
     }
 }
 

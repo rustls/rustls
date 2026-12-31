@@ -33,6 +33,7 @@ use crate::{ConnectionTrafficSecrets, Error, Tls12CipherSuite, Tls13CipherSuite}
 pub const TEST_PROVIDER: crypto::CryptoProvider = crypto::CryptoProvider {
     tls12_cipher_suites: Cow::Borrowed(&[TLS_TEST_SUITE]),
     tls13_cipher_suites: Cow::Borrowed(&[TLS13_TEST_SUITE]),
+    quic: None,
     kx_groups: Cow::Borrowed(&[KEY_EXCHANGE_GROUP]),
     signature_verification_algorithms: VERIFY_ALGORITHMS,
     secure_random: &Provider,
@@ -81,7 +82,6 @@ pub(crate) const TLS13_TEST_SUITE: &Tls13CipherSuite = &Tls13CipherSuite {
     protocol_version: crate::version::TLS13_VERSION,
     hkdf_provider: &tls13::HkdfUsingHmac(HMAC_SHA256),
     aead_alg: &Aead,
-    quic: None,
 };
 
 /// Differs from `TLS13_TEST_SUITE` only in its code point: same hash, same everything else.
@@ -94,7 +94,6 @@ pub(crate) const TLS13_TEST_SUITE_ALT: &Tls13CipherSuite = &Tls13CipherSuite {
     protocol_version: crate::version::TLS13_VERSION,
     hkdf_provider: &tls13::HkdfUsingHmac(HMAC_SHA256),
     aead_alg: &Aead,
-    quic: None,
 };
 
 pub(crate) const TLS_TEST_SUITE: &Tls12CipherSuite = &Tls12CipherSuite {
