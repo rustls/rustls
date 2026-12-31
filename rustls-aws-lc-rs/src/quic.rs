@@ -6,6 +6,15 @@ use rustls::crypto::cipher::{AeadKey, Iv, Nonce};
 use rustls::error::{ApiMisuse, Error};
 use rustls::quic;
 
+pub(crate) static AES_128: &dyn quic::Algorithm = &KeyBuilder {
+    packet_alg: &aead::AES_128_GCM,
+    header_alg: &aead::quic::AES_128,
+    // ref: <https://www.rfc-editor.org/info/rfc9001#section-b.1.1>
+    confidentiality_limit: 1 << 23,
+    // ref: <https://www.rfc-editor.org/info/rfc9001#section-b.1.2>
+    integrity_limit: 1 << 52,
+};
+
 pub(crate) struct HeaderProtectionKey(aead::quic::HeaderProtectionKey);
 
 impl HeaderProtectionKey {
