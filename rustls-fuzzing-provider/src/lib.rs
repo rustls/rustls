@@ -30,6 +30,7 @@ use rustls::{ConnectionTrafficSecrets, Error, RootCertStore, Tls12CipherSuite, T
 pub const PROVIDER: crypto::CryptoProvider = crypto::CryptoProvider {
     tls12_cipher_suites: Cow::Borrowed(&[TLS_FUZZING_SUITE]),
     tls13_cipher_suites: Cow::Borrowed(&[TLS13_FUZZING_SUITE]),
+    quic: None,
     kx_groups: Cow::Borrowed(&[KEY_EXCHANGE_GROUP]),
     signature_verification_algorithms: VERIFY_ALGORITHMS,
     secure_random: &Provider,
@@ -128,7 +129,6 @@ pub const TLS13_FUZZING_SUITE: &Tls13CipherSuite = &Tls13CipherSuite {
     protocol_version: rustls::version::TLS13_VERSION,
     hkdf_provider: &tls13::HkdfUsingHmac(&Hmac),
     aead_alg: &Aead,
-    quic: None,
 };
 
 pub const TLS_FUZZING_SUITE: &Tls12CipherSuite = &Tls12CipherSuite {

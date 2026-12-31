@@ -13,7 +13,7 @@ use crate::conn::{
 };
 use crate::crypto::cipher::{AeadKey, Iv, Payload};
 use crate::crypto::tls13::{Hkdf, HkdfExpander, Label, OkmBlock};
-use crate::error::{ApiMisuse, Error, PeerMisbehaved};
+use crate::error::{Error, PeerMisbehaved};
 use crate::msgs::{Message, MessagePayload, ServerExtensionsInput, TransportParameters};
 use crate::server::{ServerConfig, ServerSide};
 use crate::sync::Arc;
@@ -386,7 +386,12 @@ impl Quic {
 
     fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
         let EarlySecret { suite, secret } = self.early_secret.as_ref()?;
-        Some(DirectionalKeys::new(*suite, secret, self.version))
+        Some(DirectionalKeys::new(
+            suite.quic,
+            suite.tls13.hkdf_provider,
+            secret,
+            self.version,
+        ))
     }
 
     fn transport_parameters(&self) -> Option<&[u8]> {
@@ -484,7 +489,7 @@ impl Secrets {
     pub(crate) fn update(&mut self) {
         self.client = hkdf_expand_label_block(
             self.suite
-                .inner
+                .tls13
                 .hkdf_provider
                 .expander_for_okm(&self.client)
                 .as_ref(),
@@ -493,7 +498,7 @@ impl Secrets {
         );
         self.server = hkdf_expand_label_block(
             self.suite
-                .inner
+                .tls13
                 .hkdf_provider
                 .expander_for_okm(&self.server)
                 .as_ref(),
@@ -532,8 +537,13 @@ pub struct DirectionalKeys {
 }
 
 impl DirectionalKeys {
-    pub(crate) fn new(suite: Suite, secret: &OkmBlock, version: Version) -> Self {
-        let builder = KeyBuilder::new(secret, version, suite.quic, suite.inner.hkdf_provider);
+    pub(crate) fn new(
+        quic: &dyn Algorithm,
+        hkdf: &dyn Hkdf,
+        secret: &OkmBlock,
+        version: Version,
+    ) -> Self {
+        let builder = KeyBuilder::new(secret, version, quic, hkdf);
         Self {
             header: builder.header_protection_key(),
             packet: builder.packet_key(),
@@ -725,7 +735,7 @@ impl PacketKeySet {
         let (version, alg, hkdf) = (
             secrets.version,
             secrets.suite.quic,
-            secrets.suite.inner.hkdf_provider,
+            secrets.suite.tls13.hkdf_provider,
         );
 
         Self {
@@ -786,40 +796,79 @@ impl<'a> KeyBuilder<'a> {
     }
 }
 
-/// The negotiated TLS1.3 ciphersuite and its guaranteed QUIC capability.
-#[non_exhaustive]
+/// The algorithms needed for Initial packet encryption.
+///
+/// A provider supplies this in [`QuicProvider::initial`].
+///
+/// [`QuicProvider::initial`]: crate::crypto::QuicProvider::initial
+#[expect(clippy::exhaustive_structs)]
+#[derive(Clone, Copy)]
+pub struct InitialSuite {
+    /// HKDF-SHA256, used to derive the initial secrets and keys.
+    pub hkdf_sha256: &'static dyn Hkdf,
+    /// AES-128-GCM packet protection with AES-128-ECB header protection.
+    pub aes_128: &'static dyn Algorithm,
+}
+
+impl InitialSuite {
+    /// Produce a set of initial keys given the connection ID, side and version
+    pub fn keys(self, client_dst_connection_id: &[u8], side: Side, version: Version) -> Keys {
+        const CLIENT_LABEL: Label<'static> = Label::fixed(b"client in");
+        const SERVER_LABEL: Label<'static> = Label::fixed(b"server in");
+        let salt = version.initial_salt();
+        let Self {
+            hkdf_sha256: hkdf,
+            aes_128: quic,
+        } = self;
+        let hs_secret = hkdf.extract_from_secret(Some(salt), client_dst_connection_id);
+        let client = hkdf_expand_label_block(hs_secret.as_ref(), CLIENT_LABEL, &[]);
+        let server = hkdf_expand_label_block(hs_secret.as_ref(), SERVER_LABEL, &[]);
+        let (local, remote) = match side {
+            Side::Client => (&client, &server),
+            Side::Server => (&server, &client),
+        };
+
+        Keys {
+            local: DirectionalKeys::new(quic, hkdf, local, version),
+            remote: DirectionalKeys::new(quic, hkdf, remote, version),
+        }
+    }
+}
+
+impl fmt::Debug for InitialSuite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InitialSuite")
+            .finish_non_exhaustive()
+    }
+}
+
+/// A TLS1.3 cipher suite and its QUIC capability.
+///
+/// These are listed in [`QuicProvider::cipher_suites`].
+///
+/// [`QuicProvider::cipher_suites`]: crate::crypto::QuicProvider::cipher_suites
+#[expect(clippy::exhaustive_structs)]
 #[derive(Clone, Copy)]
 pub struct Suite {
     /// The TLS 1.3 ciphersuite used to derive keys.
-    pub inner: &'static Tls13CipherSuite,
+    pub tls13: &'static Tls13CipherSuite,
     /// The QUIC key generation algorithm used to derive keys.
     pub quic: &'static dyn Algorithm,
 }
 
 impl Suite {
-    /// Produce a set of initial keys given the connection ID, side and version
-    pub fn keys(&self, client_dst_connection_id: &[u8], side: Side, version: Version) -> Keys {
-        Keys::initial(version, *self, client_dst_connection_id, side)
-    }
-}
-
-impl TryFrom<&'static Tls13CipherSuite> for Suite {
-    type Error = ApiMisuse;
-
-    fn try_from(suite: &'static Tls13CipherSuite) -> Result<Self, Self::Error> {
-        Ok(Self {
-            inner: suite,
-            quic: suite
-                .quic
-                .ok_or(ApiMisuse::NoQuicCompatibleCipherSuites)?,
-        })
+    /// Return the FIPS validation status of this implementation.
+    ///
+    /// This is the combination of the constituent parts of the suite.
+    pub fn fips(&self) -> FipsStatus {
+        Ord::min(self.tls13.fips(), self.quic.fips())
     }
 }
 
 impl fmt::Debug for Suite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Suite")
-            .field("inner", &self.inner)
+            .field("tls13", &self.tls13)
             .finish_non_exhaustive()
     }
 }
@@ -834,37 +883,16 @@ pub struct Keys {
 }
 
 impl Keys {
-    /// Construct keys for use with initial packets
-    pub fn initial(
-        version: Version,
-        suite: Suite,
-        client_dst_connection_id: &[u8],
-        side: Side,
-    ) -> Self {
-        const CLIENT_LABEL: Label<'static> = Label::fixed(b"client in");
-        const SERVER_LABEL: Label<'static> = Label::fixed(b"server in");
-        let salt = version.initial_salt();
-        let hs_secret = suite
-            .inner
-            .hkdf_provider
-            .extract_from_secret(Some(salt), client_dst_connection_id);
-
-        let secrets = Secrets {
-            client: hkdf_expand_label_block(hs_secret.as_ref(), CLIENT_LABEL, &[]),
-            server: hkdf_expand_label_block(hs_secret.as_ref(), SERVER_LABEL, &[]),
-            suite,
-            side,
-            version,
-        };
-
-        Self::new(&secrets)
-    }
-
     fn new(secrets: &Secrets) -> Self {
         let (local, remote) = secrets.local_remote();
+        let (quic, hkdf, version) = (
+            secrets.suite.quic,
+            secrets.suite.tls13.hkdf_provider,
+            secrets.version,
+        );
         Self {
-            local: DirectionalKeys::new(secrets.suite, local, secrets.version),
-            remote: DirectionalKeys::new(secrets.suite, remote, secrets.version),
+            local: DirectionalKeys::new(quic, hkdf, local, version),
+            remote: DirectionalKeys::new(quic, hkdf, remote, version),
         }
     }
 }
@@ -873,7 +901,7 @@ impl Keys {
 ///
 /// QUIC uses 4 different sets of keys (and progressive key updates for long-running connections):
 ///
-/// * Initial: these can be created from [`Keys::initial()`]
+/// * Initial: these can be created from [`InitialSuite::keys()`]
 /// * 0-RTT keys: can be retrieved from [`Connection::zero_rtt_keys()`]
 /// * Handshake: these are returned from [`Connection::events()`] after `ClientHello` and
 ///   `ServerHello` messages have been exchanged
@@ -1012,7 +1040,7 @@ mod tests {
                 ][..],
             ),
             suite: Suite {
-                inner: TLS13_TEST_SUITE,
+                tls13: TLS13_TEST_SUITE,
                 quic: &FakeAlgorithm,
             },
             side: Side::Client,

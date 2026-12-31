@@ -806,10 +806,12 @@ fn emit_client_hello_for_retry(
     let mut cipher_suites: Vec<_> = config
         .provider()
         .iter_cipher_suites()
-        .filter_map(|cs| match cs.usable_for_protocol(input.protocol) {
-            true => Some(cs.suite()),
-            false => None,
-        })
+        .filter_map(
+            |cs| match cs.usable_for_protocol(input.protocol, config.provider()) {
+                true => Some(cs.suite()),
+                false => None,
+            },
+        )
         .collect();
 
     if supported_versions.tls12 {

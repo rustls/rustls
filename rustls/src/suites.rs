@@ -6,7 +6,7 @@ use pki_types::FipsStatus;
 use crate::common_state::Protocol;
 use crate::crypto::cipher::{AeadKey, Iv};
 use crate::crypto::kx::KeyExchangeAlgorithm;
-use crate::crypto::{CipherSuite, SignatureScheme, hash};
+use crate::crypto::{CipherSuite, CryptoProvider, SignatureScheme, hash};
 use crate::enums::ProtocolVersion;
 use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
@@ -90,11 +90,11 @@ impl SupportedCipherSuite {
         }
     }
 
-    /// Return true if this suite is usable for the given [`Protocol`].
-    pub(crate) fn usable_for_protocol(&self, proto: Protocol) -> bool {
+    /// Return true if this suite is usable for the given [`Protocol`] with `provider`.
+    pub(crate) fn usable_for_protocol(&self, proto: Protocol, provider: &CryptoProvider) -> bool {
         match self {
-            Self::Tls12(tls12) => tls12.usable_for_protocol(proto),
-            Self::Tls13(tls13) => tls13.usable_for_protocol(proto),
+            Self::Tls12(tls12) => tls12.usable_for_protocol(proto, provider),
+            Self::Tls13(tls13) => tls13.usable_for_protocol(proto, provider),
         }
     }
 }
@@ -110,7 +110,7 @@ pub(crate) trait Suite: fmt::Debug {
 
     fn server_handler(&self) -> &'static dyn crate::server::ServerHandler<Self>;
 
-    fn usable_for_protocol(&self, proto: Protocol) -> bool;
+    fn usable_for_protocol(&self, proto: Protocol, provider: &CryptoProvider) -> bool;
 
     fn filter_signature_schemes(
         schemes: &mut Vec<SignatureScheme>,

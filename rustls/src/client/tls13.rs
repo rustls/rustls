@@ -18,7 +18,7 @@ use super::{
 use crate::check::inappropriate_handshake_message;
 use crate::client::AlpnPolicy;
 use crate::common_state::{
-    EarlyDataEvent, Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Protocol, Side,
+    EarlyDataEvent, Event, HandshakeFlightTls13, HandshakeKind, Output, OutputEvent, Side,
 };
 use crate::conn::kernel::KernelState;
 use crate::conn::{
@@ -63,7 +63,7 @@ use crate::verify::{
     DigitallySignedStruct, FinishedMessageVerified, HandshakeSignatureValid, PeerVerified,
     ServerIdentity, SignatureVerificationInput,
 };
-use crate::{compress, crypto, quic};
+use crate::{compress, crypto};
 
 pub(crate) static TLS13_HANDLER: &dyn ClientHandler<Tls13CipherSuite> = &Handler;
 
@@ -146,10 +146,9 @@ impl ClientHandler<Tls13CipherSuite> for Handler {
             .ok_or(PeerMisbehaved::WrongGroupForKeyShare)?;
         output.output(OutputEvent::KeyExchangeGroup(group));
 
-        let suite = match protocol {
-            Protocol::Tcp => Tls13ProtocolSuite::Tcp(suite),
-            Protocol::Quic(_) => Tls13ProtocolSuite::Quic(quic::Suite::try_from(suite)?),
-        };
+        let suite = config
+            .provider()
+            .tls13_protocol_suite(suite, protocol)?;
 
         let (key_schedule_pre_handshake, in_early_traffic) =
             match (server_hello.preshared_key, st.early_data_key_schedule) {

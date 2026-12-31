@@ -6,6 +6,60 @@ use rustls::crypto::cipher::{AeadKey, Iv, Nonce};
 use rustls::error::{ApiMisuse, Error};
 use rustls::quic;
 
+use super::tls13::{
+    TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256,
+};
+
+/// The QUIC cipher suite configuration that an application should use by default.
+///
+/// This will be [`ALL_QUIC_CIPHER_SUITES`] sans any supported cipher suites that
+/// shouldn't be enabled by most applications.
+pub static DEFAULT_QUIC_CIPHER_SUITES: &[&quic::Suite] = &[
+    QUIC_AES_128_GCM_SHA256,
+    QUIC_AES_256_GCM_SHA384,
+    #[cfg(not(feature = "fips"))]
+    QUIC_CHACHA20_POLY1305_SHA256,
+];
+
+/// A list of all the QUIC cipher suites supported by the rustls aws-lc-rs provider.
+pub static ALL_QUIC_CIPHER_SUITES: &[&quic::Suite] = &[
+    QUIC_AES_128_GCM_SHA256,
+    QUIC_AES_256_GCM_SHA384,
+    QUIC_CHACHA20_POLY1305_SHA256,
+];
+
+/// The TLS1.3 ciphersuite TLS_CHACHA20_POLY1305_SHA256, for QUIC
+pub static QUIC_CHACHA20_POLY1305_SHA256: &quic::Suite = &quic::Suite {
+    tls13: TLS13_CHACHA20_POLY1305_SHA256,
+    quic: &KeyBuilder {
+        packet_alg: &aead::CHACHA20_POLY1305,
+        header_alg: &aead::quic::CHACHA20,
+        // ref: <https://www.rfc-editor.org/info/rfc9001#section-6.6>
+        confidentiality_limit: u64::MAX,
+        // ref: <https://www.rfc-editor.org/info/rfc9001#section-6.6>
+        integrity_limit: 1 << 36,
+    },
+};
+
+/// The TLS1.3 ciphersuite TLS_AES_256_GCM_SHA384, for QUIC
+pub static QUIC_AES_256_GCM_SHA384: &quic::Suite = &quic::Suite {
+    tls13: TLS13_AES_256_GCM_SHA384,
+    quic: &KeyBuilder {
+        packet_alg: &aead::AES_256_GCM,
+        header_alg: &aead::quic::AES_256,
+        // ref: <https://www.rfc-editor.org/info/rfc9001#section-b.1.1>
+        confidentiality_limit: 1 << 23,
+        // ref: <https://www.rfc-editor.org/info/rfc9001#section-b.1.2>
+        integrity_limit: 1 << 52,
+    },
+};
+
+/// The TLS1.3 ciphersuite TLS_AES_128_GCM_SHA256, for QUIC
+pub static QUIC_AES_128_GCM_SHA256: &quic::Suite = &quic::Suite {
+    tls13: TLS13_AES_128_GCM_SHA256,
+    quic: AES_128,
+};
+
 pub(crate) static AES_128: &dyn quic::Algorithm = &KeyBuilder {
     packet_alg: &aead::AES_128_GCM,
     header_alg: &aead::quic::AES_128,
