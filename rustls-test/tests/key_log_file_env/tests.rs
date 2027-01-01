@@ -1,41 +1,22 @@
-//! Tests of [`rustls::KeyLogFile`] that require us to set environment variables.
+//! Tests of the environment-based key log configuration in a dedicated child
+//! process. The parent sets the child's environment before it starts, so these
+//! tests do not mutate the environment of a running, multi-threaded process.
 //!
-//!                                 vvvv
-//! Every test you add to this file MUST execute through `serialized()`.
-//!                                 ^^^^
-//!
-//! See https://github.com/rust-lang/rust/issues/90308; despite not being marked
-//! `unsafe`, `env::var::set_var` is an unsafe function. These tests are separated
-//! from the rest of the tests so that their use of `set_var` is less likely to
-//! affect them; as of the time these tests were moved to this file, Cargo will
-//! compile each test suite file to a separate executable, so these will be run
-//! in a completely separate process. This way, executing every test through
-//! `serialized()` will cause them to be run one at a time.
-//!
-//! Note: If/when we add new constructors to `KeyLogFile` to allow constructing
-//! one from a path directly (without using an environment variable), then those
-//! tests SHOULD NOT go in this file.
-//!
-//! XXX: These tests don't actually test the functionality; they just ensure
-//! the code coverage doesn't complain it isn't covered. TODO: Verify that the
-//! file was created successfully, with the right permissions, etc., and that it
-//! contains something like what we expect.
+//! These tests use local, synthetic protocol handshakes only. The parent
+//! verifies that the isolated log is nonempty and removes it without reading it.
 
 #![allow(clippy::duplicate_mod)]
 
-use std::env;
 use std::sync::Arc;
 
 use rustls_test::{MultiTest, make_pair_for_arc_configs, transfer};
 use rustls_util::KeyLogFile;
 
-use super::{provider, serialized};
+use super::{provider, with_key_log_file};
 
 #[test]
 fn exercise_key_log_file_for_client() {
-    serialized(|| {
-        unsafe { env::set_var("SSLKEYLOGFILE", "./sslkeylogfile.txt") };
-
+    with_key_log_file(module_path!(), "exercise_key_log_file_for_client", || {
         for (client_config, server_config, _) in MultiTest::new(provider::DEFAULT_PROVIDER) {
             let mut client_config = Arc::unwrap_or_clone(client_config);
             client_config.key_log = Arc::new(KeyLogFile::new());
@@ -59,9 +40,7 @@ fn exercise_key_log_file_for_client() {
 
 #[test]
 fn exercise_key_log_file_for_server() {
-    serialized(|| {
-        unsafe { env::set_var("SSLKEYLOGFILE", "./sslkeylogfile.txt") };
-
+    with_key_log_file(module_path!(), "exercise_key_log_file_for_server", || {
         for (client_config, server_config, _) in MultiTest::new(provider::DEFAULT_PROVIDER) {
             let mut server_config = Arc::unwrap_or_clone(server_config);
             server_config.key_log = Arc::new(KeyLogFile::new());
